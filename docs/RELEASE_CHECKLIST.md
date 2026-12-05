@@ -1,8 +1,8 @@
 # Release checklist
 
-All gates pending; not a release claim.
+Architecture approval recorded; release gates pending. No release claim.
 
-- [ ] Owner approves ESP-00 architecture and open decisions.
+- [x] Owner approves ESP-00 architecture and baseline decisions (2026-12-05). Further stage-specific design gates remain.
 - [ ] Requirements traceable to actual tests; known limitations documented.
 - [ ] Exact-checkout GCC and Clang C11 strict warnings, ASan/UBSan, parser tests, mocks and fuzz evidence.
 - [ ] Minimal UART-only, full-feature and dependency configurations build.

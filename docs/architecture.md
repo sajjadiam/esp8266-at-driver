@@ -1,12 +1,12 @@
 # Software architecture and design review
 
-Status: proposal, pending approval. No code implemented.
+Status: architecture approved by owner on 2026-12-05; ESP-01 infrastructure implemented. Subsequent parser, engine and profile designs remain forward contracts.
 
 ## Reference review
 
 THVD1450 reference snapshot f1870701fe92e56b5c34b1d4d898d22a5210efa3 (tree), reviewed architecture, requirements, port/public/config headers, API review, tests README and CI workflow: https://github.com/sajjadiam/thvd1450-driver/tree/main . Adopt unified port, bounded owner context, borrowed-memory contracts, independent TX feed/wire/quiescence evidence, terminal retention and separate HIL evidence. Do not copy RS-485 DE/nRE, microsecond switching guards or its transport state machine: AT is a stateful, untagged, full-duplex byte stream.
 
-## Decisions (proposed)
+## Approved decisions
 
 | ID | Decision and rationale |
 | --- | --- |
@@ -65,6 +65,10 @@ For UART with frame length b bits, byte rate <= baud/b; a conservative RX capaci
 
 TCP is a stream; SEND OK is not remote application acknowledgement. Link slots carry host generations; firmware numeric IDs can be reused; stale host handles rejected. Wire URCs have no generation, so ambiguous stale close/open requires reconciliation or invalidation, not trusting host IDs. UDP datagram boundaries must be proven with documented grammar and HIL before exposing datagram guarantees. Passive TCP backpressure is not UDP reliability. No automatic restoration/replay of old payloads. Escaping is profile-specific, CR/LF injection rejected, credentials excluded from diagnostics; persistent writes require explicit policy.
 
-## Review blockers before ESP-01
+## Approval and remaining design gates
 
-Approve copy-accept vs borrowed TX contract, millisecond timebase, trusted attach/reset requirements, first profile target, and terminal mailbox policy. Confirm initial module/firmware and board later for HIL. Datasheet/module-specific electrical timing, full NONOS grammar, UDP datagram semantics and exact UART reconfiguration transition remain open. No implementation or HIL claim.
+Owner approved copy-accept TX, millisecond timebase, trusted attach/reset requirements, first profile target, and terminal mailbox policy on 2026-12-05. Confirm initial module/firmware and board later for HIL. Datasheet/module-specific electrical timing, full NONOS grammar, UDP datagram semantics and exact UART reconfiguration transition remain open. No complete driver or HIL claim.
+
+## ESP-01 implementation boundary
+
+The actual API is the four functions in esp8266.h; initialization validates and binds, process samples sticky UART faults only, snapshot reports state, and deinit releases the binding. Firmware capabilities remain zero even when an explicit target profile is selected. No READY transition, AT I/O, GPIO operation, recovery or parser deadline is implemented. The time helpers are tested independently. The software feature mask currently contains only optional diagnostics; hardware callback presence does not imply implementation of the corresponding operation. Deferred settings are not silently accepted as functioning features.

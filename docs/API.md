@@ -1,6 +1,6 @@
 # Proposed public API and hardware port contract
 
-Status: design proposal, not a published header or ABI. Names are provisional.
+Status: architecture approved on 2026-12-05; ESP-01 subset implemented. Future signatures below remain design proposals, not a published ABI. The implemented headers are authoritative for the current subset.
 
 ## Port contract (esp8266_port.h)
 
@@ -79,3 +79,15 @@ Status categories: ACCEPTED/OK, INVALID_ARGUMENT, INVALID_CONFIGURATION, INVALID
 ## Open points
 
 Finalize typed handle definition, exact callback return types, feature dependencies, event and payload storage sizes, quiescence and external reset acknowledgment contract, explicit known-clean attach assertion, profile-specific UART transition and custom command effects. No public ABI until design approval.
+
+## ESP-01 implemented subset
+
+`esp8266_init`, `esp8266_process`, `esp8266_get_state`, `esp8266_deinit` are implemented. The port type contains three required callbacks and eight optional callback slots, nine hardware capability bits. `ESP8266_HW_FLOW` is a declaration; no dummy callback is required. An optional callback may exist with its bit clear and will not be used. Unknown bits, missing mandatory callbacks and declared capabilities with missing callbacks are invalid configurations. `ESP8266_HW_FLOW` asserts actual configured host-side flow-control lines as requested; board wiring cannot be checked by the core.
+
+Fresh handles must use typed `{0}` initialization, not bytewise assumptions about NULL. `init` performs no backend calls, copies scalar configuration and retains the immutable descriptor and borrowed buffers. Caller ensures valid, nonoverlapping objects and full lifetime; identical line/command pointers rejected, arbitrary partially overlapping storage not detected (portable C cannot in general compare unrelated pointer ranges). Minimum line capacity is one byte and command capacity four bytes at this infrastructure stage, not a promise of sufficient capacity for future profile commands. Invalid init leaves the handle unchanged. The owner must use disjoint output records and not mutate or copy live handles. `deinit` has no hardware side effects in ESP-01.
+
+UART baud must be nonzero; 7/8 data bits, enumerated stop/parity, and valid flow bits accepted. The library rejects 5/6 data bits because the text protocol needs seven-bit ASCII, although the firmware UART supports them. Future binary features require eight data bits. No baud range is claimed until profile/backend validation. Stop and parity enums are host types, not wire values. See [ESP8266 ESP-AT v2.3.0.0 basic AT commands](https://docs.espressif.com/projects/esp-at/en/release-v2.3.0.0_esp8266/AT_Command_Set/Basic_AT_Commands.html).
+
+`process` currently calls only `read_rx(ctx,NULL,0)` once, with positive transition budget even when all other budgets are zero. The backend must report count=0 and not remove RX data. A clean OK/BUSY returns OK without transitions. A nonzero count, error, invalid status or any fault causes a single transition to FAULT; pure overrun (possibly with loss) under OK is BUFFER_OVERFLOW, otherwise UART_ERROR. Sticky snapshot preserves first fault; further process returns FAULT without backend calls. No event emitted. `work` is zeroed for initialized valid calls; invalid arguments/state leave it untouched. No actual timebase sampling, command admission, TX, parser or recovery yet. `esp8266_time.h` tests wrap-safe arithmetic independently; callers must obey half-range assumptions. `get_state` returns a copy. All four APIs have constant core work (excluding bounded callback execution). No ISR entry point.
+
+Only diagnostics is currently a compiled optional software feature. Default OFF; ON permits selecting `ESP8266_SW_DIAGNOSTICS` at init and exposes a saturating UART fault count. All translation units must share `ESP8266_ENABLE_DIAGNOSTICS` because it affects struct layout. CMake propagates the definition. Firmware capabilities remain zero (unverified) regardless of profile request. Other software bits are rejected. No profile commands, policy-driven recovery or negotiated runtime configuration are implemented in this stage. Future signatures above are intentionally not exposed as stubs.

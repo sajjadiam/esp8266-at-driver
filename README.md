@@ -2,7 +2,7 @@
 
 Portable, asynchronous, non-blocking ESP8266 AT driver in ISO C11 for MCU-independent embedded systems.
 
-**Status: ESP-00 — architecture proposal, awaiting owner review.** No driver code or hardware qualification exists yet.
+**Status: ESP-01 — portable infrastructure implemented; architecture approved by the owner on 2026-12-05.** No AT command processing or hardware qualification exists yet.
 
 ## Design goals
 
@@ -23,6 +23,16 @@ Portable, asynchronous, non-blocking ESP8266 AT driver in ISO C11 for MCU-indepe
 - [Verification strategy](tests/README.md)
 - [Changelog](CHANGELOG.md)
 
-Normal AT mode is the initial target. Wi-Fi and network transport will be introduced incrementally. Development is on main; implementation requires architecture approval. No release tag without owner approval.
+Normal AT mode is the initial target. Wi-Fi and network transport will be introduced incrementally. Development is on main; subsequent stages extend the approved architecture. No release tag without owner approval.
 
 License: [MIT](LICENSE).
+
+## Build and host test
+
+```sh
+cmake -S . -B build -DESP8266_SANITIZERS=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+Set `-DESP8266_DIAGNOSTICS=ON` to include the optional diagnostic field. Use `-DBUILD_TESTING=OFF` for a library-only build. See [verification](tests/README.md) for evidence and limits. ESP-01 is infrastructure only; it cannot yet communicate with a module.

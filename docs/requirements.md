@@ -1,6 +1,6 @@
 # Requirements and acceptance criteria
 
-Status: proposed, ESP-00. SHALL denotes a project requirement, not a vendor guarantee. The identifiers below are stable traceability groups; all implementation tests are pending.
+Status: approved ESP-00 baseline, ESP-01 partial implementation. SHALL denotes a project requirement, not a vendor guarantee. The identifiers below are stable traceability groups. See tests/README.md for actual evidence.
 
 | ID | Requirement | Acceptance evidence |
 | --- | --- | --- |
@@ -28,4 +28,8 @@ ESP-01 portable infrastructure; ESP-02 parser; ESP-03 transaction engine; ESP-04
 
 Baseline assumptions: exclusive AT command UART, known host UART configuration, normal AT mode and a trusted application establishing initial protocol state or providing a reset boundary. Bootloader mode and arbitrary attachment to an active unknown session are not baseline operating states.
 
-Detailed architecture and API contracts define behavior; test strategy defines evidence. No requirement is marked passed.
+Detailed architecture and API contracts define behavior; test strategy defines evidence. No end-to-end requirement is marked passed based solely on ESP-01 infrastructure.
+
+## ESP-01 evidence mapping
+
+R01: local GCC/Clang strict C11 and sanitizers; Cortex-M0+ compile only. R02: all 512 capability masks accepted with coherent callbacks, each required callback omission rejected, UART-only valid. R03: two independent bindings and copied scalar config. R04: status-only process bounded to one callback, modular helper boundaries tested; continuous-stream scheduling and live timeout handling pending. R09/R10: unknown firmware remains zero, diagnostic compile switch and feature-mask validation tested. R11/R16: first fault retained, optional counter exercised; full buffer ownership and event queue tests pending. All remaining requirements need later stages and HIL evidence.

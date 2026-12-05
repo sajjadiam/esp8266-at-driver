@@ -1,0 +1,43 @@
+name: Host C11 tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+        diagnostics: ['OFF', 'ON']
+    env:
+      CC: ${{ matrix.cc }}
+      DIAG: ${{ matrix.diagnostics }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Independent headers
+        run: |
+          set -eu
+          diag=0
+          if [ "$DIAG" = ON ]; then diag=1; fi
+          for h in src/*.h; do
+            printf '#include "%s"\n' "$(basename "$h")" |
+              "$CC" -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror -DESP8266_ENABLE_DIAGNOSTICS="$diag" -Isrc -x c -fsyntax-only -
+          done
+      - name: Strict C11 and sanitizer tests
+        run: |
+          cmake -S . -B build -DESP8266_DIAGNOSTICS="$DIAG" -DESP8266_SANITIZERS=ON
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+  arm-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Freestanding Cortex-M0+ compile
+        run: |
+          set -eu
+          for diag in 0 1; do
+            clang --target=arm-none-eabi -mcpu=cortex-m0plus -mthumb -ffreestanding -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror -DESP8266_ENABLE_DIAGNOSTICS="$diag" -Isrc -c src/esp8266.c -o "/tmp/esp8266-$diag.o"
+          done

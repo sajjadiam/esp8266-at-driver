@@ -1,6 +1,6 @@
 # Verification plan
 
-Status: planned only; no test execution or CI yet.
+Status: ESP-01 local infrastructure tests executed; later stages planned. GitHub Actions result must be verified separately.
 
 ESP-01: deterministic mock UART/clock and optional controls; strict independent header compilation; invalid configs, capability combinations, multi-instance and bounded process. ESP-02: partition all representative frames at each byte boundary, byte-at-a-time and randomized chunking, all byte values, control keywords in binary, malformed decimal lengths, overflow, oversized line, RX gaps, truncated payload, concatenation and URC interleaving. Property: partition-invariant token stream for identical bytes/config; binary body never emits AT tokens. Add libFuzzer/ASan/UBSan harness with bounded input and reproducible regression corpus.
 
@@ -9,3 +9,23 @@ ESP-03: partial TX/BUSY/error, late responses across timeout/cancel, early respo
 CI plan: GCC/Clang strict C11 (-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror), independent public headers, ASan/UBSan with nonrecovering errors, minimal/full configurations, ARM Cortex-M compile; ARMCLANG when available. No empty workflow pretending to verify nonexistent code.
 
 HIL: reference MCU/module to be selected by owner; actual IT/DMA/polling only claimed when tested. Python host harness checks binary integrity, traffic fragmentation, connection lifecycle, reset and UART faults, stress, resource measurements and service latency. Mock cannot validate electrical behavior, true ISR/DMA races or firmware behavior. Record compiler, flags, firmware, board, exact commit and results.
+
+## ESP-01 recorded local execution (2026-12-05)
+
+GCC 14.2.0 and Clang 17.0.0, CMake 3.31.6, Linux x86-64: four CTest builds (diagnostics OFF/ON per compiler), strict C11 warnings as errors, ASan and UBSan with nonrecovering errors: 4/4 passed. Independent headers compiled with both compilers (default configuration). Clang 17 freestanding `--target=arm-none-eabi -mcpu=cortex-m0plus -mthumb`: core object compiled with diagnostics OFF and ON, not linked or run. ARMCLANG 6 unavailable. All eight source/build/test Git blob hashes checked against the locally tested files before commit. No remote CI success claimed here.
+
+The suite covers 512 coherent capability masks per build, all 11 mandatory-for-declared-capability callback omissions, unknown bits, UART-only null optional table, invalid UART/config/workspace values, repeated initialization, no backend calls during init/deinit, independent instances, one status-only poll with zero byte budgets, invalid budget, sticky overrun and invalid backend byte count, and modular time boundaries. Mock has no real RX queue, TX implementation, concurrency or electrical behavior. Diagnostics count exercised when enabled; no assertion of a complete diagnostic system.
+
+Measured host `sizeof(esp8266_t)` is 96 bytes OFF and 104 bytes ON (both compilers, x86-64). Includes pointers/config, excludes caller buffers and port descriptor. Not MCU RAM or final driver footprint. ARM compile-only object `size` text totals were 1292/1332 bytes (default optimization, OFF/ON), not linked Flash. Do not infer throughput, stack or production resource requirements.
+
+Reproduce:
+
+```sh
+for cc in gcc clang; do
+  for diag in OFF ON; do
+    b=build-$cc-$diag
+    cmake -S . -B "$b" -DCMAKE_C_COMPILER="$cc" -DESP8266_DIAGNOSTICS="$diag" -DESP8266_SANITIZERS=ON
+    cmake --build "$b" && ctest --test-dir "$b" --output-on-failure || exit 1
+  done
+done
+```

@@ -1,6 +1,6 @@
 # Porting guide (design stage)
 
-No executable adapter exists. See [API contract](API.md) for callback semantics.
+ESP-01 includes a host mock and executable infrastructure, not a target UART adapter. See [API contract](API.md) for callback semantics.
 
 Application owns UART configuration, clock, board power, electrical level compatibility, boot strapping and ISR/DMA synchronization. Mandatory UART RX/TX and timebase suffice for normal operation on an explicitly established clean session. EN, RST, power, boot and flow control are optional. No fixed MCU or baud rate. 115200 8N1 is an example, not a default contract. For 8-bit binary data the UART configuration must preserve all octets; reject narrower data paths for binary features.
 
@@ -11,3 +11,5 @@ Board reset and EN are different electrical mechanisms from power cycling. ESP82
 Record maximum owner service gap, UART framing and baud, RX and TX capacities, flow-control wiring, clocks, firmware GMR and enabled features. Analyze RX rate and service budget per architecture. With no flow control, active receive requires buffering and explicit loss reporting. No automatic retry of data after uncertain completion.
 
 Future examples: UART-only, EN/reset, custom AT, Wi-Fi station, TCP client/server, multi-link. Add only when implemented and tested.
+
+ESP-01 initialization requires caller-backed line/command workspaces and a nonzero timeout at most 0x7fffffff ms. Backend must support status-only read with NULL/zero, preserving queued bytes; `process()` does not yet drain the UART. Do not use this stage as a live module driver. Future hardware actions require separate proof of TX quiescence. Optional callbacks are declared and validated only.
