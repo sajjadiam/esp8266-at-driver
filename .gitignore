@@ -1,0 +1,16 @@
+# Build and test artifacts
+/build/
+/build-*/
+CMakeFiles/
+CMakeCache.txt
+CTestTestfile.cmake
+cmake_install.cmake
+*.o
+*.a
+*.elf
+*.map
+*.gcda
+*.gcno
+*.profraw
+__pycache__/
+.venv/
