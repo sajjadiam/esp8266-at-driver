@@ -60,4 +60,25 @@ esp8266_parse_result_t esp8266_parser_text_step(
     bool prompt_expected
 );
 
+/** @brief Result of appending one decimal digit. */
+typedef enum {
+    ESP8266_DECIMAL_OK = 0, /**< Digit accepted. */
+    ESP8266_DECIMAL_INVALID, /**< Not a decimal digit or invalid arguments. */
+    ESP8266_DECIMAL_OVERFLOW /**< Numeric limit exceeded. */
+} esp8266_decimal_result_t;
+
+/**
+ * @brief Append one ASCII decimal digit without arithmetic overflow.
+ * @param[in,out] value Accumulator initialized to zero by the caller.
+ * @param[in] maximum Inclusive field limit.
+ * @param[in] byte Next ASCII digit.
+ * @return Result; accumulator unchanged on rejection.
+ * @note Caller must enforce a nonempty field, digit count, and delimiters.
+ */
+esp8266_decimal_result_t esp8266_parser_decimal_step(
+    uint32_t *value,
+    uint32_t maximum,
+    uint8_t byte
+);
+
 #endif

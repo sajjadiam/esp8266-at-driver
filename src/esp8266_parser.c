@@ -123,3 +123,27 @@ esp8266_parse_result_t esp8266_parser_text_step(
 
     return (esp8266_parse_result_t){.kind = ESP8266_PARSE_MORE};
 }
+
+/* =========================================================================
+ * Internal P03: esp8266_parser_decimal_step
+ * ========================================================================= */
+
+esp8266_decimal_result_t esp8266_parser_decimal_step(
+    uint32_t *value,
+    uint32_t maximum,
+    uint8_t byte
+)
+{
+    if (!value || byte < UINT8_C(0x30) || byte > UINT8_C(0x39)) {
+        return ESP8266_DECIMAL_INVALID;
+    }
+
+    const uint32_t digit = (uint32_t)byte - UINT32_C(0x30);
+
+    if (digit > maximum || *value > (maximum - digit) / UINT32_C(10)) {
+        return ESP8266_DECIMAL_OVERFLOW;
+    }
+
+    *value = *value * UINT32_C(10) + digit;
+    return ESP8266_DECIMAL_OK;
+}
