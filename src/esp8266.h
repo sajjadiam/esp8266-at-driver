@@ -1158,6 +1158,7 @@ typedef struct {
     esp8266_parser_state_t state; /**< Phase. */
     bool frame_deadline_valid; /**< Deadline armed. */
     bool cr_pending; /**< CR consumed; next text byte must be LF. */
+    bool header_quoted; /**< Inside a quoted header field. */
 } esp8266_parser_context_t;
 /** @brief Private-by-contract active transaction storage. */
 typedef struct {

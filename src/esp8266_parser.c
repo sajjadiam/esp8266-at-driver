@@ -1,6 +1,6 @@
 /**
  * @file esp8266_parser.c
- * @brief Incremental text framing for a qualified normal-mode AT stream.
+ * @brief Incremental framing primitives for a qualified normal-mode AT stream.
  */
 #include "esp8266_parser.h"
 
@@ -43,6 +43,7 @@ static esp8266_parse_result_t esp8266_parser_lose(
 {
     parser->state = ESP8266_PARSER_LOST;
     parser->cr_pending = false;
+    parser->header_quoted = false;
     return (esp8266_parse_result_t){.kind = kind};
 }
 
@@ -116,6 +117,7 @@ esp8266_parse_result_t esp8266_parser_text_step(
     line->data[parser->line_length++] = byte;
     if (esp8266_parser_data_prefix(line, parser->line_length)) {
         parser->state = ESP8266_PARSER_HEADER;
+        parser->header_quoted = false;
         return (esp8266_parse_result_t){
             .length = parser->line_length, .kind = ESP8266_PARSE_HEADER
         };
@@ -146,4 +148,200 @@ esp8266_decimal_result_t esp8266_parser_decimal_step(
 
     *value = *value * UINT32_C(10) + digit;
     return ESP8266_DECIMAL_OK;
+}
+
+/* Maximum retained header: prefix, link, length, quoted IP, port. */
+enum {
+    ESP8266_IPD_PREFIX_LENGTH = 4,
+    ESP8266_IPD_HEADER_MAX = 75,
+    ESP8266_IPD_ADDRESS_MAX = 45
+};
+
+/* A bounded read-only cursor over the completed header, excluding final colon. */
+typedef struct {
+    const uint8_t *data;
+    size_t length;
+    size_t offset;
+} esp8266_header_cursor_t;
+
+/* Consume one exact delimiter if present. */
+static bool esp8266_header_expect(esp8266_header_cursor_t *cursor, uint8_t byte)
+{
+    if (cursor->offset == cursor->length || cursor->data[cursor->offset] != byte) {
+        return false;
+    }
+    ++cursor->offset;
+    return true;
+}
+
+/* Read a nonempty decimal field, with independent digit and numeric limits. */
+static bool esp8266_header_decimal(
+    esp8266_header_cursor_t *cursor,
+    uint32_t maximum,
+    size_t max_digits,
+    uint32_t *value
+)
+{
+    uint32_t result = 0u;
+    size_t digits = 0u;
+    while (cursor->offset < cursor->length) {
+        const uint8_t byte = cursor->data[cursor->offset];
+        if (byte < UINT8_C(0x30) || byte > UINT8_C(0x39)) {
+            break;
+        }
+        if (digits == max_digits ||
+            esp8266_parser_decimal_step(&result, maximum, byte) != ESP8266_DECIMAL_OK) {
+            return false;
+        }
+        ++digits;
+        ++cursor->offset;
+    }
+    if (!digits) {
+        return false;
+    }
+    *value = result;
+    return true;
+}
+
+/* Accept only lexical IP octets; semantic IPv4/IPv6 decoding is separate. */
+static bool esp8266_header_address_byte(uint8_t byte)
+{
+    return (byte >= UINT8_C(0x30) && byte <= UINT8_C(0x39)) ||
+        (byte >= UINT8_C(0x41) && byte <= UINT8_C(0x46)) ||
+        (byte >= UINT8_C(0x61) && byte <= UINT8_C(0x66)) ||
+        byte == (uint8_t)'.' || byte == (uint8_t)':';
+}
+
+/* Read a bounded quoted address and port, returning a borrowed text span. */
+static bool esp8266_header_remote(
+    esp8266_header_cursor_t *cursor,
+    esp8266_ipd_result_t *result
+)
+{
+    if (!esp8266_header_expect(cursor, (uint8_t)',') ||
+        !esp8266_header_expect(cursor, (uint8_t)'"')) {
+        return false;
+    }
+    const size_t start = cursor->offset;
+    while (cursor->offset < cursor->length &&
+           esp8266_header_address_byte(cursor->data[cursor->offset])) {
+        if (cursor->offset - start == ESP8266_IPD_ADDRESS_MAX) {
+            return false;
+        }
+        ++cursor->offset;
+    }
+    const size_t length = cursor->offset - start;
+    uint32_t port = 0u;
+    if (!length || !esp8266_header_expect(cursor, (uint8_t)'"') ||
+        !esp8266_header_expect(cursor, (uint8_t)',') ||
+        !esp8266_header_decimal(cursor, UINT16_MAX, 5u, &port)) {
+        return false;
+    }
+    result->remote_ip = (esp8266_const_buffer_t){.data = &cursor->data[start], .length = length};
+    result->remote_port = (uint16_t)port;
+    return true;
+}
+
+/* Validate exactly one explicitly selected grammar, not alternative interpretations. */
+static bool esp8266_header_ipd_decode(
+    esp8266_header_cursor_t *cursor,
+    const esp8266_ipd_grammar_t *grammar,
+    esp8266_ipd_result_t *result
+)
+{
+    if (!esp8266_header_expect(cursor, (uint8_t)',')) {
+        return false;
+    }
+    if (grammar->multiple) {
+        uint32_t link = 0u;
+        if (!esp8266_header_decimal(cursor, grammar->max_link_id, 5u, &link) ||
+            !esp8266_header_expect(cursor, (uint8_t)',')) {
+            return false;
+        }
+        result->link_id = (esp8266_link_id_t)link;
+    }
+    if (!esp8266_header_decimal(cursor, grammar->max_frame_length, 10u, &result->length)) {
+        return false;
+    }
+    if (grammar->remote_info && !esp8266_header_remote(cursor, result)) {
+        return false;
+    }
+    return cursor->offset == cursor->length;
+}
+
+/* Framing loss must never publish partially decoded metadata. */
+static esp8266_ipd_result_t esp8266_ipd_lose(
+    esp8266_parser_context_t *parser,
+    esp8266_parse_kind_t kind
+)
+{
+    (void)esp8266_parser_lose(parser, kind);
+    return (esp8266_ipd_result_t){.kind = kind};
+}
+
+/* Commit the exact binary boundary only after successful full-header decoding. */
+static esp8266_ipd_result_t esp8266_ipd_finish(
+    esp8266_parser_context_t *parser,
+    const esp8266_buffer_t *line,
+    const esp8266_ipd_grammar_t *grammar
+)
+{
+    esp8266_header_cursor_t cursor = {
+        .data = line->data, .length = parser->line_length, .offset = ESP8266_IPD_PREFIX_LENGTH
+    };
+    esp8266_ipd_result_t result = {0};
+    if (!esp8266_header_ipd_decode(&cursor, grammar, &result)) {
+        return esp8266_ipd_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+    }
+    parser->frame_length = result.length;
+    parser->frame_remaining = result.length;
+    parser->line_length = 0u;
+    parser->header_quoted = false;
+    parser->state = result.length ? ESP8266_PARSER_BINARY : ESP8266_PARSER_TEXT;
+    result.kind = ESP8266_PARSE_FRAME_START;
+    return result;
+}
+
+/* =========================================================================
+ * Internal P04: esp8266_parser_ipd_step
+ * ========================================================================= */
+
+esp8266_ipd_result_t esp8266_parser_ipd_step(
+    esp8266_parser_context_t *parser,
+    const esp8266_buffer_t *line,
+    const esp8266_ipd_grammar_t *grammar,
+    uint8_t byte
+)
+{
+    if (!parser || !line || !line->data || !line->capacity || !grammar) {
+        return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_INVALID_ARG};
+    }
+    if (parser->state != ESP8266_PARSER_HEADER) {
+        return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_BLOCKED};
+    }
+    if (parser->line_length < ESP8266_IPD_PREFIX_LENGTH ||
+        parser->line_length > line->capacity || parser->cr_pending ||
+        parser->frame_remaining || parser->line_length > ESP8266_IPD_HEADER_MAX) {
+        return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_INVALID_ARG};
+    }
+    if (!esp8266_parser_prefix(line, ESP8266_IPD_PREFIX_LENGTH, "+IPD",
+                               ESP8266_IPD_PREFIX_LENGTH)) {
+        return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_BLOCKED};
+    }
+    if (byte == (uint8_t)':' && !parser->header_quoted) {
+        return esp8266_ipd_finish(parser, line, grammar);
+    }
+    if (byte < UINT8_C(0x21) || byte > UINT8_C(0x7e) ||
+        (byte == (uint8_t)'"' && !grammar->remote_info)) {
+        return esp8266_ipd_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+    }
+    if (parser->line_length == line->capacity ||
+        parser->line_length == ESP8266_IPD_HEADER_MAX) {
+        return esp8266_ipd_lose(parser, ESP8266_PARSE_LINE_OVERFLOW);
+    }
+    if (byte == (uint8_t)'"') {
+        parser->header_quoted = !parser->header_quoted;
+    }
+    line->data[parser->line_length++] = byte;
+    return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_MORE};
 }

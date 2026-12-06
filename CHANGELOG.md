@@ -25,3 +25,5 @@
 - ESP-02 P02 owner-approved: context-qualified single-octet prompt recognition. P01/P02 each passed six targeted sanitizer runs; 36 default CTest runs, eight header checks and six freestanding syntax checks passed locally. No full optional matrix rerun locally, no dispatcher or HIL. Next increment P03: bounded decimal parsing.
 
 - ESP-02 P03 owner-approved: bounded unsigned decimal accumulator with rejection preserving the value. Six targeted sanitizer runs, 64,512 numeric cases, 12 P01/P02 regression runs, 38 default CTest runs, ten header checks and six freestanding syntax checks passed locally. No full optional matrix rerun locally, target link or HIL. Next increment P04: active IPD header.
+
+- ESP-02 P04 owner-approved: active IPD header framing with explicit qualified grammar and borrowed lexical IP span; quoted-address form requires profile qualification. Six targeted sanitizer runs, 18 parser regression runs, 40 default CTest runs and six freestanding syntax checks passed locally. No binary execution, endpoint semantic validation, full optional matrix rerun locally, target link or HIL. Next increment P05: binary payload.

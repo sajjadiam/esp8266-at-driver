@@ -1,6 +1,6 @@
 /**
  * @file esp8266_parser.h
- * @brief Internal streaming parser contract (P01 text framing and P02 prompt recognition).
+ * @brief Internal streaming parser primitives (P01-P04).
  * @note Not an application API. Owner context only; no ISR calls or reentry.
  */
 #ifndef ESP8266_PARSER_H
@@ -8,16 +8,17 @@
 
 #include "esp8266.h"
 
-/** @brief Result of offering one octet to the text framer. */
+/** @brief Result of offering one octet to a framing primitive. */
 typedef enum {
     ESP8266_PARSE_MORE = 0, /**< Consumed; no complete token. */
     ESP8266_PARSE_LINE, /**< Consumed; complete nonempty CR/LF-delimited line. */
-    ESP8266_PARSE_HEADER, /**< Consumed prefix; stop until header handling exists. */
+    ESP8266_PARSE_HEADER, /**< Consumed prefix; transfer to the appropriate header parser. */
     ESP8266_PARSE_BLOCKED, /**< Not consumed; parser is outside TEXT. */
     ESP8266_PARSE_INVALID_ARG, /**< Not consumed; invalid storage or context. */
     ESP8266_PARSE_FRAMING_ERROR, /**< Consumed offending byte; now LOST. */
     ESP8266_PARSE_LINE_OVERFLOW, /**< Consumed offending byte; now LOST. */
-    ESP8266_PARSE_PROMPT /**< Consumed one expected leading prompt; no line bytes. */
+    ESP8266_PARSE_PROMPT, /**< Consumed one expected leading prompt; no line bytes. */
+    ESP8266_PARSE_FRAME_START /**< Consumed final header delimiter; exact length known. */
 } esp8266_parse_kind_t;
 
 /** @brief Text framer step result; data resides in the supplied line buffer. */
@@ -78,6 +79,50 @@ typedef enum {
 esp8266_decimal_result_t esp8266_parser_decimal_step(
     uint32_t *value,
     uint32_t maximum,
+    uint8_t byte
+);
+
+/** @brief Qualified active IPD wire grammar, immutable throughout a header. */
+typedef struct {
+    uint32_t max_frame_length; /**< Inclusive wire-length limit; zero permits only empty frames. */
+    esp8266_link_id_t max_link_id; /**< Inclusive wire link-ID limit. */
+    bool multiple; /**< Explicit observed CIPMUX=1, otherwise single. */
+    bool remote_info; /**< Explicit observed CIPDINFO=1; quoted IP grammar. */
+} esp8266_ipd_grammar_t;
+
+/** @brief Active frame header result; metadata valid only on FRAME_START. */
+typedef struct {
+    esp8266_const_buffer_t remote_ip; /**< Borrowed IP text; empty if not reported. */
+    uint32_t length; /**< Exact payload length in octets. */
+    esp8266_link_id_t link_id; /**< Wire ID, zero in single mode. */
+    uint16_t remote_port; /**< Wire port; meaningful if remote_ip.length != 0. */
+    esp8266_parse_kind_t kind; /**< Consumption and framing result. */
+} esp8266_ipd_result_t;
+
+/**
+ * @brief Consume one octet following a retained +IPD prefix in active mode.
+ * @param[in,out] parser Context in HEADER with prefix retained by text_step.
+ * @param[in] line Same disjoint writable workspace used by text_step.
+ * @param[in] grammar Qualified active normal-mode grammar; fixed throughout frame, no unknown defaults.
+ * @param[in] byte Next stream octet.
+ * @return FRAME_START on the final colon outside quotes; exact length and wire
+ *     metadata returned, line_length reset. BINARY if length is nonzero, TEXT
+ *     if zero. MORE retains header bytes. BLOCKED/INVALID_ARG consume nothing;
+ *     all other results consume exactly one octet. Malformed or oversized
+ *     headers enter LOST. Other prefixes (e.g. +CIPRECVDATA) are BLOCKED.
+ * @note Header bytes (excluding final colon) capped at 75, and by workspace
+ *     capacity; decimal link/port fields at five digits, length at ten; quoted
+ *     IP text at 45 bytes. The IP text is lexical only, not a validated endpoint.
+ *     The returned view expires before the next workspace write; dispatch or copy
+ *     immediately. Zero length is a framing result, not a UDP validity claim.
+ *     Caller owns timing (including clearing the deadline for zero length), faults,
+ *     payload routing, discard policy, and profile
+ *     qualification. No passive mode, unquoted IP, or arbitrary unknown grammar.
+ */
+esp8266_ipd_result_t esp8266_parser_ipd_step(
+    esp8266_parser_context_t *parser,
+    const esp8266_buffer_t *line,
+    const esp8266_ipd_grammar_t *grammar,
     uint8_t byte
 );
 
