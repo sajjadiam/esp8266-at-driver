@@ -1,6 +1,6 @@
 /**
  * @file esp8266_parser.h
- * @brief Internal streaming parser primitives (P01-P04).
+ * @brief Internal streaming parser primitives (P01-P05).
  * @note Not an application API. Owner context only; no ISR calls or reentry.
  */
 #ifndef ESP8266_PARSER_H
@@ -18,7 +18,8 @@ typedef enum {
     ESP8266_PARSE_FRAMING_ERROR, /**< Consumed offending byte; now LOST. */
     ESP8266_PARSE_LINE_OVERFLOW, /**< Consumed offending byte; now LOST. */
     ESP8266_PARSE_PROMPT, /**< Consumed one expected leading prompt; no line bytes. */
-    ESP8266_PARSE_FRAME_START /**< Consumed final header delimiter; exact length known. */
+    ESP8266_PARSE_FRAME_START, /**< Consumed final header delimiter; exact length known. */
+    ESP8266_PARSE_FRAME_END /**< Consumed final payload octet; restored TEXT boundary. */
 } esp8266_parse_kind_t;
 
 /** @brief Text framer step result; data resides in the supplied line buffer. */
@@ -125,5 +126,39 @@ esp8266_ipd_result_t esp8266_parser_ipd_step(
     const esp8266_ipd_grammar_t *grammar,
     uint8_t byte
 );
+
+/** @brief Result of committing an already routed or discarded payload prefix. */
+typedef struct {
+    size_t consumed; /**< Exact committed prefix length. */
+    esp8266_parse_kind_t kind; /**< MORE, FRAME_END, BLOCKED or INVALID_ARG. */
+} esp8266_binary_result_t;
+
+/**
+ * @brief Commit up to available octets of an established binary frame.
+ * @details Content-independent; caller routes the bounded prefix before committing it.
+ *     No input memory is read. In DISCARD_BINARY the caller may drop the prefix instead.
+ *     Never consumes bytes beyond frame_remaining. Zero available makes no progress.
+ *     At completion clears frame length, remaining length and frame deadline, and returns TEXT.
+ * @param[in,out] parser Context with a validated nonempty frame.
+ * @param[in] available Number of already accepted or discarded octets available to commit.
+ * @return Exact consumed count and MORE or FRAME_END; BLOCKED outside binary states,
+ *     INVALID_ARG for invalid context. Rejection consumes nothing and changes nothing.
+ * @note Caller must limit delivery to frame_remaining before calling, account for chunk
+ *     offsets, preserve unaccepted data, and dispatch completion before processing trailing
+ *     bytes. No storage, transport, event, timeout checking or fault policy is implemented here.
+ */
+esp8266_binary_result_t esp8266_parser_binary_commit(
+    esp8266_parser_context_t *parser,
+    size_t available
+);
+
+/**
+ * @brief Irreversibly select exact discard for the remainder of an established frame.
+ * @param[in,out] parser Validated nonempty binary frame; owner context only.
+ * @return OK for BINARY or already DISCARD_BINARY, INVALID_ARG for NULL,
+ *     INVALID_STATE otherwise. No consumption or deadline change.
+ * @note Caller must record data loss and invalidate affected transport as appropriate.
+ */
+esp8266_status_t esp8266_parser_binary_discard(esp8266_parser_context_t *parser);
 
 #endif

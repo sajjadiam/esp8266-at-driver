@@ -345,3 +345,63 @@ esp8266_ipd_result_t esp8266_parser_ipd_step(
     line->data[parser->line_length++] = byte;
     return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_MORE};
 }
+
+/* Check the known-length binary invariant without inspecting payload bytes. */
+static bool esp8266_binary_valid(const esp8266_parser_context_t *parser)
+{
+    return parser->frame_remaining != 0u &&
+        parser->frame_remaining <= parser->frame_length &&
+        !parser->line_length && !parser->cr_pending && !parser->header_quoted;
+}
+
+/* =========================================================================
+ * Internal P05: esp8266_parser_binary_commit
+ * ========================================================================= */
+
+esp8266_binary_result_t esp8266_parser_binary_commit(
+    esp8266_parser_context_t *parser,
+    size_t available
+)
+{
+    if (!parser) {
+        return (esp8266_binary_result_t){.kind = ESP8266_PARSE_INVALID_ARG};
+    }
+    if (parser->state != ESP8266_PARSER_BINARY &&
+        parser->state != ESP8266_PARSER_DISCARD_BINARY) {
+        return (esp8266_binary_result_t){.kind = ESP8266_PARSE_BLOCKED};
+    }
+    if (!esp8266_binary_valid(parser)) {
+        return (esp8266_binary_result_t){.kind = ESP8266_PARSE_INVALID_ARG};
+    }
+
+    /* Compare before narrowing; also safe when size_t is narrower than uint32_t. */
+    const size_t consumed = available > parser->frame_remaining ?
+        (size_t)parser->frame_remaining : available;
+    parser->frame_remaining -= (uint32_t)consumed;
+    if (parser->frame_remaining) {
+        return (esp8266_binary_result_t){.consumed = consumed, .kind = ESP8266_PARSE_MORE};
+    }
+
+    parser->frame_length = 0u;
+    parser->frame_deadline_ms = 0u;
+    parser->frame_deadline_valid = false;
+    parser->state = ESP8266_PARSER_TEXT;
+    return (esp8266_binary_result_t){.consumed = consumed, .kind = ESP8266_PARSE_FRAME_END};
+}
+
+/* =========================================================================
+ * Internal P05: esp8266_parser_binary_discard
+ * ========================================================================= */
+
+esp8266_status_t esp8266_parser_binary_discard(esp8266_parser_context_t *parser)
+{
+    if (!parser) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if ((parser->state != ESP8266_PARSER_BINARY &&
+         parser->state != ESP8266_PARSER_DISCARD_BINARY) || !esp8266_binary_valid(parser)) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    parser->state = ESP8266_PARSER_DISCARD_BINARY;
+    return ESP8266_OK;
+}
