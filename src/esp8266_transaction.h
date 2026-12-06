@@ -1,7 +1,7 @@
 /**
  * @file esp8266_transaction.h
  * @brief Internal command and normal-mode send execution primitives (T03/T04).
- * @note Serialized owner only; no terminal publication or public process executor.
+ * @note Serialized owner only; no public process executor.
  */
 #ifndef ESP8266_TRANSACTION_H
 #define ESP8266_TRANSACTION_H
@@ -100,5 +100,26 @@ esp8266_io_tx_result_t esp8266_transaction_payload_step(
     size_t max_bytes
 );
 #endif
+
+/**
+ * @brief Publish one terminal candidate, releasing all retained descriptors.
+ * @param[in,out] handle Serialized owner with a reserved public transaction.
+ * @param[in] decision Fresh candidate for this exact active request; never retained/replayed.
+ * @param[in] now Completion observation time; no clock callback is performed.
+ * @return OK on publication, error without mutation on rejection.
+ * @details A qualified normal-mode SEND OK confirms the admitted payload to the stack,
+ *     not peer delivery. Unknown outcomes and send failures invalidate synchronization;
+ *     old TX quiescence and root fault are preserved. No new fault latch or recovery here.
+ *     The optional completion hint cannot prevent mailbox publication. Log callbacks
+ *     run only after descriptor release and publication. Caller must qualify the candidate
+ *     with current RX, deadlines and phase before calling; never pass stale evidence.
+ *     Response length is captured; response collection/truncation and firmware code
+ *     extraction are not provided in this increment.
+ */
+esp8266_status_t esp8266_transaction_publish(
+    esp8266_handle_t *handle,
+    const esp8266_transaction_decision_t *decision,
+    esp8266_time_t now
+);
 
 #endif /* ESP8266_TRANSACTION_H */

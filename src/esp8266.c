@@ -1,8 +1,10 @@
 /**
  * @file esp8266.c
- * @brief Portable ESP8266 AT driver; review increment implementing APIs 01 through 16.
+ * @brief Portable ESP8266 AT driver; APIs 01 through 16 and T05 terminal publication.
  */
 #include "esp8266.h"
+#include "esp8266_transaction.h"
+#include "esp8266_parser.h"
 
 #if ESP8266_ENABLE_DEFAULT_COMMAND_TABLE
 /* Default ESP-AT 2.3 stems; presence does not establish support. */
@@ -1704,7 +1706,7 @@ static esp8266_status_t esp8266_cancel_validate(
 }
 
 /* Only a provably unexposed initial command can terminate synchronously. */
-static bool esp8266_cancel_unexposed(const esp8266_handle_t *handle)
+static bool esp8266_terminal_unexposed(const esp8266_handle_t *handle)
 {
     const esp8266_transaction_context_t *transaction = &handle->transaction;
     return transaction->state == ESP8266_TRANSACTION_COMMAND_TX &&
@@ -1715,7 +1717,7 @@ static bool esp8266_cancel_unexposed(const esp8266_handle_t *handle)
 
 #if ESP8266_ENABLE_STATISTICS
 /* Increment a diagnostic count without modulo wrap. */
-static void esp8266_cancel_increment(uint32_t *counter, bool *saturated)
+static void esp8266_terminal_increment(uint32_t *counter, bool *saturated)
 {
     if (*counter != UINT32_MAX) {
         ++*counter;
@@ -1725,15 +1727,37 @@ static void esp8266_cancel_increment(uint32_t *counter, bool *saturated)
     }
 }
 
-/* Canceled operations count as completed and canceled, not failed. */
-static void esp8266_cancel_count(esp8266_handle_t *handle, uint32_t duration)
+/* Count certainty and error categories independently; canceled is not failed. */
+static void esp8266_terminal_count(esp8266_handle_t *handle, uint32_t duration)
 {
     if (!(handle->config.features & ESP8266_FEATURE_STATISTICS)) {
         return;
     }
     esp8266_statistics_t *stats = handle->config.statistics;
-    esp8266_cancel_increment(&stats->transaction.completed, &stats->saturated);
-    esp8266_cancel_increment(&stats->transaction.canceled, &stats->saturated);
+    esp8266_terminal_increment(&stats->transaction.completed, &stats->saturated);
+    const esp8266_transaction_result_t *r = &handle->terminal.result;
+    switch (r->outcome) {
+    case ESP8266_OUTCOME_SUCCEEDED:
+        esp8266_terminal_increment(&stats->transaction.succeeded, &stats->saturated);
+        break;
+    case ESP8266_OUTCOME_FAILED:
+        esp8266_terminal_increment(&stats->transaction.failed, &stats->saturated);
+        break;
+    case ESP8266_OUTCOME_UNKNOWN:
+        esp8266_terminal_increment(&stats->transaction.unknown_outcomes, &stats->saturated);
+        break;
+    default:
+        break;
+    }
+    if (r->status == ESP8266_ERROR_CANCELED) {
+        esp8266_terminal_increment(&stats->transaction.canceled, &stats->saturated);
+    }
+    if (r->status == ESP8266_ERROR_TIMEOUT) {
+        esp8266_terminal_increment(&stats->transaction.timeouts, &stats->saturated);
+    }
+    if (r->status == ESP8266_ERROR_FIRMWARE || r->status == ESP8266_ERROR_SEND_FAILED) {
+        esp8266_terminal_increment(&stats->transaction.firmware_errors, &stats->saturated);
+    }
     if (duration > stats->transaction.max_duration_ms) {
         stats->transaction.max_duration_ms = duration;
     }
@@ -1742,7 +1766,7 @@ static void esp8266_cancel_count(esp8266_handle_t *handle, uint32_t duration)
 
 #if ESP8266_ENABLE_EVENT_QUEUE
 /* Publish an optional completion hint; a full queue cannot suppress the result. */
-static void esp8266_cancel_event(esp8266_handle_t *handle)
+static void esp8266_terminal_event(esp8266_handle_t *handle)
 {
     if (!(handle->config.features & ESP8266_FEATURE_EVENT_QUEUE)) {
         return;
@@ -1772,15 +1796,15 @@ static void esp8266_cancel_event(esp8266_handle_t *handle)
 #endif
 
 /* Publish diagnostics only after the terminal slot and descriptor release are committed. */
-static void esp8266_cancel_notify(esp8266_handle_t *handle, uint32_t duration)
+static void esp8266_terminal_notify(esp8266_handle_t *handle, uint32_t duration)
 {
     (void)handle;
     (void)duration;
 #if ESP8266_ENABLE_STATISTICS
-    esp8266_cancel_count(handle, duration);
+    esp8266_terminal_count(handle, duration);
 #endif
 #if ESP8266_ENABLE_EVENT_QUEUE
-    esp8266_cancel_event(handle);
+    esp8266_terminal_event(handle);
 #endif
 #if ESP8266_ENABLE_LOGGING
     const esp8266_log_config_t *log = &handle->config.logging;
@@ -1792,32 +1816,173 @@ static void esp8266_cancel_notify(esp8266_handle_t *handle, uint32_t duration)
             .transaction_id = result->transaction_id,
             .level = ESP8266_LOG_INFO,
             .code = ESP8266_LOG_CODE_COMMAND_COMPLETED,
-            .status = ESP8266_ERROR_CANCELED
+            .status = result->status
         };
         log->callback(log->user_context, &record);
     }
 #endif
 }
 
-/* Complete an unexposed transaction without modifying the parser or UART state. */
-static void esp8266_cancel_unexposed_finish(esp8266_handle_t *handle)
+/* Check evidence of complete command/payload admission before known wire outcomes. */
+static bool esp8266_terminal_wire_complete(const esp8266_transaction_context_t *t)
 {
-    const esp8266_transaction_context_t *transaction = &handle->transaction;
-    const esp8266_time_t now = handle->port->required.now_ms(handle->port->context);
-    const uint32_t duration = (uint32_t)(now - transaction->started_ms);
+    return t->wire_exposed && t->command_length >= 3u &&
+        t->command_offset == t->command_length;
+}
+
+/* A qualified SEND OK confirms the exact normal-mode send length, not peer delivery. */
+static bool esp8266_terminal_send_complete(const esp8266_transaction_context_t *t)
+{
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+    if (t->command.completion != ESP8266_COMPLETION_PROMPT_SEND ||
+        t->state != ESP8266_TRANSACTION_WAIT_SEND_RESULT || !t->payload_offset) {
+        return false;
+    }
+#if ESP8266_ENABLE_TX_STREAM
+    if (t->command.tx_mode == ESP8266_TX_STREAM) {
+        return t->payload_offset == t->command.stream_length &&
+            t->tx_chunk_offset == t->tx_chunk_length;
+    }
+#endif
+    return t->payload_offset == t->command.payload.length;
+#else
+    (void)t;
+    return false;
+#endif
+}
+
+/* Match the same half-range deadline rule used by transaction execution. */
+static bool esp8266_terminal_expired(const esp8266_transaction_context_t *t, esp8266_time_t now)
+{
+    return (t->phase_deadline_valid &&
+            (uint32_t)(now - t->phase_deadline_ms) <= ESP8266_INTERVAL_MAX) ||
+        (t->overall_deadline_valid &&
+         (uint32_t)(now - t->overall_deadline_ms) <= ESP8266_INTERVAL_MAX);
+}
+
+/* Only a live, qualified final response can carry a known wire outcome. */
+static bool esp8266_terminal_known_valid(
+    const esp8266_handle_t *handle,
+    const esp8266_transaction_decision_t *decision,
+    esp8266_time_t now
+)
+{
+    const esp8266_transaction_context_t *t = &handle->transaction;
+    if (handle->state != ESP8266_STATE_READY || !handle->synchronized ||
+        handle->fault.latched || t->session_id != handle->session_id ||
+        t->cancel_requested || !esp8266_terminal_wire_complete(t) ||
+        !handle->profile || (handle->profile->grammar != ESP8266_GRAMMAR_ESP_AT_2_3 &&
+        handle->profile->grammar != ESP8266_GRAMMAR_ESP_AT_2_2) ||
+        !t->phase_deadline_valid || !t->overall_deadline_valid ||
+        esp8266_terminal_expired(t, now) ||
+        handle->parser.state != ESP8266_PARSER_TEXT || handle->parser.cr_pending ||
+        handle->parser.line_length || handle->parser.header_quoted ||
+        handle->parser.frame_remaining || handle->parser.frame_deadline_valid) {
+        return false;
+    }
+    if (decision->outcome == ESP8266_OUTCOME_SUCCEEDED) {
+        return decision->status == ESP8266_OK &&
+            ((t->command.completion == ESP8266_COMPLETION_OK_ERROR &&
+              t->state == ESP8266_TRANSACTION_WAIT_RESPONSE && !t->payload_offset) ||
+             esp8266_terminal_send_complete(t));
+    }
+    if (decision->status == ESP8266_ERROR_FIRMWARE) {
+        return t->state == ESP8266_TRANSACTION_WAIT_RESPONSE && !t->payload_offset &&
+            (t->command.completion == ESP8266_COMPLETION_OK_ERROR ||
+             t->command.completion == ESP8266_COMPLETION_PROMPT_SEND);
+    }
+    return decision->status == ESP8266_ERROR_SEND_FAILED &&
+        esp8266_terminal_send_complete(t);
+}
+
+/* Validate publication without touching the reserved slot on rejection. */
+static bool esp8266_terminal_decision_valid(
+    const esp8266_handle_t *handle,
+    const esp8266_transaction_decision_t *decision,
+    esp8266_time_t now
+)
+{
+    if (decision->status == ESP8266_PENDING || decision->status == ESP8266_ERROR_BUSY ||
+        decision->status == ESP8266_ERROR_NO_DATA ||
+        (unsigned int)decision->status > (unsigned int)ESP8266_ERROR_ID_EXHAUSTED) {
+        return false;
+    }
+    switch (decision->outcome) {
+    case ESP8266_OUTCOME_UNKNOWN:
+        return decision->status != ESP8266_OK;
+    case ESP8266_OUTCOME_NOT_EXECUTED:
+        return esp8266_terminal_unexposed(handle) &&
+            (decision->status == ESP8266_ERROR_CANCELED ||
+             (decision->status == ESP8266_ERROR_TIMEOUT &&
+              esp8266_terminal_expired(&handle->transaction, now)));
+    case ESP8266_OUTCOME_SUCCEEDED:
+    case ESP8266_OUTCOME_FAILED:
+        return esp8266_terminal_known_valid(handle, decision, now);
+    default:
+        return false;
+    }
+}
+
+/* An uncertain stream must not admit another command merely because its result was taken. */
+static void esp8266_terminal_invalidate(esp8266_handle_t *handle, esp8266_time_t now)
+{
+    handle->synchronized = false;
+    if (handle->state == ESP8266_STATE_READY) {
+        handle->state = ESP8266_STATE_UNSYNCHRONIZED;
+    }
+    (void)esp8266_parser_guard(&handle->parser, now, true);
+#if ESP8266_ENABLE_NETWORK
+    handle->network.table_valid = false;
+#endif
+}
+
+/* =========================================================================
+ * Internal T05: esp8266_transaction_publish
+ * ========================================================================= */
+esp8266_status_t esp8266_transaction_publish(
+    esp8266_handle_t *handle,
+    const esp8266_transaction_decision_t *decision,
+    esp8266_time_t now
+)
+{
+    if (!handle || !decision) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (handle->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    const esp8266_transaction_context_t *t = &handle->transaction;
+    if (!handle->port || handle->terminal.state != ESP8266_MAILBOX_RESERVED ||
+        !t->id || !t->session_id || t->state < ESP8266_TRANSACTION_COMMAND_TX ||
+        t->state > ESP8266_TRANSACTION_CANCELING ||
+        t->response_length > t->command.response.capacity ||
+        !esp8266_terminal_decision_valid(handle, decision, now)) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    const uint32_t duration = (uint32_t)(now - t->started_ms);
+    const bool confirmed = decision->outcome == ESP8266_OUTCOME_SUCCEEDED &&
+        esp8266_terminal_send_complete(t);
+    const esp8266_state_t previous = handle->state;
     handle->terminal.result = (esp8266_transaction_result_t){
-        .transaction_id = transaction->id,
-        .session_id = transaction->session_id,
-        .timestamp_ms = now,
-        .status = ESP8266_ERROR_CANCELED,
-        .outcome = ESP8266_OUTCOME_NOT_EXECUTED,
-        .phase = transaction->state
+        .transaction_id = t->id, .session_id = t->session_id, .timestamp_ms = now,
+        .status = decision->status, .outcome = decision->outcome, .phase = t->state,
+        .bytes_accepted = t->payload_offset, .response_length = t->response_length,
+        .bytes_confirmed = confirmed ? t->payload_offset : 0u,
+        .bytes_confirmed_valid = confirmed
     };
+    if (decision->outcome == ESP8266_OUTCOME_UNKNOWN ||
+        decision->status == ESP8266_ERROR_SEND_FAILED) {
+        esp8266_terminal_invalidate(handle, now);
+    }
     handle->transaction = (esp8266_transaction_context_t){
         .state = ESP8266_TRANSACTION_TERMINAL
     };
     handle->terminal.state = ESP8266_MAILBOX_PENDING;
-    esp8266_cancel_notify(handle, duration);
+    esp8266_terminal_notify(handle, duration);
+    if (previous != handle->state) {
+        esp8266_state_notify(handle, previous, now);
+    }
+    return ESP8266_OK;
 }
 
 esp8266_status_t esp8266_cancel(
@@ -1833,8 +1998,15 @@ esp8266_status_t esp8266_cancel(
         handle->transaction.state == ESP8266_TRANSACTION_CANCELING) {
         return ESP8266_PENDING;
     }
-    if (esp8266_cancel_unexposed(handle)) {
-        esp8266_cancel_unexposed_finish(handle);
+    if (esp8266_terminal_unexposed(handle)) {
+        const esp8266_transaction_decision_t decision = {
+            ESP8266_ERROR_CANCELED, ESP8266_OUTCOME_NOT_EXECUTED
+        };
+        const esp8266_time_t now = handle->port->required.now_ms(handle->port->context);
+        const esp8266_status_t published = esp8266_transaction_publish(handle, &decision, now);
+        if (published != ESP8266_OK) {
+            return published;
+        }
     } else {
         handle->transaction.cancel_requested = true;
     }
