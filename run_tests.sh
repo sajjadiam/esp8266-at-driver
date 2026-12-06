@@ -59,6 +59,9 @@ for cc in gcc clang; do
         printf '%s %s reset_statistics: ' "$cc" "$mode"
         "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_reset_statistics.c -o "$build/test"
         "$build/test"
+        printf '%s %s has_pending: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_has_pending.c -o "$build/test"
+        "$build/test"
     done
 done
 # Independently exercise optional TX modes and CUSTOM_AT without any network transport.

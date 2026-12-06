@@ -1,0 +1,7 @@
+# API 15 — esp8266_has_pending review
+
+Baseline: approved API 14, pushed to main at 9ea9b6db4fc472b1a4cea68c5123652de4f42d0a. API 15 remains local for approval.
+
+Uses the original public declaration esp8266_has_pending, not a new has_pending_work alias. Returns true for retained RX, active TX/cancel, probe/recovery, due frame/transaction/optional auto-recovery deadlines, or authorized RX hint. Terminal results and events alone do not require process. A latched fault or TX uncertainty alone does not request continuous polling; explicit recovery/deinit and periodic service remain necessary. Probe/recovery conservatively return true until execution phases exist. TX readiness is not guaranteed by true. False is not a sleep guarantee; periodic service and race-safe notification are required. No handle mutation, no RX/TX calls, at most one clock and one non-consuming RX hint per call. Half-range clock contract applies. No layout or macro changes. Existing 14 functions and tests retained byte-for-byte; header comments updated.
+
+Verification: six targeted GCC/Clang strict C11 ASan/UBSan runs (default, minimal, full), each 288 deadline combinations; 30 default CTest runs (including optional feature exclusions); three default freestanding syntax checks (AVR, Cortex-M0+, RV32IMAC). Full regression matrix not rerun this increment. No target linking, WCET, HIL, actual process engine or sleep-race test. Mock states are injected. See test-results.txt.

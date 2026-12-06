@@ -15,3 +15,5 @@
 - API 13 (`esp8266_get_statistics`) owner-approved: optional read-only retained statistics getter. Local review: 158 prior checks, 6 active getter tests, 10 feature-excluded checks, 26 default CTest runs, six freestanding syntax checks. No parser, process engine or HIL claim.
 
 - API 14 (`esp8266_reset_statistics`) owner-approved: reset only optional caller-owned statistics, allowed during active operations. Local review: 224 host checks including excluded-feature checks, 28 default CTest runs, six freestanding syntax checks. No parser/process or HIL claim.
+
+- API 15 (`esp8266_has_pending`) owner-approved: conservative immediate service hint. Local review: six targeted sanitizer runs, 30 default CTest runs, three default freestanding syntax checks. Full optional matrix not rerun locally. No executable process engine or sleep-race qualification.

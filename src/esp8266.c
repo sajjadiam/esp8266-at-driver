@@ -2220,3 +2220,84 @@ esp8266_status_t esp8266_reset_statistics(esp8266_handle_t *handle)
 }
 
 #endif
+
+/* =========================================================================
+ * API 15: esp8266_has_pending
+ * ========================================================================= */
+
+/* Compare an armed deadline using unsigned half-range ordering. */
+static bool esp8266_pending_due(
+    esp8266_time_t now,
+    esp8266_time_t deadline,
+    bool armed
+)
+{
+    return armed && (uint32_t)(now - deadline) <= ESP8266_INTERVAL_MAX;
+}
+
+/* Waiting phases need service when their deadlines become due. */
+static bool esp8266_pending_deadline(const esp8266_handle_t *handle)
+{
+    const esp8266_transaction_context_t *transaction = &handle->transaction;
+    const bool active = handle->terminal.state == ESP8266_MAILBOX_RESERVED;
+    bool armed = handle->parser.frame_deadline_valid ||
+        (active && (transaction->phase_deadline_valid || transaction->overall_deadline_valid));
+#if ESP8266_ENABLE_AUTO_RECOVERY
+    armed = armed || handle->auto_recovery_due_valid;
+#endif
+    if (!armed) {
+        return false;
+    }
+
+    const esp8266_time_t now = handle->port->required.now_ms(handle->port->context);
+
+#if ESP8266_ENABLE_AUTO_RECOVERY
+    if (esp8266_pending_due(now, handle->auto_recovery_due_ms,
+                            handle->auto_recovery_due_valid)) {
+        return true;
+    }
+#endif
+    return esp8266_pending_due(now, handle->parser.frame_deadline_ms,
+                               handle->parser.frame_deadline_valid) ||
+        (active && (esp8266_pending_due(now, transaction->phase_deadline_ms,
+                                      transaction->phase_deadline_valid) ||
+                    esp8266_pending_due(now, transaction->overall_deadline_ms,
+                                      transaction->overall_deadline_valid)));
+}
+
+/* Detect work that can be attempted without waiting for a response deadline. */
+static bool esp8266_pending_local(const esp8266_handle_t *handle)
+{
+    const esp8266_transaction_context_t *transaction = &handle->transaction;
+
+    if (handle->state == ESP8266_STATE_PROBING ||
+        handle->state == ESP8266_STATE_RECOVERING ||
+        handle->parser.chunk_offset < handle->parser.chunk_length) {
+        return true;
+    }
+    if (handle->terminal.state != ESP8266_MAILBOX_RESERVED) {
+        return false;
+    }
+
+    return transaction->cancel_requested ||
+        transaction->state == ESP8266_TRANSACTION_COMMAND_TX ||
+        transaction->state == ESP8266_TRANSACTION_PAYLOAD_TX ||
+        transaction->state == ESP8266_TRANSACTION_CANCELING;
+}
+
+bool esp8266_has_pending(const esp8266_handle_t *handle)
+{
+    if (!handle || !handle->port || !handle->port->required.now_ms ||
+        handle->state < ESP8266_STATE_UNSYNCHRONIZED ||
+        handle->state > ESP8266_STATE_FAULT) {
+        return false;
+    }
+    if (esp8266_pending_local(handle) || esp8266_pending_deadline(handle)) {
+        return true;
+    }
+
+    const esp8266_port_t *port = handle->port;
+
+    return (port->capabilities & ESP8266_HW_RX_NOTIFICATION) != 0u &&
+        port->optional.has_rx_work && port->optional.has_rx_work(port->context);
+}

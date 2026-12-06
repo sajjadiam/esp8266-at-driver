@@ -1305,7 +1305,7 @@ typedef struct {
     esp8266_transport_t transport; /**< Server transport. */
 } esp8266_server_config_t;
 
-/* Public API declarations (only APIs 01 through 10 implemented in this increment) */
+/* Public API declarations (only APIs 01 through 15 implemented in this increment) */
 /**
  * @brief Initializes software only.
  *
@@ -1974,7 +1974,12 @@ esp8266_status_t esp8266_server_stop(
 /**
  * @brief Reports immediate service needs.
  *
- * @details Conservative hint only; no guarantee that future input will be absent.
+ * @details Reports retained RX, queued TX/cancellation, due deadlines and authorized RX hint.
+ *     Active probe/recovery conservatively require service until their executor is implemented.
+ *     Unread results/events alone do not require process. May sample clock once and call the
+ *     non-consuming RX hint once; never reads RX or writes TX. A false result does not permit
+ *     indefinite sleep. Periodic service and race-safe wake scheduling remain required.
+ *     A true result is not proof of progress (backend may be busy).
  * @param[in] handle Initialized owner instance.
  * @return True when immediate work is known; false otherwise or invalid.
  * @note Serialized owner only; never from an ISR or a driver callback.
