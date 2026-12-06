@@ -63,4 +63,20 @@ esp8266_status_t esp8266_recovery_physical_step(
     esp8266_time_t now
 );
 
+/**
+ * @brief Qualify the physical boot boundary before any AT/GMR probe.
+ * @param[in,out] handle Admitted physical recovery with PHYSICAL_DONE, empty mailbox.
+ * @param[in] now Fresh clock observation for each step.
+ * @return PENDING when boot guard armed, ERROR_BUSY while backend awaits evidence,
+ *     OK once on qualified command boundary, or a fatal error.
+ * @details Reuse the now-inactive physical guard deadline for boot_ms. Admission deadline
+ *     remains unchanged. One callback at most; no TX, clock or session commit. OK restores
+ *     an empty TEXT framing context for bootstrap only, not qualified normal dispatch.
+ *     Stop calling on OK; on fatal error contain fault before any other operation.
+ */
+esp8266_status_t esp8266_recovery_boot_step(
+    esp8266_handle_t *handle,
+    esp8266_time_t now
+);
+
 #endif /* ESP8266_RECOVERY_H */

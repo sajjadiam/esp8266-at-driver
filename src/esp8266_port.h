@@ -79,8 +79,10 @@ typedef struct {
 #define ESP8266_HW_RX_NOTIFICATION (UINT32_C(1) << 8)
 /** @brief Retire stale RX while selected physical control holds the module inactive. */
 #define ESP8266_HW_RX_RETIREMENT (UINT32_C(1) << 9)
+/** @brief Qualify the current physical boot and normal command boundary. */
+#define ESP8266_HW_BOOT_QUALIFICATION (UINT32_C(1) << 10)
 /** @brief All defined hardware bits, including build-disabled operations. */
-#define ESP8266_HW_ALL UINT32_C(0x3ff)
+#define ESP8266_HW_ALL UINT32_C(0x7ff)
 
 /* Sticky fault bits, reported atomically with the observed RX result. */
 /** @brief RX byte loss or unknown stream gap. */
@@ -226,6 +228,22 @@ typedef bool (*esp8266_port_has_rx_work_t)(void *context);
  */
 typedef esp8266_io_status_t (*esp8266_port_retire_rx_t)(void *context);
 
+/**
+ * @brief Qualify this boot epoch before any AT probe is transmitted.
+ * @return OK only when firmware startup, normal AT command mode and a clean command
+ *     RX boundary are established; BUSY while evidence is incomplete; ERROR on failure,
+ *     an RX fault or ambiguous mode.
+ * @pre Physical control released and supply guard complete; old TX/RX retired.
+ * @details Application/backend owns board-specific provisioning and boot observation.
+ *     May consume bounded boot-only traffic until the boundary is established. Must
+ *     preserve subsequent command-stream bytes/faults and never silently discard faults.
+ *     OK excludes saved passthrough, outstanding operations/responses and ambiguous
+ *     binary framing. A ready line, elapsed delay, empty queue or GPIO state alone is
+ *     insufficient. No TX, actuator change, implicit reset or blocking; BUSY is not proof.
+ *     Must qualify the current boot, never reuse evidence from an earlier epoch.
+ */
+typedef esp8266_io_status_t (*esp8266_port_qualify_boot_t)(void *context);
+
 /** @brief Optional operations; the capability mask authorizes their use. */
 typedef struct {
     esp8266_port_set_control_t set_enabled; /**< True enables the chip, false disables. */
@@ -241,6 +259,7 @@ typedef struct {
     esp8266_port_query_tx_idle_t query_tx_idle; /**< Establish TX quiescence evidence. */
     esp8266_port_has_rx_work_t has_rx_work; /**< Non-consuming service hint. */
     esp8266_port_retire_rx_t retire_rx; /**< Establish RX epoch boundary. */
+    esp8266_port_qualify_boot_t qualify_boot; /**< Establish post-boot command boundary. */
 } esp8266_optional_ops_t;
 
 /**
@@ -266,7 +285,7 @@ typedef struct {
  *     and is zero if HW_FLOW is clear. Requested UART flow must be a subset of flow_available.
  * @note Initialization only binds and validates this descriptor. The application establishes
  *     initial UART settings and backend ownership before start. Physical recovery additionally
- *     requires old TX quiescence and retirement of stale RX before trusting a new session.
+ *     requires old TX quiescence, stale RX retirement and current boot qualification.
  * @warning All translation units must share the same build configuration. Do not copy/mutate
  *     a live backend descriptor or share its AT byte stream with another instance.
  */

@@ -69,11 +69,13 @@ static void setup(fixture_t *f, size_t method, bool start, esp8266_time_t now)
     f->method = method;
     f->port.context = f;
     f->port.capabilities = ESP8266_HW_RESET | ESP8266_HW_ENABLE |
-        ESP8266_HW_POWER | ESP8266_HW_TX_QUIESCENCE | ESP8266_HW_RX_RETIREMENT;
+        ESP8266_HW_POWER | ESP8266_HW_TX_QUIESCENCE | ESP8266_HW_RX_RETIREMENT |
+        ESP8266_HW_BOOT_QUALIFICATION;
     f->port.optional.set_reset_asserted = reset;
     f->port.optional.set_enabled = enable;
     f->port.optional.set_powered = power;
     f->port.optional.retire_rx = retire;
+    f->port.optional.qualify_boot = retire; /* Must never be invoked in physical step. */
     f->port.timing = (esp8266_port_timing_t){3u, 4u, 5u, 7u};
     esp8266_handle_t *h = &f->handle;
     h->port = &f->port;

@@ -13,3 +13,7 @@ Record maximum owner service gap, UART framing and baud, RX and TX capacities, f
 Future examples: UART-only, EN/reset, custom AT, Wi-Fi station, TCP client/server, multi-link. Add only when implemented and tested.
 
 ESP-01 initialization requires caller-backed line/command workspaces and a nonzero timeout at most 0x7fffffff ms. Backend must support status-only read with NULL/zero, preserving queued bytes; `process()` does not yet drain the UART. Do not use this stage as a live module driver. Future hardware actions require separate proof of TX quiescence. Optional callbacks are declared and validated only.
+
+## Physical recovery qualification (T08B/T08C1)
+
+Physical reset/EN/power recovery requires declared TX quiescence, RX retirement and current boot qualification. The backend must keep the module inactive while retiring the old RX epoch, then qualify the new boot after release and settling. qualify_boot must establish normal command mode and clean command framing from actual provisioning and startup evidence; a ready token, empty UART queue or delay is insufficient. Persistent AT+SAVETRANSLINK configuration can select passthrough at startup. Do not send speculative AT or +++ to prove an unknown mode. No backend for a specific board is qualified yet. UART-only clean attach remains available when the application establishes its existing preconditions. See T08C1_REVIEW.md.

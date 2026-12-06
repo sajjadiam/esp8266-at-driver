@@ -99,7 +99,8 @@ static bool esp8266_port_valid(const esp8266_port_t *port)
         ((caps & ESP8266_HW_ABORT) && !ops->request_abort) ||
         ((caps & ESP8266_HW_TX_QUIESCENCE) && !ops->query_tx_idle) ||
         ((caps & ESP8266_HW_RX_NOTIFICATION) && !ops->has_rx_work) ||
-        ((caps & ESP8266_HW_RX_RETIREMENT) && !ops->retire_rx)) {
+        ((caps & ESP8266_HW_RX_RETIREMENT) && !ops->retire_rx) ||
+        ((caps & ESP8266_HW_BOOT_QUALIFICATION) && !ops->qualify_boot)) {
         return false;
     }
 #if ESP8266_ENABLE_BOOT_MANAGEMENT
@@ -298,7 +299,8 @@ static bool esp8266_recovery_method_valid(
     if (method == ESP8266_RECOVERY_SOFTWARE) {
         return true;
     }
-    if (!(caps & ESP8266_HW_TX_QUIESCENCE) || !(caps & ESP8266_HW_RX_RETIREMENT)) {
+    if (!(caps & ESP8266_HW_TX_QUIESCENCE) || !(caps & ESP8266_HW_RX_RETIREMENT) ||
+        !(caps & ESP8266_HW_BOOT_QUALIFICATION)) {
         return false;
     }
     switch (method) {
@@ -2842,7 +2844,9 @@ static size_t esp8266_deadline_collect(
     }
     if (handle->state == ESP8266_STATE_RECOVERING &&
         (handle->recovery.physical_phase == ESP8266_PHYSICAL_HOLD ||
-         handle->recovery.physical_phase == ESP8266_PHYSICAL_SETTLE)) {
+         handle->recovery.physical_phase == ESP8266_PHYSICAL_SETTLE ||
+         (handle->recovery.physical_phase == ESP8266_PHYSICAL_DONE &&
+          handle->recovery.boot_phase == ESP8266_BOOT_WAIT))) {
         deadlines[count++] = handle->recovery.physical_deadline_ms;
     }
     if (handle->parser.frame_deadline_valid) {
@@ -3191,5 +3195,54 @@ esp8266_status_t esp8266_recovery_physical_step(
     case ESP8266_PHYSICAL_CONTROL_UNKNOWN:
     default:
         return ESP8266_ERROR_INVALID_STATE;
+    }
+}
+
+/* =========================================================================
+ * Internal T08C1: qualify current physical boot before probing
+ * ========================================================================= */
+
+esp8266_status_t esp8266_recovery_boot_step(
+    esp8266_handle_t *h,
+    esp8266_time_t now
+)
+{
+    const esp8266_status_t status = esp8266_recovery_tx_check(h, now);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+    esp8266_recovery_context_t *r = &h->recovery;
+    if (r->physical_phase != ESP8266_PHYSICAL_DONE || h->tx_quiescence_required ||
+        (r->boot_phase != ESP8266_BOOT_IDLE && r->boot_phase != ESP8266_BOOT_WAIT)) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    const esp8266_port_t *port = h->port;
+    if (!port->optional.qualify_boot) {
+        return ESP8266_ERROR_PORT;
+    }
+    if (r->boot_phase == ESP8266_BOOT_IDLE) {
+        if (!esp8266_interval_valid(h->config.timeouts.boot_ms, true)) {
+            return ESP8266_ERROR_INVALID_CONFIG;
+        }
+        /* Fresh post-physical observation; never extend the admission deadline. */
+        r->physical_deadline_ms = (esp8266_time_t)(now + h->config.timeouts.boot_ms);
+        r->boot_phase = ESP8266_BOOT_WAIT;
+        return ESP8266_PENDING;
+    }
+    if (esp8266_pending_due(now, r->physical_deadline_ms, true)) {
+        r->boot_phase = ESP8266_BOOT_FAILED;
+        return ESP8266_ERROR_TIMEOUT;
+    }
+
+    switch (port->optional.qualify_boot(port->context)) {
+    case ESP8266_IO_OK:
+        h->parser = (esp8266_parser_context_t){.state = ESP8266_PARSER_TEXT};
+        r->boot_phase = ESP8266_BOOT_QUALIFIED;
+        return ESP8266_OK;
+    case ESP8266_IO_BUSY:
+        return ESP8266_ERROR_BUSY;
+    default:
+        r->boot_phase = ESP8266_BOOT_FAILED;
+        return ESP8266_ERROR_PORT;
     }
 }

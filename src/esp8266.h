@@ -1230,12 +1230,20 @@ typedef enum {
     ESP8266_PHYSICAL_DONE, /**< Physical primitive complete, not synchronized. */
     ESP8266_PHYSICAL_CONTROL_UNKNOWN /**< Actuator state cannot be proven. */
 } esp8266_physical_phase_t;
+/** @brief Pre-probe boot qualification progress, private by contract. */
+typedef enum {
+    ESP8266_BOOT_IDLE = 0, /**< Boot guard not armed. */
+    ESP8266_BOOT_WAIT, /**< Await current boot evidence. */
+    ESP8266_BOOT_QUALIFIED, /**< Boundary proven; profile/session still unqualified. */
+    ESP8266_BOOT_FAILED /**< Qualification failed; fault containment required. */
+} esp8266_boot_phase_t;
 /** @brief Manual recovery progress; automatic scheduling is optional. */
 typedef struct {
     size_t method_index; /**< Current method. */
     esp8266_time_t deadline_ms; /**< Overall manual recovery deadline. */
-    esp8266_time_t physical_deadline_ms; /**< Hold or settling deadline. */
+    esp8266_time_t physical_deadline_ms; /**< Hold, settling or post-physical boot deadline. */
     esp8266_physical_phase_t physical_phase; /**< Physical execution phase. */
+    esp8266_boot_phase_t boot_phase; /**< Pre-probe qualification phase. */
     uint8_t attempt; /**< Current attempt. */
     bool deadline_valid; /**< Deadline armed. */
 } esp8266_recovery_context_t;
@@ -1400,7 +1408,8 @@ esp8266_status_t esp8266_start(esp8266_handle_t *handle);
  *     unread terminal results. Select the first eligible method in the immutable policy.
  *     Software reset requires a previously synchronized READY command boundary, retired TX,
  *     a qualified AT+RST execute rule and exact stem; physical recovery requires its declared
- *     actuator, TX quiescence and RX retirement capabilities. Require an available bootstrap and profile.
+ *     actuator, TX quiescence, RX retirement and boot qualification capabilities.
+ *     Require an available bootstrap and profile.
  *     A held or uncertain actuator after fault requires explicit board restoration before reinit;
  *     recover rejects this state and deinit never drives GPIO.
  *     Acceptance retires initial attach, invalidates session trust and connection-table validity,

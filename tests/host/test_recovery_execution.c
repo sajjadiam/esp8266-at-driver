@@ -40,11 +40,12 @@ static void setup(fixture_t *f)
     f->port.context = f;
     f->port.capabilities = ESP8266_HW_RESET | ESP8266_HW_ENABLE |
         ESP8266_HW_POWER | ESP8266_HW_ABORT | ESP8266_HW_TX_QUIESCENCE |
-        ESP8266_HW_RX_RETIREMENT;
+        ESP8266_HW_RX_RETIREMENT | ESP8266_HW_BOOT_QUALIFICATION;
     f->port.timing = (esp8266_port_timing_t){1u, 2u, 3u, 4u};
     f->port.optional.request_abort = test_abort;
     f->port.optional.query_tx_idle = test_idle;
     f->port.optional.retire_rx = test_idle;
+    f->port.optional.qualify_boot = test_idle;
     f->handle.port = &f->port;
     f->handle.state = ESP8266_STATE_READY;
     f->handle.synchronized = true;
