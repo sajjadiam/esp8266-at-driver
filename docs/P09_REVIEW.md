@@ -1,0 +1,15 @@
+# ESP-02 P09 — partition invariance and fuzz review
+
+Baseline: approved P08, main commit 6db7f2576024dd2cfd831bf535ff4742b1dd060b. P09 is local pending owner approval. Production sources and headers are unchanged.
+
+## Verification design
+
+The host-only harness compares one-byte chunks against fixed chunk sizes 1–64. It serializes semantic tokens, metadata and individual payload octets into a canonical trace, ignoring offer boundaries. It compares terminal status, state, total consumption, remaining payload, partial-line length, quote/CR state and deadline validity. It checks offset progress, offer bounds, zero acceptance, canaries and sticky LOST. Fixed logical time (near wrap) isolates segmentation from timing. All eight combinations of active/passive, single/multiple and remote-info policy are exercised in deterministic tests; passive notification ignores remote-info. A 256-octet binary example exercises all byte values. The test corpus is synthetic, not captured firmware traffic. The same parser at one-byte segmentation is a metamorphic reference, not an independent grammar oracle.
+
+Run `./run_p09_review.sh` for strict C11 ASan/UBSan tests under GCC and Clang, minimal/default/full, CTest, independent headers and freestanding syntax. Each targeted partition test exercises 7,232 comparisons (43,392 total in six runs); 48 earlier parser regression executions; 50 CTest executions across the two compilers (some optional tests are excluded internally); ten independent header checks and six target syntax checks passed.
+
+Run `./run_p09_fuzz.sh [runs]` for Clang libFuzzer + ASan/UBSan. Default 100,000 runs, seed 8266, max input 1024 bytes. Six original seed files are copied into a temporary corpus; generated inputs are not retained. The final execution completed 100,000 runs without a sanitizer or assertion failure. See fuzz-results.txt. LLVM reference: https://llvm.org/docs/LibFuzzer.html. The harness selects grammar from the last input octet and chunk size from the first; this does not remove either octet from the wire stream. No fuzz coverage percentage is claimed. This is a bounded smoke campaign, not an exhaustive security proof.
+
+## Limitations
+
+Fixed-size partitions, not every possible partition. No independent full grammar oracle, arbitrary clock/fault injection in this harness, partial acceptance beyond zero/full (covered in P08), stale offer replay, arbitrary workspace capacities in this harness, real UART, HIL, target link, stack/WCET or complete optional configuration matrix rerun. Earlier unit tests retain their coverage of loss, deadlines, discard and malformed fields. No production fixes were required by this campaign. Existing strict qualified grammar and synchronous ownership limitations remain. No automatic claim of full ESP-02 firmware qualification or driver readiness. Fuzz script is opt-in; deterministic partition test is added to CMake and run_tests.sh. Next after approval: ESP-03 AT transaction execution and UART process integration.
