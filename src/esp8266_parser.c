@@ -42,6 +42,8 @@ static esp8266_parse_result_t esp8266_parser_lose(
 )
 {
     parser->state = ESP8266_PARSER_LOST;
+    parser->frame_deadline_valid = false;
+    parser->frame_deadline_ms = 0u;
     parser->cr_pending = false;
     parser->header_quoted = false;
     return (esp8266_parse_result_t){.kind = kind};
@@ -298,6 +300,10 @@ static esp8266_ipd_result_t esp8266_ipd_finish(
     parser->line_length = 0u;
     parser->header_quoted = false;
     parser->state = result.length ? ESP8266_PARSER_BINARY : ESP8266_PARSER_TEXT;
+    if (!result.length) {
+        parser->frame_deadline_valid = false;
+        parser->frame_deadline_ms = 0u;
+    }
     result.kind = ESP8266_PARSE_FRAME_START;
     return result;
 }
@@ -609,4 +615,56 @@ esp8266_ipd_result_t esp8266_parser_recvdata_step(
     }
     line->data[parser->line_length++] = byte;
     return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_MORE};
+}
+
+/* =========================================================================
+ * Internal P07: esp8266_parser_frame_arm
+ * ========================================================================= */
+
+esp8266_status_t esp8266_parser_frame_arm(
+    esp8266_parser_context_t *parser,
+    esp8266_time_t now,
+    uint32_t interval_ms
+)
+{
+    if (!parser || !interval_ms || interval_ms > ESP8266_INTERVAL_MAX) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (parser->state != ESP8266_PARSER_HEADER || parser->frame_deadline_valid) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+
+    parser->frame_deadline_ms = (esp8266_time_t)(now + interval_ms);
+    parser->frame_deadline_valid = true;
+
+    return ESP8266_OK;
+}
+
+/* =========================================================================
+ * Internal P07: esp8266_parser_guard
+ * ========================================================================= */
+
+esp8266_status_t esp8266_parser_guard(
+    esp8266_parser_context_t *parser,
+    esp8266_time_t now,
+    bool stream_lost
+)
+{
+    if (!parser) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (parser->state == ESP8266_PARSER_LOST) {
+        return ESP8266_ERROR_SYNC_LOST;
+    }
+    if (stream_lost) {
+        (void)esp8266_parser_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+        return ESP8266_ERROR_DATA_LOSS;
+    }
+    if (parser->frame_deadline_valid &&
+        (uint32_t)(now - parser->frame_deadline_ms) <= ESP8266_INTERVAL_MAX) {
+        (void)esp8266_parser_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+        return ESP8266_ERROR_TIMEOUT;
+    }
+
+    return ESP8266_OK;
 }

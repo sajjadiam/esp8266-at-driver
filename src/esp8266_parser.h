@@ -1,6 +1,6 @@
 /**
  * @file esp8266_parser.h
- * @brief Internal streaming parser primitives (P01-P06).
+ * @brief Internal streaming parser primitives (P01-P07).
  * @note Not an application API. Owner context only; no ISR calls or reentry.
  */
 #ifndef ESP8266_PARSER_H
@@ -117,7 +117,7 @@ typedef struct {
  *     IP text at 45 bytes. The IP text is lexical only, not a validated endpoint.
  *     The returned view expires before the next workspace write; dispatch or copy
  *     immediately. Zero length is a framing result, not a UDP validity claim.
- *     Caller owns timing (including clearing the deadline for zero length), faults,
+ *     Caller owns timing (arming and checking the deadline), faults,
  *     payload routing, discard policy, and profile
  *     qualification. No passive mode, unquoted IP, or arbitrary unknown grammar.
  */
@@ -217,6 +217,41 @@ esp8266_ipd_result_t esp8266_parser_recvdata_step(
     const esp8266_buffer_t *line,
     const esp8266_recvdata_grammar_t *grammar,
     uint8_t byte
+);
+
+/**
+ * @brief Arm one absolute frame deadline at the recognized HEADER prefix.
+ * @param[in,out] parser Context in HEADER with no armed frame deadline.
+ * @param[in] now Sampled modulo-32-bit clock.
+ * @param[in] interval_ms Positive interval, at most ESP8266_INTERVAL_MAX.
+ * @return OK, INVALID_ARG for invalid arguments, INVALID_STATE otherwise.
+ * @note Call immediately on HEADER handoff; do not renew on progress or discard.
+ *     Ordinary partial text lines are not covered by this frame deadline.
+ *     The caller must enforce transaction deadlines separately.
+ */
+esp8266_status_t esp8266_parser_frame_arm(
+    esp8266_parser_context_t *parser,
+    esp8266_time_t now,
+    uint32_t interval_ms
+);
+
+/**
+ * @brief Check stream trust and an armed absolute frame deadline before consuming bytes.
+ * @param[in,out] parser Initialized parser context.
+ * @param[in] now Sampled modulo-32-bit clock; half-range service contract applies.
+ * @param[in] stream_lost True for an untrusted RX batch, byte gap or backend fault.
+ * @return OK if no failure observed; DATA_LOSS on newly observed loss, TIMEOUT on
+ *     expiration, SYNC_LOST if already LOST, INVALID_ARG for NULL.
+ * @note Loss wins over simultaneous expiration. Failures disarm the frame timer,
+ *     preserve length counters for diagnosis and never consume bytes or restore TEXT.
+ *     Caller discards untrusted bytes, invalidates session/transport, publishes root
+ *     fault and completes affected transactions. Call before feeding retained/new RX
+ *     and before further TX; this primitive never reads the port or samples a clock.
+ */
+esp8266_status_t esp8266_parser_guard(
+    esp8266_parser_context_t *parser,
+    esp8266_time_t now,
+    bool stream_lost
 );
 
 #endif
