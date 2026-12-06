@@ -79,4 +79,34 @@ esp8266_status_t esp8266_recovery_boot_step(
     esp8266_time_t now
 );
 
+/** @brief Work accounting and fresh observation from one internal AT probe step. */
+typedef struct {
+    size_t rx_copied; /**< Bytes retired from the backend, including invalidated batches. */
+    size_t rx_consumed; /**< Retained bytes consumed by bootstrap framing. */
+    size_t tx_accepted; /**< Definitely accepted AT prefix, including on failure. */
+    uint32_t uart_faults; /**< Sticky RX fault observation. */
+    esp8266_status_t status; /**< PENDING, ERROR_BUSY, OK or fatal error. */
+} esp8266_at_probe_result_t;
+
+/**
+ * @brief Execute bounded AT probe after a trusted clean attach or qualified physical boot.
+ * @param[in,out] handle Serialized owner; no public transaction or unread result.
+ * @param[in] max_rx Bound on RX copy and framing (each); zero means status-only.
+ * @param[in] max_tx Bound on TX acceptance; zero never transmits.
+ * @return OK once on exact complete OK; PENDING for progress; ERROR_BUSY for backend
+ *     backpressure; fatal status otherwise. Caller latches fatal observation before more work.
+ * @details Uses the qualified standard AT stem, exact AT CR/LF, strict bootstrap grammar:
+ *     empty lines, at most one canonical AT echo, exact OK. Premature or unknown response,
+ *     data header, prompt or malformed framing fails closed. No GMR or profile/session commit.
+ *     At most one RX and one TX callback; fresh clock before/after I/O; no retry or blocking.
+ *     No TX without a nonzero RX budget and a clean empty pre-TX observation. RX work is
+ *     retained across calls. Preserve trailing bytes after terminal and TX retirement evidence.
+ *     Caller must contain fatal errors and must not invoke this primitive again after OK.
+ */
+esp8266_at_probe_result_t esp8266_bootstrap_at_step(
+    esp8266_handle_t *handle,
+    size_t max_rx,
+    size_t max_tx
+);
+
 #endif /* ESP8266_RECOVERY_H */

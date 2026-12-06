@@ -1237,13 +1237,24 @@ typedef enum {
     ESP8266_BOOT_QUALIFIED, /**< Boundary proven; profile/session still unqualified. */
     ESP8266_BOOT_FAILED /**< Qualification failed; fault containment required. */
 } esp8266_boot_phase_t;
+/** @brief Internal AT bootstrap probe phases; not a public transaction. */
+typedef enum {
+    ESP8266_AT_PROBE_IDLE = 0, /**< Await admission to the probe. */
+    ESP8266_AT_PROBE_TX, /**< Accept the exact AT command prefix. */
+    ESP8266_AT_PROBE_WAIT, /**< Await a complete terminal line. */
+    ESP8266_AT_PROBE_DONE, /**< AT accepted; identity remains unqualified. */
+    ESP8266_AT_PROBE_FAILED /**< Fatal observation; contain before further work. */
+} esp8266_at_probe_phase_t;
 /** @brief Manual recovery progress; automatic scheduling is optional. */
 typedef struct {
     size_t method_index; /**< Current method. */
     esp8266_time_t deadline_ms; /**< Overall manual recovery deadline. */
-    esp8266_time_t physical_deadline_ms; /**< Hold, settling or post-physical boot deadline. */
+    esp8266_time_t physical_deadline_ms; /**< Mutually exclusive physical/boot/probe guard. */
     esp8266_physical_phase_t physical_phase; /**< Physical execution phase. */
     esp8266_boot_phase_t boot_phase; /**< Pre-probe qualification phase. */
+    esp8266_at_probe_phase_t at_probe_phase; /**< Internal AT probe phase. */
+    uint8_t at_probe_offset; /**< Definitely accepted AT prefix, 0..4. */
+    bool at_probe_echo_seen; /**< At most one canonical AT echo. */
     uint8_t attempt; /**< Current attempt. */
     bool deadline_valid; /**< Deadline armed. */
 } esp8266_recovery_context_t;
