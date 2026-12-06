@@ -351,7 +351,7 @@ typedef enum {
 /**
  * @brief Immutable command stem table; bounded NUL search and no per-entry fallback.
  * @details Use an explicit instance table, otherwise the selected profile table, otherwise a
- *     compatible built-in table when ESP8266_ENABLE_DEFAULT_COMMAND_TABLE is enabled. Never
+ *     compatible built-in table (currently ESP-AT 2.3) when the default-table switch is enabled. Never
  *     mix missing entries from different tables. All strings and entries remain valid until
  *     deinit. Bootstrap AT/GMR require an explicitly qualified source before profile selection.
  */
@@ -1060,16 +1060,16 @@ typedef struct {
 /** @brief Independent hardware, software and firmware domains. */
 typedef struct {
     uint32_t hardware; /**< Declared hardware. */
-    uint32_t software_compiled; /**< Compiled software. */
+    uint32_t software_compiled; /**< Build-selected features; not proof of implementation. */
     uint32_t software_enabled; /**< Enabled instance software. */
-    esp8266_firmware_caps_t firmware; /**< Established firmware support. */
+    esp8266_firmware_caps_t firmware; /**< Last established support; qualify with synchronization. */
 } esp8266_capabilities_t;
 /** @brief Read-only copy of transaction progress. */
 typedef struct {
-    size_t command_bytes_accepted; /**< Command bytes. */
-    uint32_t payload_bytes_accepted; /**< Payload bytes. */
+    size_t command_bytes_accepted; /**< Active command bytes; zero when inactive. */
+    uint32_t payload_bytes_accepted; /**< Active or retained terminal payload bytes. */
     esp8266_transaction_id_t transaction_id; /**< Active or retained ID. */
-    esp8266_time_t started_ms; /**< Start. */
+    esp8266_time_t started_ms; /**< Active start time; zero when inactive. */
     esp8266_time_t deadline_ms; /**< Nearest active deadline. */
     esp8266_transaction_state_t state; /**< Phase. */
     bool active; /**< Transaction active. */
@@ -1078,14 +1078,14 @@ typedef struct {
 } esp8266_transaction_snapshot_t;
 /** @brief Last established network state. */
 typedef struct {
-    size_t open_connections; /**< Known open links. */
-    size_t tracked_connections; /**< Tracked links. */
+    size_t open_connections; /**< Current-session OPEN records; zero if table invalid. */
+    size_t tracked_connections; /**< Current-session allocated identities, including closed. */
     esp8266_wifi_mode_t wifi_mode; /**< Observed mode. */
     esp8266_wifi_state_t station_state; /**< Observed STA state. */
     esp8266_ap_state_t ap_state; /**< Observed AP state. */
     esp8266_connection_mode_t connection_mode; /**< Observed multiplexing. */
     esp8266_rx_mode_t rx_mode; /**< Observed receive mode. */
-    bool configuration_valid; /**< Network settings known. */
+    bool configuration_valid; /**< Enabled domains have known observed modes in a trusted session. */
     bool connection_table_valid; /**< Link state known. */
 } esp8266_network_snapshot_t;
 /** @brief Coherent processed state; no hidden UART operation. */
@@ -1096,7 +1096,7 @@ typedef struct {
     esp8266_network_snapshot_t network; /**< Network state. */
 #endif
     esp8266_fault_info_t fault; /**< Root fault. */
-    esp8266_time_t timestamp_ms; /**< Last observation. */
+    esp8266_time_t timestamp_ms; /**< Last process time; zero initially or at wrap. */
     esp8266_session_id_t session_id; /**< Session. */
     uint32_t dropped_events; /**< Saturating queue drops; disabled queue is not a drop. */
     esp8266_state_t state; /**< Lifecycle. */
@@ -1166,7 +1166,10 @@ typedef struct {
     size_t tx_chunk_offset; /**< Retained streaming chunk position. */
     size_t tx_chunk_length; /**< Retained streaming chunk length. */
 #endif
-    size_t command_length; /**< Staged length. */
+    size_t command_length; /**< Staged wire length, including CR/LF. */
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+    esp8266_connection_handle_t target; /**< Captured send target; zero generation if absent. */
+#endif
     uint32_t payload_offset; /**< Payload progress. */
     size_t response_length; /**< Stored response. */
     esp8266_transaction_id_t id; /**< Request ID. */
@@ -1175,6 +1178,11 @@ typedef struct {
     esp8266_time_t phase_deadline_ms; /**< Phase deadline. */
     esp8266_time_t overall_deadline_ms; /**< Overall deadline. */
     esp8266_transaction_state_t state; /**< Phase. */
+    /** @brief Any possible wire exposure during this public operation.
+     * @details Arm before write_tx; restore previous value only on guaranteed no-effect return.
+     *     Never clear on TX idle, or between internal commands of a composite operation.
+     */
+    bool wire_exposed;
     bool cancel_requested; /**< Cancellation pending. */
     bool phase_deadline_valid; /**< Phase armed. */
     bool overall_deadline_valid; /**< Overall armed. */
@@ -1211,10 +1219,17 @@ typedef struct {
 /** @brief Manual recovery progress; automatic scheduling is optional. */
 typedef struct {
     size_t method_index; /**< Current method. */
-    esp8266_time_t deadline_ms; /**< Current deadline. */
+    esp8266_time_t deadline_ms; /**< Overall manual recovery deadline. */
     uint8_t attempt; /**< Current attempt. */
     bool deadline_valid; /**< Deadline armed. */
 } esp8266_recovery_context_t;
+/** @brief Initial attach request lifetime, private by contract. */
+typedef enum {
+    ESP8266_START_NOT_REQUESTED = 0, /**< Initial assertion not consumed. */
+    ESP8266_START_QUEUED, /**< Accepted; process has not begun attach. */
+    ESP8266_START_ACTIVE, /**< Process owns the initial attach. */
+    ESP8266_START_FINISHED /**< Initial assertion spent, even on failure. */
+} esp8266_start_phase_t;
 /** @brief Caller-owned instance; private fields, zero-initialize before first init. */
 struct esp8266_handle {
     const esp8266_port_t *port; /**< Borrowed immutable port. */
@@ -1242,9 +1257,11 @@ struct esp8266_handle {
     esp8266_session_id_t session_id; /**< Current session, zero if absent. */
     esp8266_transaction_id_t next_transaction_id; /**< Non-reused ID within initialization. */
     esp8266_time_t last_process_ms; /**< Last processing time. */
+    esp8266_time_t start_deadline_ms; /**< Initial stage deadline while queued/active. */
     uint32_t dropped_events; /**< Saturating lost-event count. */
     esp8266_status_t last_error; /**< Last operational error. */
     esp8266_state_t state; /**< Lifecycle. */
+    esp8266_start_phase_t start_phase; /**< Initial attach ownership. */
     bool event_loss; /**< Notification continuity lost. */
 #if ESP8266_ENABLE_AUTO_RECOVERY
     bool auto_recovery_due_valid; /**< Retry scheduled. */
@@ -1288,7 +1305,7 @@ typedef struct {
     esp8266_transport_t transport; /**< Server transport. */
 } esp8266_server_config_t;
 
-/* Public API declarations (design contracts, not linked implementation) */
+/* Public API declarations (only APIs 01 through 10 implemented in this increment) */
 /**
  * @brief Initializes software only.
  *
@@ -1332,21 +1349,64 @@ esp8266_status_t esp8266_deinit(esp8266_handle_t *handle);
 /**
  * @brief Starts bounded synchronization and identification.
  *
- * @details Requires a trusted attach assertion or a controlled reset boundary. No AT on unknown
- *     framing. A clean-session assertion applies to initial attachment only, not later recovery.
+ * @details Admission only, once per initialized instance. CLEAN_SESSION asserts that the
+ *     application has established normal command mode, retired old TX and stale RX, and
+ *     excluded outstanding operations/responses and ambiguous binary framing. CONTROLLED_RESET
+ *     selects the first physical method; process must establish TX quiescence, retire stale RX
+ *     and verify the boot/command-mode boundary before sending any AT. Never send AT+RST into an
+ *     untrusted stream. Reject ATTACH_NONE. A reset is not proof of normal command mode.
+ *     Require a candidate profile, space for AT+GMR plus CR/LF, and qualified bootstrap stems
+ *     (explicit table AT/GMR or enabled standard built-in source; CUSTOM requires explicit).
+ *     On acceptance sample clock once; initial deadline is overall_ms for clean attach or
+ *     recovery_ms for controlled reset. After reset process arms a separate probe deadline.
+ *     All initial-stage work and deadlines are owned by process; no UART/GPIO operation here.
+ *     Optional state event and INFO log are published at admission, without waiting for space.
+ *     No public transaction ID or mailbox result: lifecycle/fault report attach completion.
+ *     Rejection leaves handle and caller storage unchanged and invokes no callbacks.
  * @param[in,out] handle Initialized owner instance unless specified.
- * @return ESP8266_PENDING if accepted; otherwise an error.
- * @note Serialized owner only; never from an ISR or a driver callback.
+ * @retval ESP8266_PENDING Accepted, not synchronized or ready.
+ * @retval ESP8266_ERROR_INVALID_ARG NULL handle.
+ * @retval ESP8266_ERROR_NOT_INITIALIZED Unbound instance.
+ * @retval ESP8266_ERROR_BUSY Active operation or unread result.
+ * @retval ESP8266_ERROR_INVALID_STATE Not initial unsynchronized state or assertion spent.
+ * @retval ESP8266_ERROR_INVALID_CONFIG Missing trust assertion or invalid explicit bootstrap.
+ * @retval ESP8266_ERROR_UNSUPPORTED No candidate profile or qualified bootstrap source.
+ * @retval ESP8266_ERROR_BUFFER_OVERFLOW Command scratch cannot hold AT+GMR with CR/LF.
+ * @note Serialized owner only; never from an ISR or a driver callback. Subsequent recover
+ *     must retire any unused initial assertion before acting; start cannot reassert trust.
  */
 esp8266_status_t esp8266_start(esp8266_handle_t *handle);
 
 /**
  * @brief Requests explicit recovery.
  *
- * @details Requires a provable boundary; no automatic replay. Manual recovery remains available
- *     without auto recovery.
+ * @details Admission only in READY, FAULT or UNSYNCHRONIZED. Reject active operations and
+ *     unread terminal results. Select the first eligible method in the immutable policy.
+ *     Software reset requires a previously synchronized READY command boundary, retired TX,
+ *     a qualified AT+RST execute rule and exact stem; physical recovery requires its declared
+ *     actuator and TX quiescence capability. Require an available bootstrap and profile.
+ *     Acceptance retires initial attach, invalidates session trust and connection-table validity,
+ *     preserves session generation, fault, TX uncertainty, buffers and existing result history,
+ *     and supersedes scheduled auto recovery. Physical recovery marks the parser LOST.
+ *     Software recovery retains parser/profile state solely for revalidation and reset execution.
+ *     Process must check pending RX faults and revalidate the boundary before issuing AT+RST.
+ *     The overall recovery deadline starts at admission and includes attempts, backoff and probe;
+ *     never extend it on retries. Attempt zero means execution not started. No public mailbox
+ *     reservation, UART/GPIO operation or replay. State event and optional INFO log at admission.
+ *     All old network/firmware observations are non-authoritative until requalified; process must
+ *     retire old connection records and advance the non-reused session generation before READY.
+ *     Manual recovery remains available without auto recovery. Rejection changes nothing and
+ *     calls no callback.
  * @param[in,out] handle Initialized owner instance unless specified.
- * @return ESP8266_PENDING if accepted; otherwise an error.
+ * @retval ESP8266_PENDING Accepted, not recovered.
+ * @retval ESP8266_ERROR_INVALID_ARG NULL handle.
+ * @retval ESP8266_ERROR_NOT_INITIALIZED Unbound instance.
+ * @retval ESP8266_ERROR_BUSY Active operation or unread result.
+ * @retval ESP8266_ERROR_INVALID_STATE Invalid lifecycle or binding.
+ * @retval ESP8266_ERROR_ID_EXHAUSTED No next session generation.
+ * @retval ESP8266_ERROR_UNSUPPORTED No eligible method, profile or bootstrap.
+ * @retval ESP8266_ERROR_INVALID_CONFIG Invalid explicit bootstrap.
+ * @retval ESP8266_ERROR_BUFFER_OVERFLOW Insufficient command scratch.
  * @note Serialized owner only; never from an ISR or a driver callback.
  */
 esp8266_status_t esp8266_recover(esp8266_handle_t *handle);
@@ -1354,8 +1414,15 @@ esp8266_status_t esp8266_recover(esp8266_handle_t *handle);
 /**
  * @brief Builds command text without transmitting.
  *
- * @details Profile validates syntax, length and effects. Parameters must already be encoded.
- *     No terminator is appended; submit adds CR/LF. No partial output on capacity failure.
+ * @details Requires a synchronized READY instance with selected profile and established rule
+ *     capabilities. Construction is not execution authorization; submit must validate effects
+ *     and command-specific parameter semantics. Parameters must already be profile-encoded,
+ *     with no literal ASCII controls or DEL. STANDARD SET requires nonempty parameters;
+ *     STANDARD EXECUTE/QUERY/TEST require none. ATE is EXECUTE/SUFFIX with one byte 0 or 1.
+ *     CUSTOM syntax is unsupported. No NUL or CR/LF is appended; submit adds CR/LF. The profile
+ *     wire limit includes both terminator bytes. No output or written update on any failure.
+ * @pre Destination bytes, written, descriptors, input spans and live driver storage are disjoint;
+ *     the selected table contains readable NUL-terminated strings. No overlap checks are made.
  * @param[in] handle Initialized owner instance.
  * @param[in] request Logical ID, form and encoded parameters.
  * @param[in,out] destination Disjoint writable destination.
@@ -1374,9 +1441,17 @@ esp8266_status_t esp8266_build_command(
 /**
  * @brief Admits one custom transaction.
  *
- * @details Copies text and reserves terminal slot before returning. Reject unknown effects or
- *     grammar.
+ * @details Copies text, appends CR/LF and reserves terminal slot before returning. Rejects
+ *     unknown effects or grammar. This increment admits only qualified read-only AT forms and
+ *     fixed-length TCP/TLS CIPSEND in normal mode. Raw mutations, UDP sends, passthrough and
+ *     custom completion are unsupported. For sends, process must revalidate the captured target
+ *     generation, pending UART faults and the command boundary before the first TX. Timeout
+ *     overrides are resolved at admission; TX and overall deadlines start at admission.
+ *     The earlier deadline expires first.
  *     Borrowed buffers are released at terminal publication; response remains caller-owned.
+ * @pre All input spans, output ID, descriptors and live storage are disjoint, except that
+ *     command text may start at the command workspace address. Partial overlap is forbidden.
+ *     Rejection preserves caller storage and handle, except optional busy-rejection statistics.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] command Descriptor; pointed-to payload/response retained per policy.
  * @param[out] transaction_id Accepted ID; unchanged on rejection.
@@ -1393,11 +1468,20 @@ esp8266_status_t esp8266_submit(
 /**
  * @brief Requests cancellation.
  *
- * @details Does not guarantee rollback or a synchronized session. Ambiguous outcomes require a
- *     boundary.
+ * @details Before any possible wire exposure, publishes CANCELED/NOT_EXECUTED immediately,
+ *     releases borrowed descriptors and retains the result until take_result. Otherwise sets
+ *     cancel_requested without changing the phase, counters or deadlines. Process must resolve
+ *     cancellation before further transaction TX/provider calls; no rollback is implied.
+ *     Repeating a deferred request for the same active ID is idempotent. Cancellation of an
+ *     already published result is rejected. An unobserved deadline does not defeat pre-wire
+ *     cancellation. A result already published by process always wins.
  * @param[in,out] handle Initialized owner instance unless specified.
- * @param[in] transaction_id Accepted request ID.
- * @return ESP8266_PENDING on acceptance, or an error.
+ * @param[in] transaction_id Nonzero accepted request ID in this instance.
+ * @retval ESP8266_PENDING Accepted, including immediate publication or repeated request.
+ * @retval ESP8266_ERROR_INVALID_ARG NULL handle or zero ID.
+ * @retval ESP8266_ERROR_NOT_INITIALIZED Unbound instance.
+ * @retval ESP8266_ERROR_INVALID_STATE Invalid binding, phase or mailbox ownership.
+ * @retval ESP8266_ERROR_NO_DATA No matching active transaction.
  * @note Serialized owner only; never from an ISR or a driver callback.
  */
 esp8266_status_t esp8266_cancel(esp8266_handle_t *handle, esp8266_transaction_id_t transaction_id);
@@ -1405,10 +1489,18 @@ esp8266_status_t esp8266_cancel(esp8266_handle_t *handle, esp8266_transaction_id
 /**
  * @brief Consumes one retained terminal result.
  *
- * @details Exactly once; releases reserved slot, not necessarily synchronization.
- * @param[in,out] handle Initialized owner instance unless specified.
- * @param[out] result Terminal result, unchanged if absent.
- * @return ESP8266_OK, ERROR_NO_DATA, or an argument/state error.
+ * @details Copies the retained result exactly once, clears the mailbox, and returns the
+ *     transaction context to IDLE. Does not change lifecycle, synchronization, TX quiescence,
+ *     fault, session, event queue, or response bytes. No callbacks are invoked.
+ * @param[in,out] handle Initialized owner instance, including unsynchronized or faulted instances.
+ * @param[out] result Terminal result, unchanged on any rejected call.
+ * @retval ESP8266_OK Result consumed; the operation status is in result->status.
+ * @retval ESP8266_ERROR_NO_DATA Mailbox empty or reserved; no terminal result available.
+ * @retval ESP8266_ERROR_INVALID_ARG NULL argument or direct mailbox output alias.
+ * @retval ESP8266_ERROR_NOT_INITIALIZED Instance not initialized.
+ * @retval ESP8266_ERROR_INVALID_STATE Missing port binding, invalid mailbox state,
+ *     or pending mailbox without terminal transaction phase.
+ * @pre Output storage is writable, correctly aligned and disjoint from all live driver storage.
  * @note Serialized owner only; never from an ISR or a driver callback.
  */
 esp8266_status_t esp8266_take_result(
@@ -1420,10 +1512,19 @@ esp8266_status_t esp8266_take_result(
 /**
  * @brief Consumes one optional notification.
  *
- * @details Queue loss is separately observable in snapshot; terminal results never depend on queue.
- * @param[in,out] handle Initialized owner instance unless specified.
- * @param[out] event Next event; unchanged if absent.
- * @return ESP8266_OK, ERROR_NO_DATA, or an applicable error.
+ * @details Copies the oldest retained record and advances the read index. Does not erase
+ *     storage, clear event loss, change the write index, or consume a terminal result.
+ *     Old-session records are retained notifications, not proof of current state.
+ *     No callbacks are invoked. Queue loss is separately observable in snapshot.
+ * @param[in,out] handle Initialized owner instance, including unsynchronized or faulted instances.
+ * @param[out] event Next event; unchanged on any rejected call.
+ * @retval ESP8266_OK One record consumed.
+ * @retval ESP8266_ERROR_NO_DATA Enabled queue is empty.
+ * @retval ESP8266_ERROR_UNSUPPORTED Queue not enabled for this instance.
+ * @retval ESP8266_ERROR_INVALID_ARG NULL argument or direct alias of the next queue record.
+ * @retval ESP8266_ERROR_NOT_INITIALIZED Instance not initialized.
+ * @retval ESP8266_ERROR_INVALID_STATE Missing port binding or inconsistent queue geometry/storage.
+ * @pre Output storage is writable, correctly aligned and disjoint from all live driver storage.
  * @note Serialized owner only; never from an ISR or a driver callback.
  */
 esp8266_status_t esp8266_take_event(esp8266_handle_t *handle, esp8266_event_t *event);
@@ -1432,7 +1533,16 @@ esp8266_status_t esp8266_take_event(esp8266_handle_t *handle, esp8266_event_t *e
 /**
  * @brief Copies processed state.
  *
- * @details No I/O or state mutation. Check validity flags.
+ * @details No I/O or state mutation. Timestamp is last_process_ms, not the current time.
+ *     Active deadlines use modular half-range ordering. Terminal progress uses retained
+ *     result ID and payload bytes; command offset and start time are no longer available.
+ *     Firmware masks and observed modes are retained observations, not live verification.
+ *     Network configuration validity covers observed modes only, not IP or DHCP settings.
+ *     Tracked count includes allocated identities in the current session, even closed;
+ *     open count is zero unless the connection table is trusted. Disabled domains remain
+ *     unknown. Connection count extraction scans caller-owned records once when enabled.
+ *     On error, output is unchanged. Output must be writable and disjoint from all
+ *     driver-owned and bound storage. No general pointer/overlap validation is attempted.
  * @param[in] handle Initialized owner instance.
  * @param[out] snapshot Destination record.
  * @return ESP8266_OK on completion, or an applicable error status.
@@ -1441,23 +1551,37 @@ esp8266_status_t esp8266_take_event(esp8266_handle_t *handle, esp8266_event_t *e
 esp8266_status_t esp8266_get_snapshot(const esp8266_handle_t *handle, esp8266_snapshot_t *snapshot);
 
 /**
- * @brief Copies retained root fault.
+ * @brief Copies retained root fault without consuming it.
  *
- * @details No I/O or state mutation. Check validity flags.
- * @param[in] handle Initialized owner instance.
- * @param[out] fault Destination record.
- * @return ESP8266_OK on completion, or an applicable error status.
+ * @details No I/O or state mutation. A successful read does not imply a fault exists.
+ *     Check valid before interpreting the record, latched for active fault status, and
+ *     firmware_error_valid before interpreting the firmware error code. Historical session,
+ *     timestamp, origin and phase are preserved. Repeated reads do not acknowledge a fault.
+ * @param[in] handle Initialized owner instance, including unsynchronized or fault state.
+ * @param[out] fault Writable destination disjoint from the handle and bound storage.
+ * @retval ESP8266_OK Record copied, including an invalid (no fault) record.
+ * @retval ESP8266_ERROR_INVALID_ARG NULL argument or direct alias of the retained record.
+ * @retval ESP8266_ERROR_NOT_INITIALIZED Instance not initialized.
+ * @retval ESP8266_ERROR_INVALID_STATE Missing port binding.
+ * @note Output is unchanged on rejection.
  * @note Serialized owner only; never from an ISR or a driver callback.
  */
 esp8266_status_t esp8266_get_fault(const esp8266_handle_t *handle, esp8266_fault_info_t *fault);
 
 /**
- * @brief Copies established firmware identity.
+ * @brief Copies the retained observed firmware identity without refreshing it.
  *
- * @details No I/O or state mutation. Check validity flags.
- * @param[in] handle Initialized owner instance.
- * @param[out] info Destination record.
- * @return ESP8266_OK on completion, or an applicable error status.
+ * @details No I/O or state mutation. OK does not imply identification is complete.
+ *     Family and each version validity flag are independent. Numeric fields are meaningful
+ *     only when their corresponding validity flag is true. Retained identity may be historical
+ *     during loss of synchronization or recovery; it does not prove current firmware support.
+ * @param[in] handle Initialized owner instance, including unsynchronized or fault state.
+ * @param[out] info Writable destination disjoint from the handle and bound storage.
+ * @retval ESP8266_OK Record copied, including an unknown identity.
+ * @retval ESP8266_ERROR_INVALID_ARG NULL argument or direct alias of the retained record.
+ * @retval ESP8266_ERROR_NOT_INITIALIZED Instance not initialized.
+ * @retval ESP8266_ERROR_INVALID_STATE Missing port binding.
+ * @note Output is unchanged on rejection.
  * @note Serialized owner only; never from an ISR or a driver callback.
  */
 esp8266_status_t esp8266_get_firmware_info(

@@ -1,8 +1,72 @@
 /**
  * @file esp8266.c
- * @brief Portable ESP8266 AT driver; review increment implementing APIs 01 and 02.
+ * @brief Portable ESP8266 AT driver; review increment implementing APIs 01 through 10.
  */
 #include "esp8266.h"
+
+#if ESP8266_ENABLE_DEFAULT_COMMAND_TABLE
+/* Default ESP-AT 2.3 stems; presence does not establish support. */
+static const char *const esp8266_default_commands[ESP8266_CMD_COUNT] = {
+    [ESP8266_CMD_AT]                  = "AT",
+    [ESP8266_CMD_RST]                 = "AT+RST",
+    [ESP8266_CMD_GMR]                 = "AT+GMR",
+    [ESP8266_CMD_CMD]                 = "AT+CMD",
+    [ESP8266_CMD_ATE]                 = "ATE",
+    [ESP8266_CMD_RESTORE]             = "AT+RESTORE",
+    [ESP8266_CMD_UART_CUR]            = "AT+UART_CUR",
+    [ESP8266_CMD_UART_DEF]            = "AT+UART_DEF",
+    [ESP8266_CMD_SYSRAM]              = "AT+SYSRAM",
+    [ESP8266_CMD_SYSSTORE]            = "AT+SYSSTORE",
+    [ESP8266_CMD_SLEEP]               = "AT+SLEEP",
+    [ESP8266_CMD_GSLP]                = "AT+GSLP",
+    [ESP8266_CMD_CWMODE]              = "AT+CWMODE",
+    [ESP8266_CMD_CWSTATE]             = "AT+CWSTATE",
+    [ESP8266_CMD_CWJAP]               = "AT+CWJAP",
+    [ESP8266_CMD_CWQAP]               = "AT+CWQAP",
+    [ESP8266_CMD_CWLAP]               = "AT+CWLAP",
+    [ESP8266_CMD_CWLAPOPT]            = "AT+CWLAPOPT",
+    [ESP8266_CMD_CWSAP]               = "AT+CWSAP",
+    [ESP8266_CMD_CWLIF]               = "AT+CWLIF",
+    [ESP8266_CMD_CWQIF]               = "AT+CWQIF",
+    [ESP8266_CMD_CWDHCP]              = "AT+CWDHCP",
+    [ESP8266_CMD_CWDHCPS]             = "AT+CWDHCPS",
+    [ESP8266_CMD_CWAUTOCONN]          = "AT+CWAUTOCONN",
+    [ESP8266_CMD_CWRECONNCFG]         = "AT+CWRECONNCFG",
+    [ESP8266_CMD_CWHOSTNAME]          = "AT+CWHOSTNAME",
+    [ESP8266_CMD_CIPSTA]              = "AT+CIPSTA",
+    [ESP8266_CMD_CIPAP]               = "AT+CIPAP",
+    [ESP8266_CMD_CIPSTAMAC]           = "AT+CIPSTAMAC",
+    [ESP8266_CMD_CIPAPMAC]            = "AT+CIPAPMAC",
+    [ESP8266_CMD_CIPV6]               = "AT+CIPV6",
+    [ESP8266_CMD_CIPSTATE]            = "AT+CIPSTATE",
+    [ESP8266_CMD_CIPSTATUS]           = "AT+CIPSTATUS",
+    [ESP8266_CMD_CIPSTART]            = "AT+CIPSTART",
+    [ESP8266_CMD_CIPSTARTEX]          = "AT+CIPSTARTEX",
+    [ESP8266_CMD_CIPCLOSE]            = "AT+CIPCLOSE",
+    [ESP8266_CMD_CIPSEND]             = "AT+CIPSEND",
+    [ESP8266_CMD_CIPSENDEX]           = "AT+CIPSENDEX",
+    [ESP8266_CMD_CIPMUX]              = "AT+CIPMUX",
+    [ESP8266_CMD_CIPMODE]             = "AT+CIPMODE",
+    [ESP8266_CMD_CIPSERVER]           = "AT+CIPSERVER",
+    [ESP8266_CMD_CIPSERVERMAXCONN]    = "AT+CIPSERVERMAXCONN",
+    [ESP8266_CMD_CIPSTO]              = "AT+CIPSTO",
+    [ESP8266_CMD_CIFSR]               = "AT+CIFSR",
+    [ESP8266_CMD_CIPDINFO]            = "AT+CIPDINFO",
+    [ESP8266_CMD_CIPRECVMODE]         = "AT+CIPRECVMODE",
+    [ESP8266_CMD_CIPRECVDATA]         = "AT+CIPRECVDATA",
+    [ESP8266_CMD_CIPRECVLEN]          = "AT+CIPRECVLEN",
+    [ESP8266_CMD_CIPDOMAIN]           = "AT+CIPDOMAIN",
+    [ESP8266_CMD_CIPDNS]              = "AT+CIPDNS",
+    [ESP8266_CMD_PING]                = "AT+PING",
+    [ESP8266_CMD_CIPSSLCCONF]         = "AT+CIPSSLCCONF",
+    [ESP8266_CMD_CIPSSLCCN]           = "AT+CIPSSLCCN",
+    [ESP8266_CMD_CIPSSLCSNI]          = "AT+CIPSSLCSNI",
+    [ESP8266_CMD_CIPSSLCALPN]         = "AT+CIPSSLCALPN",
+    [ESP8266_CMD_CIPSSLCPSK]          = "AT+CIPSSLCPSK",
+    [ESP8266_CMD_CIPSNTPCFG]          = "AT+CIPSNTPCFG",
+    [ESP8266_CMD_CIPSNTPTIME]         = "AT+CIPSNTPTIME",
+};
+#endif
 
 /* Check pointer/count coherence without assuming an address-space representation. */
 static bool esp8266_storage_valid(const void *data, size_t count, size_t element_size)
@@ -476,7 +540,7 @@ esp8266_status_t esp8266_init(
  * ========================================================================= */
 
 /* Reject operations that still own resources or have an unread terminal result. */
-static bool esp8266_deinit_busy(const esp8266_handle_t *handle)
+static bool esp8266_operation_busy(const esp8266_handle_t *handle)
 {
     return handle->state == ESP8266_STATE_PROBING ||
            handle->state == ESP8266_STATE_RECOVERING ||
@@ -521,7 +585,7 @@ esp8266_status_t esp8266_deinit(esp8266_handle_t *handle)
     if (!handle->port) {
         return ESP8266_ERROR_INVALID_STATE;
     }
-    if (esp8266_deinit_busy(handle)) {
+    if (esp8266_operation_busy(handle)) {
         return ESP8266_ERROR_BUSY;
     }
     if (handle->state != ESP8266_STATE_UNSYNCHRONIZED &&
@@ -535,5 +599,1556 @@ esp8266_status_t esp8266_deinit(esp8266_handle_t *handle)
     }
 
     *handle = (esp8266_handle_t){0};
+    return ESP8266_OK;
+}
+
+/* =========================================================================
+ * API 03: esp8266_start
+ * ========================================================================= */
+
+/* A bootstrap stem must exactly match the qualified standard execute form. */
+static bool esp8266_bootstrap_stem_valid(const char *stem, const char *expected)
+{
+    if (!stem) {
+        return false;
+    }
+    while (*expected != '\0') {
+        if (*stem != *expected) {
+            return false;
+        }
+        ++stem;
+        ++expected;
+    }
+    return *stem == '\0';
+}
+
+/* The pre-profile source is explicit; never fill missing user entries from defaults. */
+static esp8266_status_t esp8266_start_bootstrap(const esp8266_config_t *config)
+{
+    const esp8266_command_table_t *table = &config->command_table;
+    if (table->entries) {
+        if (table->count <= (size_t)ESP8266_CMD_GMR ||
+            !esp8266_bootstrap_stem_valid(table->entries[ESP8266_CMD_AT], "AT") ||
+            !esp8266_bootstrap_stem_valid(table->entries[ESP8266_CMD_GMR], "AT+GMR")) {
+            return ESP8266_ERROR_INVALID_CONFIG;
+        }
+        return ESP8266_OK;
+    }
+    if (config->profile == ESP8266_PROFILE_CUSTOM || !ESP8266_ENABLE_DEFAULT_COMMAND_TABLE) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    return ESP8266_OK;
+}
+
+/* A compiled candidate is not an identified firmware or proven runtime capability. */
+static bool esp8266_start_profile_available(const esp8266_config_t *config)
+{
+    switch (config->profile) {
+    case ESP8266_PROFILE_AUTO:
+        return ESP8266_ENABLE_PROFILE_ESP_AT_2_3 || ESP8266_ENABLE_PROFILE_ESP_AT_2_2 ||
+            ESP8266_ENABLE_PROFILE_NONOS_AT;
+    case ESP8266_PROFILE_ESP_AT:
+        return ESP8266_ENABLE_PROFILE_ESP_AT_2_3 || ESP8266_ENABLE_PROFILE_ESP_AT_2_2;
+    case ESP8266_PROFILE_NONOS_AT:
+        return ESP8266_ENABLE_PROFILE_NONOS_AT != 0;
+    case ESP8266_PROFILE_CUSTOM:
+        /* init has validated a custom registry entry and its built-in grammar. */
+        return ESP8266_ENABLE_CUSTOM_PROFILE && config->profile_registry.count != 0u;
+    default:
+        return false;
+    }
+}
+
+/* Skip software reset: command framing is not trusted before initial attachment. */
+static bool esp8266_start_physical_method(const esp8266_config_t *config, size_t *index)
+{
+    const esp8266_recovery_config_t *recovery = &config->recovery;
+    for (size_t i = 0u; i < recovery->method_count; ++i) {
+        if (recovery->methods[i] != ESP8266_RECOVERY_SOFTWARE) {
+            *index = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Check the initial-only admission boundary before any callback or mutation. */
+static esp8266_status_t esp8266_start_validate(const esp8266_handle_t *handle)
+{
+    if (!handle) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (handle->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!handle->port) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (esp8266_operation_busy(handle)) {
+        return ESP8266_ERROR_BUSY;
+    }
+    if (handle->state != ESP8266_STATE_UNSYNCHRONIZED ||
+        handle->start_phase != ESP8266_START_NOT_REQUESTED || handle->session_id != 0u ||
+        handle->synchronized || handle->tx_quiescence_required || handle->fault.latched) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (handle->config.attach_mode != ESP8266_ATTACH_CLEAN_SESSION &&
+        handle->config.attach_mode != ESP8266_ATTACH_CONTROLLED_RESET) {
+        return ESP8266_ERROR_INVALID_CONFIG;
+    }
+    if (!esp8266_start_profile_available(&handle->config)) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    if (handle->config.workspace.command.capacity < sizeof("AT+GMR\r\n") - 1u) {
+        return ESP8266_ERROR_BUFFER_OVERFLOW;
+    }
+    return esp8266_start_bootstrap(&handle->config);
+}
+
+#if ESP8266_ENABLE_EVENT_QUEUE
+/* Publish one optional state event; never block or overwrite a queued event. */
+static void esp8266_state_event(
+    esp8266_handle_t *handle,
+    esp8266_state_t previous,
+    esp8266_time_t now
+)
+{
+    const esp8266_event_storage_t *storage = &handle->config.event_storage;
+    esp8266_event_queue_context_t *queue = &handle->event_queue;
+    if (!(handle->config.features & ESP8266_FEATURE_EVENT_QUEUE)) {
+        return;
+    }
+    if (queue->count == storage->capacity) {
+        handle->event_loss = true;
+        if (handle->dropped_events != UINT32_MAX) {
+            ++handle->dropped_events;
+        }
+        return;
+    }
+    storage->data[queue->head] = (esp8266_event_t){
+        .data.state = {previous, handle->state},
+        .timestamp_ms = now,
+        .session_id = handle->session_id,
+        .type = ESP8266_EVENT_STATE_CHANGED
+    };
+    ++queue->head;
+    if (queue->head == storage->capacity) {
+        queue->head = 0u;
+    }
+    ++queue->count;
+}
+#endif
+
+/* Report admission after committing the lifecycle; optional callbacks cannot veto it. */
+static void esp8266_state_notify(
+    esp8266_handle_t *handle,
+    esp8266_state_t previous,
+    esp8266_time_t now
+)
+{
+    (void)handle;
+    (void)previous;
+    (void)now;
+#if ESP8266_ENABLE_EVENT_QUEUE
+    esp8266_state_event(handle, previous, now);
+#endif
+#if ESP8266_ENABLE_LOGGING
+    const esp8266_log_config_t *log = &handle->config.logging;
+    if ((handle->config.features & ESP8266_FEATURE_LOGGING) &&
+        log->level >= ESP8266_LOG_INFO) {
+        const esp8266_log_record_t record = {
+            .timestamp_ms = now,
+            .session_id = handle->session_id,
+            .value = (uint32_t)handle->state,
+            .level = ESP8266_LOG_INFO,
+            .code = ESP8266_LOG_CODE_STATE_CHANGED,
+            .status = ESP8266_PENDING
+        };
+        log->callback(log->user_context, &record);
+    }
+#endif
+}
+
+esp8266_status_t esp8266_start(esp8266_handle_t *handle)
+{
+    const esp8266_status_t status = esp8266_start_validate(handle);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+
+    const bool reset = handle->config.attach_mode == ESP8266_ATTACH_CONTROLLED_RESET;
+    size_t method_index = 0u;
+    if (reset && !esp8266_start_physical_method(&handle->config, &method_index)) {
+        return ESP8266_ERROR_INVALID_CONFIG;
+    }
+
+    const esp8266_time_t now = handle->port->required.now_ms(handle->port->context);
+    const uint32_t interval = reset ? handle->config.timeouts.recovery_ms :
+        handle->config.timeouts.overall_ms;
+    handle->start_deadline_ms = (esp8266_time_t)(now + interval);
+    handle->start_phase = ESP8266_START_QUEUED;
+    handle->state = reset ? ESP8266_STATE_RECOVERING : ESP8266_STATE_PROBING;
+    if (reset) {
+        handle->recovery.method_index = method_index;
+        handle->parser.state = ESP8266_PARSER_LOST;
+    }
+    esp8266_state_notify(handle, ESP8266_STATE_UNSYNCHRONIZED, now);
+    return ESP8266_PENDING;
+}
+
+/* =========================================================================
+ * API 04: esp8266_recover
+ * ========================================================================= */
+
+/* Software reset needs a previously trusted command boundary, not just an idle slot. */
+static bool esp8266_recovery_boundary_valid(const esp8266_handle_t *handle)
+{
+    const esp8266_parser_context_t *parser = &handle->parser;
+    return handle->state == ESP8266_STATE_READY && handle->synchronized &&
+        handle->session_id != 0u && !handle->fault.latched &&
+        !handle->tx_quiescence_required && parser->state == ESP8266_PARSER_TEXT &&
+        parser->line_length == 0u && parser->chunk_offset == parser->chunk_length &&
+        parser->frame_remaining == 0u && !parser->frame_deadline_valid;
+}
+
+/* Do not infer reset support from a command name or mix sparse command tables. */
+static bool esp8266_recovery_software_valid(const esp8266_handle_t *handle)
+{
+    const esp8266_profile_t *profile = handle->profile;
+    if (!esp8266_recovery_boundary_valid(handle) || !profile || !profile->rules ||
+        profile->rule_count <= (size_t)ESP8266_CMD_RST ||
+        profile->limits.max_command_length < sizeof("AT+RST\r\n") - 1u) {
+        return false;
+    }
+
+    const esp8266_command_rule_t *rule = &profile->rules[ESP8266_CMD_RST][ESP8266_AT_EXECUTE];
+    const uint32_t required = rule->required_capabilities | ESP8266_FW_BASE_AT |
+        ESP8266_FW_NORMAL_MODE;
+    if (!rule->supported || rule->syntax != ESP8266_AT_SYNTAX_STANDARD ||
+        rule->completion != ESP8266_COMPLETION_OK_ERROR ||
+        !(rule->effects & ESP8266_AT_EFFECT_RESET) ||
+        (rule->effects & ESP8266_AT_EFFECT_PERSISTENT) ||
+        (handle->firmware_caps.known & required) != required ||
+        (handle->firmware_caps.supported & required) != required) {
+        return false;
+    }
+
+    const esp8266_command_table_t *table = &handle->config.command_table;
+    if (!table->entries) {
+        table = &profile->commands;
+    }
+    /* Until the built-in profile supplies a qualified table, fail closed. */
+    return table->entries && table->count > (size_t)ESP8266_CMD_RST &&
+        esp8266_bootstrap_stem_valid(table->entries[ESP8266_CMD_RST], "AT+RST");
+}
+
+/* Select the first eligible policy entry; re-evaluate later attempts in process. */
+static bool esp8266_recovery_select(const esp8266_handle_t *handle, size_t *index)
+{
+    const esp8266_recovery_config_t *policy = &handle->config.recovery;
+    for (size_t i = 0u; i < policy->method_count; ++i) {
+        const esp8266_recovery_method_t method = policy->methods[i];
+        const bool eligible = method == ESP8266_RECOVERY_SOFTWARE ?
+            esp8266_recovery_software_valid(handle) :
+            esp8266_recovery_method_valid(method, handle->port);
+        if (eligible) {
+            *index = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Check admission without observing hardware or mutating any borrowed storage. */
+static esp8266_status_t esp8266_recover_validate(const esp8266_handle_t *handle)
+{
+    if (!handle) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (handle->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!handle->port) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (esp8266_operation_busy(handle)) {
+        return ESP8266_ERROR_BUSY;
+    }
+    if (handle->state != ESP8266_STATE_READY && handle->state != ESP8266_STATE_FAULT &&
+        handle->state != ESP8266_STATE_UNSYNCHRONIZED) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (handle->session_id == UINT32_MAX) {
+        return ESP8266_ERROR_ID_EXHAUSTED;
+    }
+    if (!handle->config.recovery.method_count ||
+        !esp8266_start_profile_available(&handle->config)) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    if (handle->config.workspace.command.capacity < sizeof("AT+GMR\r\n") - 1u) {
+        return ESP8266_ERROR_BUFFER_OVERFLOW;
+    }
+    return esp8266_start_bootstrap(&handle->config);
+}
+
+esp8266_status_t esp8266_recover(esp8266_handle_t *handle)
+{
+    const esp8266_status_t status = esp8266_recover_validate(handle);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+
+    size_t index = 0u;
+    if (!esp8266_recovery_select(handle, &index)) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    const esp8266_time_t now = handle->port->required.now_ms(handle->port->context);
+    const esp8266_state_t previous = handle->state;
+    handle->recovery = (esp8266_recovery_context_t){
+        .method_index = index,
+        .deadline_ms = (esp8266_time_t)(now + handle->config.timeouts.recovery_ms),
+        .deadline_valid = true
+    };
+    handle->start_phase = ESP8266_START_FINISHED;
+    handle->synchronized = false;
+    handle->state = ESP8266_STATE_RECOVERING;
+    if (handle->config.recovery.methods[index] != ESP8266_RECOVERY_SOFTWARE) {
+        handle->parser.state = ESP8266_PARSER_LOST;
+    }
+#if ESP8266_ENABLE_NETWORK
+    handle->network.table_valid = false;
+#endif
+#if ESP8266_ENABLE_AUTO_RECOVERY
+    handle->auto_recovery_due_valid = false;
+#endif
+    esp8266_state_notify(handle, previous, now);
+    return ESP8266_PENDING;
+}
+
+/* =========================================================================
+ * API 05: esp8266_build_command
+ * ========================================================================= */
+
+/* Resolve one entire table, never individual missing entries. */
+static esp8266_command_table_t esp8266_build_table(const esp8266_handle_t *handle)
+{
+    if (handle->config.command_table.entries) {
+        return handle->config.command_table;
+    }
+    if (handle->profile->commands.entries) {
+        return handle->profile->commands;
+    }
+#if ESP8266_ENABLE_DEFAULT_COMMAND_TABLE
+    if (handle->profile->family == ESP8266_FIRMWARE_ESP_AT &&
+        handle->profile->grammar == ESP8266_GRAMMAR_ESP_AT_2_3) {
+        return (esp8266_command_table_t){esp8266_default_commands, ESP8266_CMD_COUNT};
+    }
+#endif
+    return (esp8266_command_table_t){0};
+}
+
+/* Require an established profile; construction alone does not authorize execution. */
+static esp8266_status_t esp8266_build_validate(
+    const esp8266_handle_t *handle,
+    const esp8266_command_request_t *request,
+    const esp8266_buffer_t *destination,
+    const size_t *written
+)
+{
+    if (!handle || !request || !destination || !written || !destination->data ||
+        (request->parameters.length != 0u && !request->parameters.data) ||
+        (unsigned int)request->id >= (unsigned int)ESP8266_CMD_COUNT ||
+        (unsigned int)request->type >= (unsigned int)ESP8266_AT_TYPE_COUNT) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (handle->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!handle->port || handle->state != ESP8266_STATE_READY || !handle->synchronized ||
+        handle->session_id == 0u || handle->fault.latched) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (!handle->profile || handle->profile->limits.max_command_length == 0u) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    return ESP8266_OK;
+}
+
+/* A rule is authoritative only for a supported form with established capabilities. */
+static const esp8266_command_rule_t *esp8266_build_rule(
+    const esp8266_handle_t *handle,
+    const esp8266_command_request_t *request
+)
+{
+    const esp8266_profile_t *profile = handle->profile;
+    if (!profile->rules || (size_t)request->id >= profile->rule_count) {
+        return NULL;
+    }
+    const esp8266_command_rule_t *rule = &profile->rules[request->id][request->type];
+    const uint32_t required = rule->required_capabilities | ESP8266_FW_BASE_AT;
+    if (!rule->supported || (handle->firmware_caps.known & required) != required ||
+        (handle->firmware_caps.supported & required) != required) {
+        return NULL;
+    }
+    return rule;
+}
+
+/* The parameter span is pre-encoded; reject literal controls and DEL, not UTF-8 bytes. */
+static bool esp8266_build_parameters_valid(const esp8266_const_buffer_t *parameters)
+{
+    for (size_t i = 0u; i < parameters->length; ++i) {
+        const uint8_t byte = parameters->data[i];
+        if (byte < UINT8_C(0x20) || byte == UINT8_C(0x7f)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Determine the separator without writing output; ATE is a documented execute exception. */
+static esp8266_status_t esp8266_build_separator(
+    const esp8266_command_request_t *request,
+    const esp8266_command_rule_t *rule,
+    const char **separator,
+    size_t *length
+)
+{
+    *separator = "";
+    *length = 0u;
+    if (request->id == ESP8266_CMD_ATE) {
+        if (rule->syntax != ESP8266_AT_SYNTAX_SUFFIX || request->type != ESP8266_AT_EXECUTE) {
+            return ESP8266_ERROR_UNSUPPORTED;
+        }
+        if (request->parameters.length != 1u ||
+            (request->parameters.data[0] != '0' && request->parameters.data[0] != '1')) {
+            return ESP8266_ERROR_INVALID_ARG;
+        }
+        return ESP8266_OK;
+    }
+    if (rule->syntax == ESP8266_AT_SYNTAX_SUFFIX) {
+        return (request->type == ESP8266_AT_EXECUTE || request->type == ESP8266_AT_SET) &&
+            request->parameters.length != 0u ? ESP8266_OK : ESP8266_ERROR_INVALID_ARG;
+    }
+    if (rule->syntax != ESP8266_AT_SYNTAX_STANDARD) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    if ((request->type == ESP8266_AT_SET) != (request->parameters.length != 0u)) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    switch (request->type) {
+    case ESP8266_AT_QUERY:
+        *separator = "?";
+        *length = 1u;
+        break;
+    case ESP8266_AT_SET:
+        *separator = "=";
+        *length = 1u;
+        break;
+    case ESP8266_AT_TEST:
+        *separator = "=?";
+        *length = 2u;
+        break;
+    default:
+        break;
+    }
+    return ESP8266_OK;
+}
+
+/* Bound NUL search and reject command delimiters in a stem. */
+static esp8266_status_t esp8266_build_stem_length(
+    const char *stem,
+    size_t limit,
+    size_t *length
+)
+{
+    size_t i = 0u;
+    while (i < limit) {
+        const char byte = stem[i];
+        if (byte == '\0') {
+            break;
+        }
+        if (!((byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') ||
+            byte == '_' || (i == 2u && byte == '+'))) {
+            return ESP8266_ERROR_INVALID_CONFIG;
+        }
+        ++i;
+    }
+    if (i == limit && stem[i] != '\0') {
+        return ESP8266_ERROR_BUFFER_OVERFLOW;
+    }
+    if (i < 2u || stem[0] != 'A' || stem[1] != 'T' ||
+        (i > 2u && stem[2] == '+' && i == 3u)) {
+        return ESP8266_ERROR_INVALID_CONFIG;
+    }
+    *length = i;
+    return ESP8266_OK;
+}
+
+/* Copy a validated byte span without requiring a hosted C library. */
+static void esp8266_build_copy(uint8_t *destination, const uint8_t *source, size_t length)
+{
+    for (size_t i = 0u; i < length; ++i) {
+        destination[i] = source[i];
+    }
+}
+
+/* Preflight all arithmetic; only then write the complete text and result length. */
+static esp8266_status_t esp8266_build_text(
+    const esp8266_handle_t *handle,
+    const esp8266_command_request_t *request,
+    esp8266_buffer_t *destination,
+    size_t *written
+)
+{
+    const esp8266_command_rule_t *rule = esp8266_build_rule(handle, request);
+    const esp8266_command_table_t table = esp8266_build_table(handle);
+    if (!rule || !table.entries || (size_t)request->id >= table.count ||
+        !table.entries[request->id]) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    const char *separator;
+    size_t separator_length;
+    esp8266_status_t status = esp8266_build_separator(request, rule, &separator, &separator_length);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+    const uint32_t wire_limit = handle->profile->limits.max_command_length;
+    if (wire_limit < 2u) {
+        return ESP8266_ERROR_BUFFER_OVERFLOW;
+    }
+    size_t limit = destination->capacity;
+    if (limit > wire_limit - 2u) {
+        limit = (size_t)(wire_limit - 2u);
+    }
+    if (separator_length > limit || request->parameters.length > limit - separator_length) {
+        return ESP8266_ERROR_BUFFER_OVERFLOW;
+    }
+    const char *stem = table.entries[request->id];
+    size_t stem_length;
+    status = esp8266_build_stem_length(stem, limit - separator_length - request->parameters.length,
+                                      &stem_length);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+    if (!esp8266_build_parameters_valid(&request->parameters)) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (request->id == ESP8266_CMD_ATE && !esp8266_bootstrap_stem_valid(stem, "ATE")) {
+        return ESP8266_ERROR_INVALID_CONFIG;
+    }
+    esp8266_build_copy(destination->data, (const uint8_t *)stem, stem_length);
+    esp8266_build_copy(destination->data + stem_length, (const uint8_t *)separator,
+                       separator_length);
+    esp8266_build_copy(destination->data + stem_length + separator_length,
+                       request->parameters.data, request->parameters.length);
+    *written = stem_length + separator_length + request->parameters.length;
+    return ESP8266_OK;
+}
+
+esp8266_status_t esp8266_build_command(
+    const esp8266_handle_t *handle,
+    const esp8266_command_request_t *request,
+    esp8266_buffer_t *destination,
+    size_t *written
+)
+{
+    const esp8266_status_t status = esp8266_build_validate(handle, request, destination, written);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+    return esp8266_build_text(handle, request, destination, written);
+}
+
+/* =========================================================================
+ * API 06: esp8266_submit
+ * ========================================================================= */
+#if ESP8266_ENABLE_CUSTOM_AT
+
+/* Admission is separate from processing; no UART observation occurs here. */
+static esp8266_status_t esp8266_submit_validate(
+    const esp8266_handle_t *handle,
+    const esp8266_command_t *command,
+    const esp8266_transaction_id_t *id
+)
+{
+    if (!handle || !command || !id || !command->command.data || !command->command.length ||
+        !esp8266_storage_valid(command->payload.data, command->payload.length, 1u) ||
+        !esp8266_storage_valid(command->response.data, command->response.capacity, 1u)) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (handle->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!(handle->config.features & ESP8266_FEATURE_CUSTOM_AT)) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    if (esp8266_operation_busy(handle)) {
+        return ESP8266_ERROR_BUSY;
+    }
+    if (!handle->port || !esp8266_recovery_boundary_valid(handle)) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (!handle->next_transaction_id) {
+        return ESP8266_ERROR_ID_EXHAUSTED;
+    }
+    if (!handle->profile || !handle->profile->rules ||
+        handle->profile->grammar == ESP8266_GRAMMAR_UNKNOWN ||
+        handle->profile->grammar == ESP8266_GRAMMAR_CUSTOM ||
+        !handle->profile->limits.max_command_length) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    return ESP8266_OK;
+}
+
+/* Bound command length before reading any byte; reserve room for the wire terminator. */
+static esp8266_status_t esp8266_submit_text_valid(
+    const esp8266_handle_t *handle,
+    const esp8266_const_buffer_t *text
+)
+{
+    const esp8266_buffer_t *work = &handle->config.workspace.command;
+    const uint32_t limit = handle->profile->limits.max_command_length;
+    if (!work->data || work->capacity < 2u || limit < 2u ||
+        text->length > work->capacity - 2u || text->length > limit - 2u) {
+        return ESP8266_ERROR_BUFFER_OVERFLOW;
+    }
+    return esp8266_build_parameters_valid(text) ? ESP8266_OK : ESP8266_ERROR_INVALID_ARG;
+}
+
+/* Resolve a canonical stem and verify the exact per-form rule and established capabilities. */
+static bool esp8266_submit_rule_valid(
+    const esp8266_handle_t *handle,
+    const esp8266_command_t *command,
+    const esp8266_command_request_t *request,
+    const char *canonical
+)
+{
+    const esp8266_command_table_t table = esp8266_build_table(handle);
+    const esp8266_command_rule_t *rule = esp8266_build_rule(handle, request);
+    const uint32_t required = ESP8266_FW_BASE_AT | ESP8266_FW_NORMAL_MODE;
+    return rule && table.entries && (size_t)request->id < table.count &&
+        esp8266_bootstrap_stem_valid(table.entries[request->id], canonical) &&
+        rule->syntax == ESP8266_AT_SYNTAX_STANDARD && rule->effects == command->effects &&
+        rule->completion == command->completion &&
+        (handle->firmware_caps.known & required) == required &&
+        (handle->firmware_caps.supported & required) == required;
+}
+
+/* Exact ASCII text matching; never infer execution authority from a prefix alone. */
+static bool esp8266_submit_equals(const esp8266_const_buffer_t *text, const char *literal)
+{
+    size_t i = 0u;
+    while (i < text->length && literal[i] && text->data[i] == (uint8_t)literal[i]) {
+        ++i;
+    }
+    return i == text->length && literal[i] == '\0';
+}
+
+/* Deliberately small read-only allowlist; state-changing forms need dedicated validators. */
+static bool esp8266_submit_read_valid(
+    const esp8266_handle_t *handle,
+    const esp8266_command_t *command
+)
+{
+    static const struct {
+        const char *text;
+        const char *stem;
+        esp8266_command_id_t id;
+        esp8266_at_command_type_t form;
+    } forms[] = {
+        {"AT", "AT", ESP8266_CMD_AT, ESP8266_AT_EXECUTE},
+        {"AT+GMR", "AT+GMR", ESP8266_CMD_GMR, ESP8266_AT_EXECUTE},
+        {"AT+SYSRAM", "AT+SYSRAM", ESP8266_CMD_SYSRAM, ESP8266_AT_EXECUTE},
+        {"AT+CWMODE?", "AT+CWMODE", ESP8266_CMD_CWMODE, ESP8266_AT_QUERY},
+        {"AT+CWSTATE?", "AT+CWSTATE", ESP8266_CMD_CWSTATE, ESP8266_AT_QUERY},
+        {"AT+CIPSTATUS", "AT+CIPSTATUS", ESP8266_CMD_CIPSTATUS, ESP8266_AT_EXECUTE}
+    };
+    if (command->effects != ESP8266_AT_EFFECT_NONE ||
+        command->completion != ESP8266_COMPLETION_OK_ERROR) {
+        return false;
+    }
+    for (size_t i = 0u; i < sizeof(forms) / sizeof(forms[0]); ++i) {
+        if (esp8266_submit_equals(&command->command, forms[i].text)) {
+            const esp8266_command_request_t request = {.id = forms[i].id, .type = forms[i].form};
+            return esp8266_submit_rule_valid(handle, command, &request, forms[i].stem);
+        }
+    }
+    return false;
+}
+
+/* Resolve payload ownership and exact length; do not invoke a streaming provider. */
+static esp8266_status_t esp8266_submit_ownership(
+    const esp8266_handle_t *handle,
+    const esp8266_command_t *command,
+    uint32_t *length
+)
+{
+    (void)handle;
+#if SIZE_MAX > UINT32_MAX
+    if (command->payload.length > UINT32_MAX) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+#endif
+    *length = (uint32_t)command->payload.length;
+#if ESP8266_ENABLE_TX_STREAM
+    if (command->tx_mode != ESP8266_TX_STREAM &&
+        (command->provider || command->provider_context || command->stream_length)) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+#endif
+    switch (command->tx_mode) {
+    case ESP8266_TX_BORROWED:
+        break;
+#if ESP8266_ENABLE_TX_COPY
+    case ESP8266_TX_COPY:
+        if (!(handle->config.features & ESP8266_FEATURE_TX_COPY)) {
+            return ESP8266_ERROR_UNSUPPORTED;
+        }
+        if (!handle->config.workspace.tx_chunk.data ||
+            command->payload.length > handle->config.workspace.tx_chunk.capacity) {
+            return ESP8266_ERROR_BUFFER_OVERFLOW;
+        }
+        break;
+#endif
+#if ESP8266_ENABLE_TX_STREAM
+    case ESP8266_TX_STREAM:
+        if (!(handle->config.features & ESP8266_FEATURE_TX_STREAM)) {
+            return ESP8266_ERROR_UNSUPPORTED;
+        }
+        if (!command->provider || *length || !command->stream_length ||
+            !handle->config.workspace.tx_chunk.data ||
+            !handle->config.workspace.tx_chunk.capacity) {
+            return ESP8266_ERROR_INVALID_ARG;
+        }
+        *length = command->stream_length;
+        break;
+#endif
+    default:
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    return ESP8266_OK;
+}
+
+/* Match ownership and payload length to the selected completion contract. */
+static esp8266_status_t esp8266_submit_payload(
+    const esp8266_handle_t *handle,
+    const esp8266_command_t *command,
+    uint32_t *length
+)
+{
+    const esp8266_status_t status = esp8266_submit_ownership(handle, command, length);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+    if (command->completion == ESP8266_COMPLETION_OK_ERROR) {
+        return *length || command->tx_mode != ESP8266_TX_BORROWED ?
+            ESP8266_ERROR_INVALID_ARG : ESP8266_OK;
+    }
+    if (command->completion != ESP8266_COMPLETION_PROMPT_SEND) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    if (!*length) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (!handle->profile->limits.max_send_length) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    return *length <= handle->profile->limits.max_send_length ?
+        ESP8266_OK : ESP8266_ERROR_BUFFER_OVERFLOW;
+}
+
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+/* Parse one unsigned decimal field, without wrap or implicit signed conversion. */
+static bool esp8266_submit_decimal(
+    const esp8266_const_buffer_t *text,
+    size_t *offset,
+    uint32_t *number
+)
+{
+    const size_t start = *offset;
+    *number = 0u;
+    while (*offset < text->length) {
+        const uint8_t c = text->data[*offset];
+        if (c < '0' || c > '9') {
+            break;
+        }
+        const uint32_t digit = (uint32_t)(c - '0');
+        if (*number > (UINT32_MAX - digit) / 10u) {
+            return false;
+        }
+        *number = *number * 10u + digit;
+        ++*offset;
+    }
+    return *offset != start;
+}
+
+/* Accept only documented normal-mode fixed-length CIPSEND, no UDP endpoint suffix. */
+static bool esp8266_submit_send_fields(
+    const esp8266_handle_t *handle,
+    const esp8266_const_buffer_t *text,
+    uint32_t length,
+    uint32_t *link
+)
+{
+    static const char prefix[] = "AT+CIPSEND=";
+    size_t offset = sizeof(prefix) - 1u;
+    if (text->length <= offset) {
+        return false;
+    }
+    const esp8266_const_buffer_t head = {text->data, offset};
+    if (!esp8266_submit_equals(&head, prefix)) {
+        return false;
+    }
+    *link = 0u;
+    if (handle->network.mode == ESP8266_CONNECTION_MODE_MULTIPLE) {
+        if (!esp8266_submit_decimal(text, &offset, link) || offset == text->length ||
+            text->data[offset++] != ',') {
+            return false;
+        }
+    } else if (handle->network.mode != ESP8266_CONNECTION_MODE_SINGLE) {
+        return false;
+    }
+    uint32_t requested = 0u;
+    return esp8266_submit_decimal(text, &offset, &requested) && offset == text->length &&
+        requested == length && *link <= UINT16_MAX &&
+        *link < handle->profile->limits.max_connections;
+}
+
+/* Require a current, unique, open stream record and matching transport capability. */
+static bool esp8266_submit_send_target(
+    const esp8266_handle_t *handle,
+    uint32_t link,
+    esp8266_connection_handle_t *target
+)
+{
+    const esp8266_connection_storage_t *storage = &handle->config.network.connections;
+    if (!handle->network.table_valid || !storage->data) {
+        return false;
+    }
+    bool found = false;
+    for (size_t i = 0u; i < storage->capacity; ++i) {
+        const esp8266_connection_t *connection = &storage->data[i];
+        if (connection->handle.link_id != link || connection->state != ESP8266_CONNECTION_OPEN) {
+            continue;
+        }
+        const bool tcp = connection->transport == ESP8266_TRANSPORT_TCP &&
+            (handle->config.features & ESP8266_FEATURE_TCP);
+        const bool tls = connection->transport == ESP8266_TRANSPORT_TLS &&
+            (handle->config.features & ESP8266_FEATURE_TLS);
+        const uint32_t capability = tcp ?
+            (connection->role == ESP8266_ROLE_SERVER_ACCEPTED ? ESP8266_FW_TCP_SERVER :
+             ESP8266_FW_TCP_CLIENT) : ESP8266_FW_TLS_CLIENT;
+        if (found || (!tcp && !tls) || connection->rx_data_lost ||
+            connection->handle.session_id != handle->session_id || !connection->handle.generation ||
+            (connection->role == ESP8266_ROLE_SERVER_ACCEPTED &&
+             !(handle->config.features & ESP8266_FEATURE_TCP_SERVER)) ||
+            (connection->role != ESP8266_ROLE_CLIENT &&
+             (!tcp || connection->role != ESP8266_ROLE_SERVER_ACCEPTED)) ||
+            (handle->firmware_caps.known & capability) != capability ||
+            (handle->firmware_caps.supported & capability) != capability) {
+            return false;
+        }
+        *target = connection->handle;
+        found = true;
+    }
+    return found;
+}
+
+/* Match the send rule, grammar, fixed length and live connection identity. */
+static bool esp8266_submit_send_valid(
+    const esp8266_handle_t *handle,
+    const esp8266_command_t *command,
+    uint32_t length,
+    esp8266_connection_handle_t *target
+)
+{
+    const esp8266_command_request_t request = {.id = ESP8266_CMD_CIPSEND, .type = ESP8266_AT_SET};
+    uint32_t link;
+    const uint32_t multi = ESP8266_FW_MULTI_CONNECTION;
+    return command->effects == ESP8266_AT_EFFECT_NETWORK &&
+        handle->profile->family == ESP8266_FIRMWARE_ESP_AT &&
+        (handle->profile->grammar == ESP8266_GRAMMAR_ESP_AT_2_3 ||
+         handle->profile->grammar == ESP8266_GRAMMAR_ESP_AT_2_2) &&
+        (handle->network.mode != ESP8266_CONNECTION_MODE_MULTIPLE ||
+         ((handle->firmware_caps.known & multi) && (handle->firmware_caps.supported & multi))) &&
+        esp8266_submit_rule_valid(handle, command, &request, "AT+CIPSEND") &&
+        esp8266_submit_send_fields(handle, &command->command, length, &link) &&
+        esp8266_submit_send_target(handle, link, target);
+}
+#endif
+
+/* Resolve zero overrides without extending any active transaction deadline. */
+static bool esp8266_submit_timeouts(
+    const esp8266_handle_t *handle,
+    esp8266_command_t *command
+)
+{
+    const esp8266_timeout_config_t *d = &handle->config.timeouts;
+    esp8266_transaction_options_t *o = &command->options;
+    o->tx_timeout_ms = o->tx_timeout_ms ? o->tx_timeout_ms : d->tx_ms;
+    o->response_timeout_ms = o->response_timeout_ms ? o->response_timeout_ms : d->command_ms;
+    o->prompt_timeout_ms = o->prompt_timeout_ms ? o->prompt_timeout_ms : d->prompt_ms;
+    o->send_timeout_ms = o->send_timeout_ms ? o->send_timeout_ms : d->send_result_ms;
+    o->overall_timeout_ms = o->overall_timeout_ms ? o->overall_timeout_ms : d->overall_ms;
+    const bool send = command->completion == ESP8266_COMPLETION_PROMPT_SEND;
+    return esp8266_interval_valid(o->tx_timeout_ms, true) &&
+        esp8266_interval_valid(o->response_timeout_ms, true) &&
+        esp8266_interval_valid(o->prompt_timeout_ms, send) &&
+        esp8266_interval_valid(o->send_timeout_ms, send) &&
+        esp8266_interval_valid(o->overall_timeout_ms, true);
+}
+
+/* Reject obvious aliases; arbitrary partial overlap remains a caller precondition. */
+static bool esp8266_submit_storage_valid(
+    const esp8266_handle_t *handle,
+    const esp8266_command_t *command
+)
+{
+    const esp8266_workspace_t *w = &handle->config.workspace;
+    const uint8_t *p = command->payload.data;
+    const uint8_t *r = command->response.data;
+    if ((p && (p == w->command.data || p == w->line.data || p == w->rx_chunk.data ||
+               p == r || p == command->command.data)) ||
+        (r && (r == w->command.data || r == w->line.data || r == w->rx_chunk.data ||
+               r == command->command.data)) ||
+        command->command.data == w->line.data || command->command.data == w->rx_chunk.data) {
+        return false;
+    }
+#if ESP8266_ENABLE_TX_COPY || ESP8266_ENABLE_TX_STREAM
+    if (w->tx_chunk.data && (p == w->tx_chunk.data || r == w->tx_chunk.data ||
+        command->command.data == w->tx_chunk.data)) {
+        return false;
+    }
+#endif
+    return true;
+}
+
+/* Prepare a complete transaction descriptor without changing the instance or user buffers. */
+static esp8266_status_t esp8266_submit_prepare(
+    const esp8266_handle_t *handle,
+    const esp8266_command_t *command,
+    esp8266_transaction_context_t *next
+)
+{
+    esp8266_status_t status = esp8266_submit_text_valid(handle, &command->command);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+    uint32_t length;
+    status = esp8266_submit_payload(handle, command, &length);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+    if (!esp8266_submit_storage_valid(handle, command)) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (command->completion == ESP8266_COMPLETION_OK_ERROR) {
+        if (!esp8266_submit_read_valid(handle, command)) {
+            return ESP8266_ERROR_UNSUPPORTED;
+        }
+    } else {
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+        if (!esp8266_submit_send_valid(handle, command, length, &next->target)) {
+            return ESP8266_ERROR_UNSUPPORTED;
+        }
+#else
+        return ESP8266_ERROR_UNSUPPORTED;
+#endif
+    }
+    next->command = *command;
+    return esp8266_submit_timeouts(handle, &next->command) ?
+        ESP8266_OK : ESP8266_ERROR_INVALID_ARG;
+}
+
+/* Copy command text and optional payload only after all fallible validation completes. */
+static void esp8266_submit_stage(
+    esp8266_handle_t *handle,
+    esp8266_transaction_context_t *next
+)
+{
+    uint8_t *destination = handle->config.workspace.command.data;
+    const size_t length = next->command.command.length;
+    esp8266_build_copy(destination, next->command.command.data, length);
+    destination[length] = '\r';
+    destination[length + 1u] = '\n';
+    next->command.command.data = destination;
+    next->command_length = length + 2u;
+#if ESP8266_ENABLE_TX_COPY
+    if (next->command.tx_mode == ESP8266_TX_COPY) {
+        uint8_t *payload = handle->config.workspace.tx_chunk.data;
+        esp8266_build_copy(payload, next->command.payload.data, next->command.payload.length);
+        next->command.payload.data = payload;
+    }
+#endif
+}
+
+#if ESP8266_ENABLE_STATISTICS
+/* Saturating optional counters; rejected BUSY calls are diagnostic-only mutations. */
+static void esp8266_submit_count(esp8266_handle_t *handle, bool accepted)
+{
+    if (!(handle->config.features & ESP8266_FEATURE_STATISTICS)) {
+        return;
+    }
+    esp8266_statistics_t *stats = handle->config.statistics;
+    uint32_t *counter = accepted ? &stats->transaction.accepted :
+        &stats->transaction.busy_rejections;
+    if (*counter != UINT32_MAX) {
+        ++*counter;
+    }
+    if (*counter == UINT32_MAX) {
+        stats->saturated = true;
+    }
+}
+#endif
+
+/* Publish only structured acceptance metadata; never log raw command or payload. */
+static void esp8266_submit_notify(esp8266_handle_t *handle)
+{
+    (void)handle;
+#if ESP8266_ENABLE_STATISTICS
+    esp8266_submit_count(handle, true);
+#endif
+#if ESP8266_ENABLE_LOGGING
+    const esp8266_log_config_t *log = &handle->config.logging;
+    if ((handle->config.features & ESP8266_FEATURE_LOGGING) && log->level >= ESP8266_LOG_INFO) {
+        const esp8266_log_record_t record = {
+            .timestamp_ms = handle->transaction.started_ms,
+            .session_id = handle->transaction.session_id,
+            .transaction_id = handle->transaction.id,
+            .level = ESP8266_LOG_INFO, .code = ESP8266_LOG_CODE_COMMAND_ACCEPTED,
+            .status = ESP8266_PENDING
+        };
+        log->callback(log->user_context, &record);
+    }
+#endif
+}
+
+esp8266_status_t esp8266_submit(
+    esp8266_handle_t *handle,
+    const esp8266_command_t *command,
+    esp8266_transaction_id_t *transaction_id
+)
+{
+    esp8266_status_t status = esp8266_submit_validate(handle, command, transaction_id);
+    if (status != ESP8266_OK) {
+#if ESP8266_ENABLE_STATISTICS
+        if (status == ESP8266_ERROR_BUSY) {
+            esp8266_submit_count(handle, false);
+        }
+#endif
+        return status;
+    }
+    esp8266_transaction_context_t next = {0};
+    status = esp8266_submit_prepare(handle, command, &next);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+    const esp8266_time_t now = handle->port->required.now_ms(handle->port->context);
+    esp8266_submit_stage(handle, &next);
+    next.id = handle->next_transaction_id;
+    next.session_id = handle->session_id;
+    next.started_ms = now;
+    next.phase_deadline_ms = (esp8266_time_t)(now + next.command.options.tx_timeout_ms);
+    next.overall_deadline_ms = (esp8266_time_t)(now + next.command.options.overall_timeout_ms);
+    next.phase_deadline_valid = true;
+    next.overall_deadline_valid = true;
+    next.state = ESP8266_TRANSACTION_COMMAND_TX;
+    handle->terminal = (esp8266_terminal_mailbox_t){.state = ESP8266_MAILBOX_RESERVED};
+    handle->transaction = next;
+    handle->next_transaction_id = next.id == UINT32_MAX ? 0u : next.id + 1u;
+    *transaction_id = next.id;
+    esp8266_submit_notify(handle);
+    return ESP8266_PENDING;
+}
+#endif
+
+/* =========================================================================
+ * API 07: esp8266_cancel
+ * ========================================================================= */
+
+/* Validate active ownership without consulting the hardware or changing the mailbox. */
+static esp8266_status_t esp8266_cancel_validate(
+    const esp8266_handle_t *handle,
+    esp8266_transaction_id_t id
+)
+{
+    if (!handle || !id) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (handle->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!handle->port || !handle->port->required.now_ms) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (handle->terminal.state != ESP8266_MAILBOX_RESERVED) {
+        return handle->terminal.state == ESP8266_MAILBOX_EMPTY ||
+            handle->terminal.state == ESP8266_MAILBOX_PENDING ?
+            ESP8266_ERROR_NO_DATA : ESP8266_ERROR_INVALID_STATE;
+    }
+    if (handle->transaction.id != id) {
+        return ESP8266_ERROR_NO_DATA;
+    }
+    switch (handle->transaction.state) {
+    case ESP8266_TRANSACTION_COMMAND_TX:
+    case ESP8266_TRANSACTION_WAIT_RESPONSE:
+    case ESP8266_TRANSACTION_WAIT_PROMPT:
+    case ESP8266_TRANSACTION_PAYLOAD_TX:
+    case ESP8266_TRANSACTION_WAIT_SEND_RESULT:
+    case ESP8266_TRANSACTION_CANCELING:
+        return ESP8266_OK;
+    default:
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+}
+
+/* Only a provably unexposed initial command can terminate synchronously. */
+static bool esp8266_cancel_unexposed(const esp8266_handle_t *handle)
+{
+    const esp8266_transaction_context_t *transaction = &handle->transaction;
+    return transaction->state == ESP8266_TRANSACTION_COMMAND_TX &&
+        transaction->command_offset == 0u && transaction->payload_offset == 0u &&
+        transaction->response_length == 0u && !transaction->wire_exposed &&
+        !handle->tx_quiescence_required;
+}
+
+#if ESP8266_ENABLE_STATISTICS
+/* Increment a diagnostic count without modulo wrap. */
+static void esp8266_cancel_increment(uint32_t *counter, bool *saturated)
+{
+    if (*counter != UINT32_MAX) {
+        ++*counter;
+    }
+    if (*counter == UINT32_MAX) {
+        *saturated = true;
+    }
+}
+
+/* Canceled operations count as completed and canceled, not failed. */
+static void esp8266_cancel_count(esp8266_handle_t *handle, uint32_t duration)
+{
+    if (!(handle->config.features & ESP8266_FEATURE_STATISTICS)) {
+        return;
+    }
+    esp8266_statistics_t *stats = handle->config.statistics;
+    esp8266_cancel_increment(&stats->transaction.completed, &stats->saturated);
+    esp8266_cancel_increment(&stats->transaction.canceled, &stats->saturated);
+    if (duration > stats->transaction.max_duration_ms) {
+        stats->transaction.max_duration_ms = duration;
+    }
+}
+#endif
+
+#if ESP8266_ENABLE_EVENT_QUEUE
+/* Publish an optional completion hint; a full queue cannot suppress the result. */
+static void esp8266_cancel_event(esp8266_handle_t *handle)
+{
+    if (!(handle->config.features & ESP8266_FEATURE_EVENT_QUEUE)) {
+        return;
+    }
+    const esp8266_event_storage_t *storage = &handle->config.event_storage;
+    esp8266_event_queue_context_t *queue = &handle->event_queue;
+    const esp8266_transaction_result_t *result = &handle->terminal.result;
+    if (queue->count == storage->capacity) {
+        handle->event_loss = true;
+        if (handle->dropped_events != UINT32_MAX) {
+            ++handle->dropped_events;
+        }
+        return;
+    }
+    storage->data[queue->head] = (esp8266_event_t){
+        .data.transaction_id = result->transaction_id,
+        .timestamp_ms = result->timestamp_ms,
+        .session_id = result->session_id,
+        .type = ESP8266_EVENT_COMMAND_COMPLETED
+    };
+    ++queue->head;
+    if (queue->head == storage->capacity) {
+        queue->head = 0u;
+    }
+    ++queue->count;
+}
+#endif
+
+/* Publish diagnostics only after the terminal slot and descriptor release are committed. */
+static void esp8266_cancel_notify(esp8266_handle_t *handle, uint32_t duration)
+{
+    (void)handle;
+    (void)duration;
+#if ESP8266_ENABLE_STATISTICS
+    esp8266_cancel_count(handle, duration);
+#endif
+#if ESP8266_ENABLE_EVENT_QUEUE
+    esp8266_cancel_event(handle);
+#endif
+#if ESP8266_ENABLE_LOGGING
+    const esp8266_log_config_t *log = &handle->config.logging;
+    const esp8266_transaction_result_t *result = &handle->terminal.result;
+    if ((handle->config.features & ESP8266_FEATURE_LOGGING) && log->level >= ESP8266_LOG_INFO) {
+        const esp8266_log_record_t record = {
+            .timestamp_ms = result->timestamp_ms,
+            .session_id = result->session_id,
+            .transaction_id = result->transaction_id,
+            .level = ESP8266_LOG_INFO,
+            .code = ESP8266_LOG_CODE_COMMAND_COMPLETED,
+            .status = ESP8266_ERROR_CANCELED
+        };
+        log->callback(log->user_context, &record);
+    }
+#endif
+}
+
+/* Complete an unexposed transaction without modifying the parser or UART state. */
+static void esp8266_cancel_unexposed_finish(esp8266_handle_t *handle)
+{
+    const esp8266_transaction_context_t *transaction = &handle->transaction;
+    const esp8266_time_t now = handle->port->required.now_ms(handle->port->context);
+    const uint32_t duration = (uint32_t)(now - transaction->started_ms);
+    handle->terminal.result = (esp8266_transaction_result_t){
+        .transaction_id = transaction->id,
+        .session_id = transaction->session_id,
+        .timestamp_ms = now,
+        .status = ESP8266_ERROR_CANCELED,
+        .outcome = ESP8266_OUTCOME_NOT_EXECUTED,
+        .phase = transaction->state
+    };
+    handle->transaction = (esp8266_transaction_context_t){
+        .state = ESP8266_TRANSACTION_TERMINAL
+    };
+    handle->terminal.state = ESP8266_MAILBOX_PENDING;
+    esp8266_cancel_notify(handle, duration);
+}
+
+esp8266_status_t esp8266_cancel(
+    esp8266_handle_t *handle,
+    esp8266_transaction_id_t transaction_id
+)
+{
+    const esp8266_status_t status = esp8266_cancel_validate(handle, transaction_id);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+    if (handle->transaction.cancel_requested ||
+        handle->transaction.state == ESP8266_TRANSACTION_CANCELING) {
+        return ESP8266_PENDING;
+    }
+    if (esp8266_cancel_unexposed(handle)) {
+        esp8266_cancel_unexposed_finish(handle);
+    } else {
+        handle->transaction.cancel_requested = true;
+    }
+    return ESP8266_PENDING;
+}
+
+/* =========================================================================
+ * API 08: esp8266_take_result
+ * ========================================================================= */
+
+esp8266_status_t esp8266_take_result(
+    esp8266_handle_t *handle,
+    esp8266_transaction_result_t *result
+)
+{
+    if (!handle || !result) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (handle->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!handle->port) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (result == &handle->terminal.result) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (handle->terminal.state == ESP8266_MAILBOX_EMPTY ||
+        handle->terminal.state == ESP8266_MAILBOX_RESERVED) {
+        return ESP8266_ERROR_NO_DATA;
+    }
+    if (handle->terminal.state != ESP8266_MAILBOX_PENDING ||
+        handle->transaction.state != ESP8266_TRANSACTION_TERMINAL) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+
+    *result = handle->terminal.result;
+    handle->transaction = (esp8266_transaction_context_t){0};
+    handle->terminal = (esp8266_terminal_mailbox_t){0};
+
+    return ESP8266_OK;
+}
+
+/* =========================================================================
+ * API 09: esp8266_take_event
+ * ========================================================================= */
+
+#if ESP8266_ENABLE_EVENT_QUEUE
+/* Validate ring geometry without overflowing a size_t sum or reading storage. */
+static bool esp8266_event_queue_valid(const esp8266_handle_t *handle)
+{
+    const esp8266_event_storage_t *storage = &handle->config.event_storage;
+    const esp8266_event_queue_context_t *queue = &handle->event_queue;
+    const size_t capacity = storage->capacity;
+
+    if (!storage->data || !capacity ||
+        !esp8266_storage_valid(storage->data, capacity, sizeof(*storage->data)) ||
+        queue->head >= capacity || queue->tail >= capacity || queue->count > capacity) {
+        return false;
+    }
+
+    const size_t remaining = capacity - queue->tail;
+    const size_t expected_head = queue->count >= remaining ?
+        queue->count - remaining : queue->tail + queue->count;
+
+    return queue->head == expected_head;
+}
+
+esp8266_status_t esp8266_take_event(
+    esp8266_handle_t *handle,
+    esp8266_event_t *event
+)
+{
+    if (!handle || !event) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (handle->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!handle->port) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (!(handle->config.features & ESP8266_FEATURE_EVENT_QUEUE)) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    if (!esp8266_event_queue_valid(handle)) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+
+    esp8266_event_queue_context_t *queue = &handle->event_queue;
+    const esp8266_event_storage_t *storage = &handle->config.event_storage;
+    if (!queue->count) {
+        return ESP8266_ERROR_NO_DATA;
+    }
+    if (event == &storage->data[queue->tail]) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+
+    *event = storage->data[queue->tail];
+    ++queue->tail;
+    if (queue->tail == storage->capacity) {
+        queue->tail = 0u;
+    }
+    --queue->count;
+
+    return ESP8266_OK;
+}
+#endif
+
+/* =========================================================================
+ * API 10: esp8266_get_snapshot
+ * ========================================================================= */
+
+/* Select the earlier armed deadline under the unsigned half-range contract. */
+static void esp8266_snapshot_deadline(
+    const esp8266_transaction_context_t *transaction,
+    esp8266_transaction_snapshot_t *snapshot
+)
+{
+    snapshot->deadline_valid = transaction->phase_deadline_valid ||
+        transaction->overall_deadline_valid;
+    if (!snapshot->deadline_valid) {
+        return;
+    }
+
+    if (!transaction->phase_deadline_valid ||
+        (transaction->overall_deadline_valid &&
+         (uint32_t)(transaction->phase_deadline_ms - transaction->overall_deadline_ms) <=
+             ESP8266_INTERVAL_MAX)) {
+        snapshot->deadline_ms = transaction->overall_deadline_ms;
+    } else {
+        snapshot->deadline_ms = transaction->phase_deadline_ms;
+    }
+}
+
+/* A retained terminal result outlives the cleared active transaction context. */
+static void esp8266_snapshot_transaction(
+    const esp8266_handle_t *handle,
+    esp8266_transaction_snapshot_t *snapshot
+)
+{
+    const esp8266_transaction_context_t *transaction = &handle->transaction;
+    snapshot->state = transaction->state;
+    snapshot->active = handle->terminal.state == ESP8266_MAILBOX_RESERVED;
+    snapshot->result_pending = handle->terminal.state == ESP8266_MAILBOX_PENDING;
+
+    if (snapshot->result_pending) {
+        snapshot->transaction_id = handle->terminal.result.transaction_id;
+        snapshot->payload_bytes_accepted = handle->terminal.result.bytes_accepted;
+    } else if (snapshot->active) {
+        snapshot->transaction_id = transaction->id;
+        snapshot->command_bytes_accepted = transaction->command_offset;
+        snapshot->payload_bytes_accepted = transaction->payload_offset;
+        snapshot->started_ms = transaction->started_ms;
+        esp8266_snapshot_deadline(transaction, snapshot);
+    }
+}
+
+#if ESP8266_ENABLE_NETWORK
+/* Count assigned current-session records without treating storage capacity as link count. */
+static void esp8266_snapshot_connections(
+    const esp8266_handle_t *handle,
+    esp8266_network_snapshot_t *snapshot
+)
+{
+    const esp8266_connection_storage_t *storage = &handle->config.network.connections;
+    if (!handle->session_id) {
+        return;
+    }
+    for (size_t i = 0u; i < storage->capacity; ++i) {
+        const esp8266_connection_t *connection = &storage->data[i];
+        if (connection->handle.session_id != handle->session_id ||
+            !connection->handle.generation) {
+            continue;
+        }
+        ++snapshot->tracked_connections;
+        if (snapshot->connection_table_valid && connection->state == ESP8266_CONNECTION_OPEN) {
+            ++snapshot->open_connections;
+        }
+    }
+}
+#endif
+
+#if ESP8266_ENABLE_WIFI || ESP8266_ENABLE_NETWORK
+/* Expose observed modes separately from the requested configuration. */
+static void esp8266_snapshot_network(
+    const esp8266_handle_t *handle,
+    esp8266_network_snapshot_t *snapshot
+)
+{
+    const bool trusted = handle->synchronized && handle->session_id != 0u &&
+        handle->state == ESP8266_STATE_READY;
+    bool enabled = false;
+    bool known = true;
+#if ESP8266_ENABLE_WIFI
+    if (handle->config.features & ESP8266_FEATURE_WIFI) {
+        enabled = true;
+        snapshot->wifi_mode = handle->wifi.mode;
+        snapshot->station_state = handle->wifi.station;
+        snapshot->ap_state = handle->wifi.ap;
+        known = handle->wifi.mode != ESP8266_WIFI_MODE_UNKNOWN;
+    }
+#endif
+#if ESP8266_ENABLE_NETWORK
+    if (handle->config.features &
+        (ESP8266_FEATURE_TCP | ESP8266_FEATURE_UDP | ESP8266_FEATURE_TLS)) {
+        enabled = true;
+        snapshot->connection_mode = handle->network.mode;
+        snapshot->rx_mode = handle->network.rx_mode;
+        known = known && handle->network.mode != ESP8266_CONNECTION_MODE_UNKNOWN &&
+            handle->network.rx_mode != ESP8266_RX_MODE_UNKNOWN;
+        snapshot->connection_table_valid = trusted && handle->network.table_valid;
+        esp8266_snapshot_connections(handle, snapshot);
+    }
+#endif
+    snapshot->configuration_valid = trusted && enabled && known;
+}
+#endif
+
+esp8266_status_t esp8266_get_snapshot(
+    const esp8266_handle_t *handle,
+    esp8266_snapshot_t *snapshot
+)
+{
+    if (!handle || !snapshot) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (handle->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!handle->port) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+#if ESP8266_ENABLE_NETWORK
+    const esp8266_connection_storage_t *storage = &handle->config.network.connections;
+    if ((handle->config.features &
+         (ESP8266_FEATURE_TCP | ESP8266_FEATURE_UDP | ESP8266_FEATURE_TLS)) &&
+        (!storage->capacity ||
+         !esp8266_storage_valid(storage->data, storage->capacity, sizeof(*storage->data)))) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+#endif
+    *snapshot = (esp8266_snapshot_t){
+        .capabilities = {
+            .hardware = handle->port->capabilities,
+            .software_compiled = ESP8266_SW_COMPILED,
+            .software_enabled = handle->config.features,
+            .firmware = handle->firmware_caps
+        },
+        .fault = handle->fault,
+        .timestamp_ms = handle->last_process_ms,
+        .session_id = handle->session_id,
+        .dropped_events = handle->dropped_events,
+        .state = handle->state,
+        .last_error = handle->last_error,
+        .synchronized = handle->synchronized,
+        .event_loss = handle->event_loss
+    };
+    esp8266_snapshot_transaction(handle, &snapshot->transaction);
+#if ESP8266_ENABLE_WIFI || ESP8266_ENABLE_NETWORK
+    esp8266_snapshot_network(handle, &snapshot->network);
+#endif
+    return ESP8266_OK;
+}
+
+/* =========================================================================
+ * API 11: esp8266_get_fault
+ * ========================================================================= */
+
+esp8266_status_t esp8266_get_fault(
+    const esp8266_handle_t *handle,
+    esp8266_fault_info_t *fault
+)
+{
+    if (!handle || !fault) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (handle->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!handle->port) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (fault == &handle->fault) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+
+    *fault = handle->fault;
+
+    return ESP8266_OK;
+}
+
+/* =========================================================================
+ * API 12: esp8266_get_firmware_info
+ * ========================================================================= */
+
+esp8266_status_t esp8266_get_firmware_info(
+    const esp8266_handle_t *handle,
+    esp8266_firmware_info_t *info
+)
+{
+    if (!handle || !info) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (handle->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!handle->port) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (info == &handle->firmware) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+
+    *info = handle->firmware;
+
     return ESP8266_OK;
 }

@@ -1,8 +1,8 @@
 # Verification plan
 
-Status: owner-approved APIs 01/02 implemented; later stages planned. The previous status-only process prototype and incompatible tests are superseded. GitHub Actions result must be verified separately.
+Status: owner-approved APIs 01–12. Owner-approved APIs 01–12: init, deinit, start, recover, build_command, submit, cancel, take_result, take_event, get_snapshot, get_fault, get_firmware_info. Start/recover/submit are admission only; only unexposed cancellation finishes synchronously. No executable process/parser/probe/recovery engine yet. No real firmware or HIL qualification. Local API12 review: 158 host checks (including feature-disabled checks), 24 default CTest runs, six freestanding syntax checks. No target linking or WCET measurement. Next API 13: optional statistics getter.
 
-## Current increment (2026-12-06)
+## Historical API 01/02 increment (2026-12-06)
 
 Run `./run_tests.sh` on Linux with GCC and Clang. The approved package was rerun: 20 host test executions with ASan/UBSan (init and deinit, five configurations, two compilers) and six Clang freestanding syntax checks (Cortex-M0+, RV32IMAC and AVR, minimal/full) passed. Deinit exercises 3,840 injected state combinations per build plus three groups. Init reports zero backend calls. The default CMake/CTest build also passed both tests with GCC and Clang. This does not establish protocol correctness, target linking, physical TX quiescence or HIL. See [review notes](../docs/API_01_02_REVIEW.md).
 

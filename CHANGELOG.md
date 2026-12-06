@@ -9,3 +9,5 @@
 
 - ESP-01 review increment (2026-12-06): owner-approved public/config/port headers and API 01/02 implementation, including mandatory TX quiescence tracking. Other APIs remain unimplemented; old status-only process prototype and incompatible test harness superseded.
 - Updated CMake and CI to test the approved init/deinit scope; no release or hardware qualification claim.
+
+- ESP-01 approved increment (2026-12-06): Owner-approved APIs 01–12: init, deinit, start, recover, build_command, submit, cancel, take_result, take_event, get_snapshot, get_fault, get_firmware_info. Start/recover/submit are admission only; only unexposed cancellation finishes synchronously. No executable process/parser/probe/recovery engine yet. No real firmware or HIL qualification. Local API12 review: 158 host checks (including feature-disabled checks), 24 default CTest runs, six freestanding syntax checks. No target linking or WCET measurement. Next API 13: optional statistics getter.

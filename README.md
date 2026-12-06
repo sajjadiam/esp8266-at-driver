@@ -2,7 +2,7 @@
 
 Portable, asynchronous, non-blocking ESP8266 AT driver in ISO C11 for MCU-independent embedded systems.
 
-**Status: ESP-01 — approved headers and lifecycle APIs 01 (`esp8266_init`) and 02 (`esp8266_deinit`) only.** No AT command processing or hardware qualification exists yet. Other API declarations and feature switches describe the planned architecture, not implemented functionality.
+**Status: ESP-01 — owner-approved APIs 01–12.** Owner-approved APIs 01–12: init, deinit, start, recover, build_command, submit, cancel, take_result, take_event, get_snapshot, get_fault, get_firmware_info. Start/recover/submit are admission only; only unexposed cancellation finishes synchronously. No executable process/parser/probe/recovery engine yet. No real firmware or HIL qualification. Local API12 review: 158 host checks (including feature-disabled checks), 24 default CTest runs, six freestanding syntax checks. No target linking or WCET measurement. Next API 13: optional statistics getter.
 
 ## Design goals
 
@@ -36,4 +36,4 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Configure optional features in `src/esp8266_config.h` or via compiler definitions shared by all translation units (including the library). Use `-DBUILD_TESTING=OFF` for a library-only build. On a Linux host with GCC and Clang, run `./run_tests.sh` for the five-configuration sanitizer matrix and freestanding syntax checks. See [verification](tests/README.md) for evidence and limits. The driver cannot yet communicate with a module. The next increment is API 03 (`esp8266_start`); development remains on `main` only.
+Configure optional features in `src/esp8266_config.h` or via compiler definitions shared by all translation units (including the library). Use `-DBUILD_TESTING=OFF` for a library-only build. On a Linux host with GCC and Clang, run `./run_tests.sh` for the six-configuration plus supplemental sanitizer matrix and freestanding syntax checks. See [verification](tests/README.md) for evidence and limits. The driver cannot yet communicate with a module. The next increment is API 13 (`esp8266_get_statistics`); development remains on `main` only.

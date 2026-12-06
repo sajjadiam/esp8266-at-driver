@@ -7,13 +7,14 @@ flags='-std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wundef 
 minimal='-DESP8266_ENABLE_WIFI=0 -DESP8266_ENABLE_TCP=0 -DESP8266_ENABLE_CUSTOM_AT=0 -DESP8266_ENABLE_DEFAULT_COMMAND_TABLE=0 -DESP8266_ENABLE_PROFILE_ESP_AT_2_3=0'
 full=$(sed -n 's/^#ifndef \(ESP8266_ENABLE_[A-Z0-9_]*\)$/-D\1=1/p' src/esp8266_config.h | tr '\n' ' ')
 for cc in gcc clang; do
-    for mode in default minimal full udp tls; do
+    for mode in default minimal full udp tls no_table; do
         case "$mode" in
             default) defs='' ;;
             minimal) defs=$minimal ;;
             full) defs=$full ;;
             udp) defs='-DESP8266_ENABLE_TCP=0 -DESP8266_ENABLE_UDP=1' ;;
             tls) defs='-DESP8266_ENABLE_TCP=0 -DESP8266_ENABLE_TLS=1' ;;
+            no_table) defs='-DESP8266_ENABLE_DEFAULT_COMMAND_TABLE=0' ;;
         esac
         printf '%s %s: ' "$cc" "$mode"
         # Intentional shell splitting for compiler flags.
@@ -22,7 +23,70 @@ for cc in gcc clang; do
         printf '%s %s deinit: ' "$cc" "$mode"
         "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_deinit.c -o "$build/test"
         "$build/test"
+        printf '%s %s start: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_start.c -o "$build/test"
+        "$build/test"
+        printf '%s %s recover: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_recover.c -o "$build/test"
+        "$build/test"
+        printf '%s %s build_command: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_build_command.c -o "$build/test"
+        "$build/test"
+        printf '%s %s submit: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_submit.c -o "$build/test"
+        "$build/test"
+        printf '%s %s cancel: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_cancel.c -o "$build/test"
+        "$build/test"
+        printf '%s %s take_result: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_take_result.c -o "$build/test"
+        "$build/test"
+        printf '%s %s take_event: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_take_event.c -o "$build/test"
+        "$build/test"
+        printf '%s %s get_snapshot: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_get_snapshot.c -o "$build/test"
+        "$build/test"
+        printf '%s %s get_fault: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_get_fault.c -o "$build/test"
+        "$build/test"
+        printf '%s %s get_firmware_info: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_get_firmware_info.c -o "$build/test"
+        "$build/test"
     done
+done
+# Independently exercise optional TX modes and CUSTOM_AT without any network transport.
+for cc in gcc clang; do
+    for mode in raw_only copy_only stream_only; do
+        case "$mode" in
+            raw_only) defs='-DESP8266_ENABLE_WIFI=0 -DESP8266_ENABLE_TCP=0' ;;
+            copy_only) defs='-DESP8266_ENABLE_TX_COPY=1 -DESP8266_ENABLE_TX_STREAM=0' ;;
+            stream_only) defs='-DESP8266_ENABLE_TX_COPY=0 -DESP8266_ENABLE_TX_STREAM=1' ;;
+        esac
+        printf '%s %s submit: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_submit.c -o "$build/test"
+        "$build/test"
+    done
+done
+# Exercise the queue independently of other optional capabilities and verify removal.
+for cc in gcc clang; do
+    for mode in event_only event_default; do
+        case "$mode" in
+            event_only) defs="$minimal -DESP8266_ENABLE_EVENT_QUEUE=1" ;;
+            event_default) defs='-DESP8266_ENABLE_EVENT_QUEUE=1' ;;
+        esac
+        printf '%s %s take_event: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_take_event.c -o "$build/test"
+        "$build/test"
+    done
+    "$cc" $flags -Isrc -DESP8266_ENABLE_EVENT_QUEUE=0 -c src/esp8266.c -o "$build/off.o"
+    "$cc" $flags -Isrc -DESP8266_ENABLE_EVENT_QUEUE=1 -c src/esp8266.c -o "$build/on.o"
+    if nm "$build/off.o" | grep -Eq 'esp8266_(take_event|event_queue_valid)$'; then
+        echo "Unexpected event consumer symbol in disabled build" >&2
+        exit 1
+    fi
+    nm "$build/on.o" | grep -Eq '[[:space:]]T[[:space:]]esp8266_take_event$'
+    printf '%s event consumer symbols: PASS (off/on)\n' "$cc"
 done
 for target in 'arm-none-eabi -mcpu=cortex-m0plus -mthumb' 'riscv32-none-elf -march=rv32imac' 'avr -mmcu=atmega328p'; do
     for mode in minimal full; do
@@ -30,5 +94,17 @@ for target in 'arm-none-eabi -mcpu=cortex-m0plus -mthumb' 'riscv32-none-elf -mar
         printf 'Clang %s %s: ' "$target" "$mode"
         clang --target=$target $flags $defs -ffreestanding -fsyntax-only -Isrc src/esp8266.c
         printf 'PASS (syntax only)\n'
+    done
+done
+# Snapshot-only builds for independent observed Wi-Fi and transport domains.
+for cc in gcc clang; do
+    for mode in wifi_only network_only; do
+        case "$mode" in
+            wifi_only) defs='-DESP8266_ENABLE_TCP=0' ;;
+            network_only) defs='-DESP8266_ENABLE_WIFI=0' ;;
+        esac
+        printf '%s %s snapshot: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_get_snapshot.c -o "$build/test"
+        "$build/test"
     done
 done
