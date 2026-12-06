@@ -2301,3 +2301,84 @@ bool esp8266_has_pending(const esp8266_handle_t *handle)
     return (port->capabilities & ESP8266_HW_RX_NOTIFICATION) != 0u &&
         port->optional.has_rx_work && port->optional.has_rx_work(port->context);
 }
+
+/* =========================================================================
+ * API 16: esp8266_next_deadline
+ * ========================================================================= */
+
+/* Collect armed deadlines using the ownership rules of each state machine. */
+static size_t esp8266_deadline_collect(
+    const esp8266_handle_t *handle,
+    esp8266_time_t *deadlines
+)
+{
+    size_t count = 0u;
+
+    if (handle->start_phase == ESP8266_START_QUEUED ||
+        handle->start_phase == ESP8266_START_ACTIVE) {
+        deadlines[count++] = handle->start_deadline_ms;
+    }
+    if (handle->recovery.deadline_valid) {
+        deadlines[count++] = handle->recovery.deadline_ms;
+    }
+    if (handle->parser.frame_deadline_valid) {
+        deadlines[count++] = handle->parser.frame_deadline_ms;
+    }
+    if (handle->terminal.state == ESP8266_MAILBOX_RESERVED) {
+        if (handle->transaction.phase_deadline_valid) {
+            deadlines[count++] = handle->transaction.phase_deadline_ms;
+        }
+        if (handle->transaction.overall_deadline_valid) {
+            deadlines[count++] = handle->transaction.overall_deadline_ms;
+        }
+    }
+#if ESP8266_ENABLE_AUTO_RECOVERY
+    if (handle->auto_recovery_due_valid) {
+        deadlines[count++] = handle->auto_recovery_due_ms;
+    }
+#endif
+    return count;
+}
+
+/* Map the unambiguous half-range around now onto ordered unsigned keys. */
+static uint32_t esp8266_deadline_key(
+    esp8266_time_t now,
+    esp8266_time_t deadline
+)
+{
+    return (uint32_t)(deadline - now) ^ UINT32_C(0x80000000);
+}
+
+esp8266_status_t esp8266_next_deadline(
+    const esp8266_handle_t *handle,
+    esp8266_time_t *deadline_ms
+)
+{
+    if (!handle || !deadline_ms) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (handle->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!handle->port || !handle->port->required.now_ms ||
+        handle->state > ESP8266_STATE_FAULT) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+
+    esp8266_time_t deadlines[5u + ESP8266_ENABLE_AUTO_RECOVERY];
+    const size_t count = esp8266_deadline_collect(handle, deadlines);
+    if (!count) {
+        return ESP8266_ERROR_NO_DATA;
+    }
+
+    const esp8266_time_t now = handle->port->required.now_ms(handle->port->context);
+    esp8266_time_t nearest = deadlines[0];
+    for (size_t i = 1u; i < count; ++i) {
+        if (esp8266_deadline_key(now, deadlines[i]) <
+            esp8266_deadline_key(now, nearest)) {
+            nearest = deadlines[i];
+        }
+    }
+    *deadline_ms = nearest;
+    return ESP8266_OK;
+}

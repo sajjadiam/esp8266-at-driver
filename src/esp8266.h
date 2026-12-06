@@ -1305,7 +1305,7 @@ typedef struct {
     esp8266_transport_t transport; /**< Server transport. */
 } esp8266_server_config_t;
 
-/* Public API declarations (only APIs 01 through 15 implemented in this increment) */
+/* Public API declarations (only APIs 01 through 16 implemented in this increment) */
 /**
  * @brief Initializes software only.
  *
@@ -1989,7 +1989,12 @@ bool esp8266_has_pending(const esp8266_handle_t *handle);
 /**
  * @brief Returns nearest active deadline.
  *
- * @details Modulo-2^32 ordering with intervals and observation gaps shorter than half-range.
+ * @details Orders armed deadlines relative to one clock sample, oldest overdue first,
+ *     then earliest future. Each deadline must be strictly within half-range of now.
+ *     Includes initial attach, recovery, parser, reserved transaction and optional retry.
+ *     No clock call if no deadline exists. No RX/TX or state mutation. Zero is valid.
+ *     Output must be disjoint from handle and bound storage. False pending or absent
+ *     deadline does not permit indefinite sleep; periodic service remains necessary.
  * @param[in] handle Initialized owner instance.
  * @param[out] deadline_ms Nearest absolute deadline, unchanged if absent.
  * @return ESP8266_OK, ERROR_NO_DATA, or an error.

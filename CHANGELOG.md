@@ -17,3 +17,5 @@
 - API 14 (`esp8266_reset_statistics`) owner-approved: reset only optional caller-owned statistics, allowed during active operations. Local review: 224 host checks including excluded-feature checks, 28 default CTest runs, six freestanding syntax checks. No parser/process or HIL claim.
 
 - API 15 (`esp8266_has_pending`) owner-approved: conservative immediate service hint. Local review: six targeted sanitizer runs, 30 default CTest runs, three default freestanding syntax checks. Full optional matrix not rerun locally. No executable process engine or sleep-race qualification.
+
+- API 16 (`esp8266_next_deadline`) owner-approved: select the earliest armed deadline relative to one clock sample using unsigned half-range ordering. Local review: 12 targeted sanitizer executions covering 37,632 injected deadline combinations; 32 default CTest runs and six freestanding syntax checks passed. Full optional regression matrix not rerun locally. No executable process engine, HIL, target link, WCET or stack qualification.
