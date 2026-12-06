@@ -2238,6 +2238,80 @@ esp8266_status_t esp8266_transaction_publish(
     return ESP8266_OK;
 }
 
+/* =========================================================================
+ * Internal T07: deferred cancellation and timeout resolution
+ * ========================================================================= */
+
+/* Resolve only an owned stop request or expired deadline, never a response. */
+esp8266_status_t esp8266_transaction_stop_step(
+    esp8266_handle_t *handle,
+    esp8266_time_t now
+)
+{
+    if (!handle) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (handle->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    const esp8266_transaction_context_t *t = &handle->transaction;
+    if (!handle->port || handle->terminal.state != ESP8266_MAILBOX_RESERVED ||
+        !t->id || !t->session_id || t->state < ESP8266_TRANSACTION_COMMAND_TX ||
+        t->state > ESP8266_TRANSACTION_CANCELING || !t->phase_deadline_valid ||
+        !t->overall_deadline_valid) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    const bool expired = esp8266_terminal_expired(t, now);
+    if (!expired && !t->cancel_requested && t->state != ESP8266_TRANSACTION_CANCELING) {
+        return ESP8266_PENDING;
+    }
+    const esp8266_transaction_decision_t decision = {
+        .status = expired ? ESP8266_ERROR_TIMEOUT : ESP8266_ERROR_CANCELED,
+        .outcome = esp8266_terminal_unexposed(handle) ?
+            ESP8266_OUTCOME_NOT_EXECUTED : ESP8266_OUTCOME_UNKNOWN
+    };
+    const esp8266_status_t status = esp8266_transaction_publish(handle, &decision, now);
+    if (status == ESP8266_OK && decision.outcome == ESP8266_OUTCOME_UNKNOWN) {
+        handle->parser.chunk_offset = 0u;
+        handle->parser.chunk_length = 0u;
+    }
+    return status;
+}
+
+/* Reject an unclaimed line at a clean token boundary without altering any result. */
+esp8266_status_t esp8266_transaction_unclaimed_line(
+    esp8266_handle_t *handle,
+    const esp8266_response_result_t *response,
+    esp8266_time_t now
+)
+{
+    const esp8266_status_t status = esp8266_urc_check(handle, response);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+    if (!((handle->terminal.state == ESP8266_MAILBOX_EMPTY &&
+           handle->transaction.state == ESP8266_TRANSACTION_IDLE) ||
+          (handle->terminal.state == ESP8266_MAILBOX_PENDING &&
+           handle->transaction.state == ESP8266_TRANSACTION_TERMINAL))) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (response->kind == ESP8266_RESPONSE_READY || response->kind == ESP8266_RESPONSE_RESTART ||
+        (response->kind >= ESP8266_RESPONSE_WIFI_CONNECTED &&
+         response->kind <= ESP8266_RESPONSE_CLOSED)) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    const esp8266_state_t previous = handle->state;
+    esp8266_terminal_invalidate(handle, now);
+    handle->parser.chunk_offset = 0u;
+    handle->parser.chunk_length = 0u;
+    esp8266_state_notify(handle, previous, now);
+    return ESP8266_ERROR_PROTOCOL;
+}
+
+/* =========================================================================
+ * API 07: esp8266_cancel (continued)
+ * ========================================================================= */
+
 esp8266_status_t esp8266_cancel(
     esp8266_handle_t *handle,
     esp8266_transaction_id_t transaction_id

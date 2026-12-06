@@ -122,4 +122,43 @@ esp8266_status_t esp8266_transaction_publish(
     esp8266_time_t now
 );
 
+/**
+ * @brief Resolve deferred cancellation or transaction deadline before further RX dispatch/TX.
+ * @param[in,out] handle Serialized owner with a reserved public transaction.
+ * @param[in] now Fresh time after port fault observation and parser guard.
+ * @retval ESP8266_OK Terminal result published; inspect mailbox for operation status.
+ * @retval ESP8266_PENDING No cancellation or expired deadline; no mutation.
+ * @return Validation/publication error otherwise, with no mutation.
+ * @details Expired deadline wins over a deferred cancellation at this observation;
+ *     immediate pre-wire cancellation remains unchanged. Only the existing unexposed
+ *     predicate permits NOT_EXECUTED. Otherwise publish UNKNOWN, invalidate the session
+ *     boundary and discard retained RX indices (not backend bytes). No abort, retry,
+ *     clock, provider or port callback; optional diagnostic callbacks may run.
+ * @warning Executor handles newly observed transport/protocol faults first, then calls
+ *     this before any normal response qualification or further TX. LOST is not recovery.
+ */
+esp8266_status_t esp8266_transaction_stop_step(
+    esp8266_handle_t *handle,
+    esp8266_time_t now
+);
+
+/**
+ * @brief Quarantine a fresh unclaimed complete LINE in READY with no active transaction.
+ * @param[in,out] handle Serialized qualified owner, idle or retaining a terminal result.
+ * @param[in] response Fresh classifier result not handled by URC dispatch or qualified policy.
+ * @param[in] now Fresh observation time.
+ * @retval ESP8266_ERROR_PROTOCOL Boundary invalidated; existing mailbox preserved.
+ * @return Validation error otherwise, without mutation.
+ * @details Reject known URCs (route through URC dispatcher instead). Unknown information
+ *     is not automatically harmless. Discard retained chunk indices, not backend bytes.
+ *     Do not attribute any unclaimed line to a new transaction. No port I/O or clock.
+ * @warning Only call after URC and any explicitly qualified idle-line policy; executor
+ *     must still latch/escalate the error and establish a new trusted boundary before TX.
+ */
+esp8266_status_t esp8266_transaction_unclaimed_line(
+    esp8266_handle_t *handle,
+    const esp8266_response_result_t *response,
+    esp8266_time_t now
+);
+
 #endif /* ESP8266_TRANSACTION_H */
