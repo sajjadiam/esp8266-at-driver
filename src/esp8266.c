@@ -1,10 +1,11 @@
 /**
  * @file esp8266.c
- * @brief Portable ESP8266 AT driver; APIs 01 through 16 and T05 terminal publication.
+ * @brief Portable ESP8266 AT driver; APIs 01 through 16, terminal publication and URC dispatch.
  */
 #include "esp8266.h"
 #include "esp8266_transaction.h"
 #include "esp8266_parser.h"
+#include "esp8266_urc.h"
 
 #if ESP8266_ENABLE_DEFAULT_COMMAND_TABLE
 /* Default ESP-AT 2.3 stems; presence does not establish support. */
@@ -708,11 +709,10 @@ static esp8266_status_t esp8266_start_validate(const esp8266_handle_t *handle)
 }
 
 #if ESP8266_ENABLE_EVENT_QUEUE
-/* Publish one optional state event; never block or overwrite a queued event. */
-static void esp8266_state_event(
+/* Enqueue one optional hint after its authoritative state has been committed. */
+static void esp8266_event_enqueue(
     esp8266_handle_t *handle,
-    esp8266_state_t previous,
-    esp8266_time_t now
+    const esp8266_event_t *event
 )
 {
     const esp8266_event_storage_t *storage = &handle->config.event_storage;
@@ -727,17 +727,28 @@ static void esp8266_state_event(
         }
         return;
     }
-    storage->data[queue->head] = (esp8266_event_t){
-        .data.state = {previous, handle->state},
-        .timestamp_ms = now,
-        .session_id = handle->session_id,
-        .type = ESP8266_EVENT_STATE_CHANGED
-    };
+    storage->data[queue->head] = *event;
     ++queue->head;
     if (queue->head == storage->capacity) {
         queue->head = 0u;
     }
     ++queue->count;
+}
+
+/* Publish one optional state event; never block or overwrite a queued event. */
+static void esp8266_state_event(
+    esp8266_handle_t *handle,
+    esp8266_state_t previous,
+    esp8266_time_t now
+)
+{
+    const esp8266_event_t event = {
+        .data.state = {previous, handle->state},
+        .timestamp_ms = now,
+        .session_id = handle->session_id,
+        .type = ESP8266_EVENT_STATE_CHANGED
+    };
+    esp8266_event_enqueue(handle, &event);
 }
 #endif
 
@@ -1768,30 +1779,14 @@ static void esp8266_terminal_count(esp8266_handle_t *handle, uint32_t duration)
 /* Publish an optional completion hint; a full queue cannot suppress the result. */
 static void esp8266_terminal_event(esp8266_handle_t *handle)
 {
-    if (!(handle->config.features & ESP8266_FEATURE_EVENT_QUEUE)) {
-        return;
-    }
-    const esp8266_event_storage_t *storage = &handle->config.event_storage;
-    esp8266_event_queue_context_t *queue = &handle->event_queue;
     const esp8266_transaction_result_t *result = &handle->terminal.result;
-    if (queue->count == storage->capacity) {
-        handle->event_loss = true;
-        if (handle->dropped_events != UINT32_MAX) {
-            ++handle->dropped_events;
-        }
-        return;
-    }
-    storage->data[queue->head] = (esp8266_event_t){
+    const esp8266_event_t event = {
         .data.transaction_id = result->transaction_id,
         .timestamp_ms = result->timestamp_ms,
         .session_id = result->session_id,
         .type = ESP8266_EVENT_COMMAND_COMPLETED
     };
-    ++queue->head;
-    if (queue->head == storage->capacity) {
-        queue->head = 0u;
-    }
-    ++queue->count;
+    esp8266_event_enqueue(handle, &event);
 }
 #endif
 
@@ -1934,6 +1929,264 @@ static void esp8266_terminal_invalidate(esp8266_handle_t *handle, esp8266_time_t
 #if ESP8266_ENABLE_NETWORK
     handle->network.table_valid = false;
 #endif
+}
+
+/* =========================================================================
+ * Internal T06: unsolicited report dispatch
+ * ========================================================================= */
+
+/* Only a complete LINE at a live qualified boundary can mutate observed state. */
+static esp8266_status_t esp8266_urc_check(
+    const esp8266_handle_t *handle,
+    const esp8266_response_result_t *response
+)
+{
+    if (!handle || !response || response->status != ESP8266_OK ||
+        (unsigned int)response->kind > (unsigned int)ESP8266_RESPONSE_MALFORMED) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (handle->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!handle->port || handle->state != ESP8266_STATE_READY) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (!handle->synchronized || !handle->session_id || handle->fault.latched ||
+        handle->parser.state == ESP8266_PARSER_LOST) {
+        return ESP8266_ERROR_SYNC_LOST;
+    }
+    if (!handle->profile || (handle->profile->grammar != ESP8266_GRAMMAR_ESP_AT_2_3 &&
+        handle->profile->grammar != ESP8266_GRAMMAR_ESP_AT_2_2)) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    const esp8266_parser_context_t *p = &handle->parser;
+    if (p->state != ESP8266_PARSER_TEXT || p->line_length || p->cr_pending ||
+        p->header_quoted || p->frame_remaining || p->frame_deadline_valid) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    return ESP8266_OK;
+}
+
+#if ESP8266_ENABLE_NETWORK
+/* An enabled transport may be affected even if station observation is disabled. */
+static bool esp8266_urc_network_enabled(const esp8266_handle_t *handle)
+{
+    return (handle->config.features &
+        (ESP8266_FEATURE_TCP | ESP8266_FEATURE_UDP | ESP8266_FEATURE_TLS)) != 0u;
+}
+
+/* The executor owns resolution of any affected public send. */
+static bool esp8266_urc_send_active(const esp8266_handle_t *handle)
+{
+    return handle->terminal.state == ESP8266_MAILBOX_RESERVED &&
+        handle->transaction.command.completion == ESP8266_COMPLETION_PROMPT_SEND;
+}
+
+/* Do not invent closed sockets or discard buffered host bytes on uncertainty. */
+static esp8266_status_t esp8266_urc_table_unknown(esp8266_handle_t *handle)
+{
+    handle->network.table_valid = false;
+    return esp8266_urc_send_active(handle) ? ESP8266_ERROR_CONNECTION_LOST : ESP8266_OK;
+}
+
+/* Resolve exactly one current-session identity, including already-closed records. */
+static esp8266_connection_t *esp8266_urc_find_link(
+    esp8266_handle_t *handle,
+    esp8266_link_id_t id
+)
+{
+    const esp8266_connection_storage_t *storage = &handle->config.network.connections;
+    esp8266_connection_t *found = NULL;
+    if (!handle->network.table_valid || !storage->data) {
+        return NULL;
+    }
+    for (size_t i = 0u; i < storage->capacity; ++i) {
+        esp8266_connection_t *c = &storage->data[i];
+        if (c->handle.session_id != handle->session_id || !c->handle.generation ||
+            c->handle.link_id != id) {
+            continue;
+        }
+        if (found) {
+            return NULL;
+        }
+        found = c;
+    }
+    return found;
+}
+
+/* Close an identified record without freeing its identity, RX storage or data. */
+static void esp8266_urc_close(
+    esp8266_handle_t *handle,
+    esp8266_connection_t *connection,
+    esp8266_time_t now
+)
+{
+    const bool changed = connection->state != ESP8266_CONNECTION_CLOSED;
+    connection->state = ESP8266_CONNECTION_CLOSED;
+    connection->pending_rx_valid = false;
+#if ESP8266_ENABLE_EVENT_QUEUE
+    if (changed) {
+        const esp8266_event_t event = {
+            .data.connection = {connection->handle, ESP8266_CONNECTION_CLOSED},
+            .timestamp_ms = now,
+            .session_id = handle->session_id,
+            .type = ESP8266_EVENT_CONNECTION_CLOSED
+        };
+        esp8266_event_enqueue(handle, &event);
+    }
+#else
+    (void)changed;
+    (void)handle;
+    (void)now;
+#endif
+}
+
+/* CONNECT lacks sufficient identity/transport evidence; never allocate here. */
+static esp8266_status_t esp8266_urc_link(
+    esp8266_handle_t *handle,
+    const esp8266_response_result_t *response,
+    esp8266_time_t now
+)
+{
+    if (!esp8266_urc_network_enabled(handle)) {
+        return ESP8266_OK;
+    }
+    if (!response->link_id_valid ||
+        response->link_id >= handle->profile->limits.max_connections ||
+        (handle->network.mode != ESP8266_CONNECTION_MODE_MULTIPLE &&
+         (handle->network.mode != ESP8266_CONNECTION_MODE_SINGLE || response->link_id))) {
+        return esp8266_urc_table_unknown(handle);
+    }
+    esp8266_connection_t *c = esp8266_urc_find_link(handle, response->link_id);
+    if (response->kind == ESP8266_RESPONSE_CONNECT || !c ||
+        c->state == ESP8266_CONNECTION_UNKNOWN ||
+        (unsigned int)c->state > (unsigned int)ESP8266_CONNECTION_FAULT) {
+        return esp8266_urc_table_unknown(handle);
+    }
+    esp8266_urc_close(handle, c, now);
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+    if (esp8266_urc_send_active(handle) &&
+        handle->transaction.target.link_id == response->link_id) {
+        return ESP8266_ERROR_CONNECTION_LOST;
+    }
+#endif
+    return ESP8266_OK;
+}
+#endif
+
+/* Record only the station observation; do not infer operating mode or IP metadata. */
+static esp8266_status_t esp8266_urc_wifi(
+    esp8266_handle_t *handle,
+    esp8266_response_kind_t kind,
+    esp8266_time_t now
+)
+{
+    (void)handle;
+    (void)now;
+    if (kind == ESP8266_RESPONSE_WIFI_GOT_IPV6_LL ||
+        kind == ESP8266_RESPONSE_WIFI_GOT_IPV6_GL) {
+        return ESP8266_OK;
+    }
+    bool invalidate = kind == ESP8266_RESPONSE_WIFI_DISCONNECT;
+#if ESP8266_ENABLE_WIFI_STA
+    if (handle->config.features & ESP8266_FEATURE_WIFI_STA) {
+        const esp8266_wifi_state_t previous = handle->wifi.station;
+        const esp8266_wifi_state_t next = kind == ESP8266_RESPONSE_WIFI_DISCONNECT ?
+            ESP8266_WIFI_STATE_DISCONNECTED : kind == ESP8266_RESPONSE_WIFI_GOT_IP ?
+            ESP8266_WIFI_STATE_GOT_IP : ESP8266_WIFI_STATE_CONNECTED;
+        invalidate = invalidate || (previous == ESP8266_WIFI_STATE_GOT_IP &&
+            next == ESP8266_WIFI_STATE_CONNECTED);
+        handle->wifi.station = next;
+        if (handle->wifi.mode == ESP8266_WIFI_MODE_DISABLED ||
+            handle->wifi.mode == ESP8266_WIFI_MODE_SOFTAP) {
+            handle->wifi.mode = ESP8266_WIFI_MODE_UNKNOWN;
+            invalidate = true;
+        }
+#if ESP8266_ENABLE_EVENT_QUEUE
+        if (previous != next) {
+            const esp8266_event_t event = {
+                .data.wifi = {next}, .timestamp_ms = now, .session_id = handle->session_id,
+                .type = kind == ESP8266_RESPONSE_WIFI_DISCONNECT ? ESP8266_EVENT_WIFI_DISCONNECTED :
+                    kind == ESP8266_RESPONSE_WIFI_GOT_IP ? ESP8266_EVENT_WIFI_GOT_IP :
+                    ESP8266_EVENT_WIFI_CONNECTED
+            };
+            esp8266_event_enqueue(handle, &event);
+        }
+#endif
+    }
+#endif
+#if ESP8266_ENABLE_NETWORK
+    if (invalidate && esp8266_urc_network_enabled(handle)) {
+        return esp8266_urc_table_unknown(handle);
+    }
+#else
+    (void)invalidate;
+#endif
+    return ESP8266_OK;
+}
+
+/* Unexpected readiness/restart is not a successful recovery or new session. */
+static esp8266_status_t esp8266_urc_restart(
+    esp8266_handle_t *handle,
+    esp8266_response_kind_t kind,
+    esp8266_time_t now
+)
+{
+    const esp8266_state_t previous = handle->state;
+    esp8266_terminal_invalidate(handle, now);
+#if ESP8266_ENABLE_WIFI
+    handle->wifi = (esp8266_wifi_context_t){0};
+#endif
+#if ESP8266_ENABLE_NETWORK
+    handle->network = (esp8266_network_context_t){0};
+#endif
+#if ESP8266_ENABLE_EVENT_QUEUE
+    if (kind == ESP8266_RESPONSE_READY) {
+        const esp8266_event_t event = {
+            .timestamp_ms = now, .session_id = handle->session_id,
+            .type = ESP8266_EVENT_MODULE_READY
+        };
+        esp8266_event_enqueue(handle, &event);
+    }
+#else
+    (void)kind;
+#endif
+    esp8266_state_notify(handle, previous, now);
+    return ESP8266_ERROR_SYNC_LOST;
+}
+
+esp8266_status_t esp8266_urc_dispatch(
+    esp8266_handle_t *handle,
+    const esp8266_response_result_t *response,
+    esp8266_time_t now
+)
+{
+    const esp8266_status_t status = esp8266_urc_check(handle, response);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+    switch (response->kind) {
+    case ESP8266_RESPONSE_READY:
+    case ESP8266_RESPONSE_RESTART:
+        return esp8266_urc_restart(handle, response->kind, now);
+    case ESP8266_RESPONSE_WIFI_CONNECTED:
+    case ESP8266_RESPONSE_WIFI_DISCONNECT:
+    case ESP8266_RESPONSE_WIFI_GOT_IP:
+    case ESP8266_RESPONSE_WIFI_GOT_IPV6_LL:
+    case ESP8266_RESPONSE_WIFI_GOT_IPV6_GL:
+        return esp8266_urc_wifi(handle, response->kind, now);
+    case ESP8266_RESPONSE_CONNECT:
+    case ESP8266_RESPONSE_CLOSED:
+#if ESP8266_ENABLE_NETWORK
+        return esp8266_urc_link(handle, response, now);
+#else
+        return ESP8266_OK;
+#endif
+    case ESP8266_RESPONSE_MALFORMED:
+        return ESP8266_ERROR_PROTOCOL;
+    default:
+        return ESP8266_ERROR_NO_DATA;
+    }
 }
 
 /* =========================================================================
