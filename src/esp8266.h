@@ -1218,10 +1218,24 @@ typedef struct {
     esp8266_rx_mode_t rx_mode; /**< Observed RX mode. */
     bool table_valid; /**< Connection table valid. */
 } esp8266_network_context_t;
+/** @brief Private physical recovery progress. */
+typedef enum {
+    ESP8266_PHYSICAL_IDLE = 0, /**< No physical transition accepted. */
+    ESP8266_PHYSICAL_ARM_HOLD, /**< Await fresh post-assert clock sample. */
+    ESP8266_PHYSICAL_HOLD, /**< Board-qualified inactive guard. */
+    ESP8266_PHYSICAL_RETIRE_RX, /**< Inactive; establish new RX epoch. */
+    ESP8266_PHYSICAL_RELEASE, /**< RX retired; restore active control. */
+    ESP8266_PHYSICAL_ARM_SETTLE, /**< Await fresh post-power-on clock sample. */
+    ESP8266_PHYSICAL_SETTLE, /**< Supply settling guard. */
+    ESP8266_PHYSICAL_DONE, /**< Physical primitive complete, not synchronized. */
+    ESP8266_PHYSICAL_CONTROL_UNKNOWN /**< Actuator state cannot be proven. */
+} esp8266_physical_phase_t;
 /** @brief Manual recovery progress; automatic scheduling is optional. */
 typedef struct {
     size_t method_index; /**< Current method. */
     esp8266_time_t deadline_ms; /**< Overall manual recovery deadline. */
+    esp8266_time_t physical_deadline_ms; /**< Hold or settling deadline. */
+    esp8266_physical_phase_t physical_phase; /**< Physical execution phase. */
     uint8_t attempt; /**< Current attempt. */
     bool deadline_valid; /**< Deadline armed. */
 } esp8266_recovery_context_t;
@@ -1386,7 +1400,9 @@ esp8266_status_t esp8266_start(esp8266_handle_t *handle);
  *     unread terminal results. Select the first eligible method in the immutable policy.
  *     Software reset requires a previously synchronized READY command boundary, retired TX,
  *     a qualified AT+RST execute rule and exact stem; physical recovery requires its declared
- *     actuator and TX quiescence capability. Require an available bootstrap and profile.
+ *     actuator, TX quiescence and RX retirement capabilities. Require an available bootstrap and profile.
+ *     A held or uncertain actuator after fault requires explicit board restoration before reinit;
+ *     recover rejects this state and deinit never drives GPIO.
  *     Acceptance retires initial attach, invalidates session trust and connection-table validity,
  *     preserves session generation, fault, TX uncertainty, buffers and existing result history,
  *     and supersedes scheduled auto recovery. Physical recovery marks the parser LOST.

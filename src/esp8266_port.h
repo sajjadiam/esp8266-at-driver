@@ -77,8 +77,10 @@ typedef struct {
 #define ESP8266_HW_TX_QUIESCENCE (UINT32_C(1) << 7)
 /** @brief Conservative immediate RX service hint. */
 #define ESP8266_HW_RX_NOTIFICATION (UINT32_C(1) << 8)
+/** @brief Retire stale RX while selected physical control holds the module inactive. */
+#define ESP8266_HW_RX_RETIREMENT (UINT32_C(1) << 9)
 /** @brief All defined hardware bits, including build-disabled operations. */
-#define ESP8266_HW_ALL UINT32_C(0x1ff)
+#define ESP8266_HW_ALL UINT32_C(0x3ff)
 
 /* Sticky fault bits, reported atomically with the observed RX result. */
 /** @brief RX byte loss or unknown stream gap. */
@@ -214,6 +216,16 @@ typedef esp8266_io_status_t (*esp8266_port_query_tx_idle_t)(void *context);
  */
 typedef bool (*esp8266_port_has_rx_work_t)(void *context);
 
+/**
+ * @brief Retires the previous RX epoch while the selected actuator holds the module inactive.
+ * @return OK only if no old byte or old producer can subsequently enter RX; BUSY if retirement
+ *     is incomplete; ERROR if a clean boundary cannot be established.
+ * @details Backend owns synchronization of DMA/ISR, UART/FIFO, software queues and old sticky
+ *     faults. Prepare reception before returning OK; preserve subsequent boot bytes and faults.
+ *     No implicit actuator action, TX or blocking. Zero-count read alone is insufficient.
+ */
+typedef esp8266_io_status_t (*esp8266_port_retire_rx_t)(void *context);
+
 /** @brief Optional operations; the capability mask authorizes their use. */
 typedef struct {
     esp8266_port_set_control_t set_enabled; /**< True enables the chip, false disables. */
@@ -228,6 +240,7 @@ typedef struct {
     esp8266_port_request_abort_t request_abort; /**< Request TX abort. */
     esp8266_port_query_tx_idle_t query_tx_idle; /**< Establish TX quiescence evidence. */
     esp8266_port_has_rx_work_t has_rx_work; /**< Non-consuming service hint. */
+    esp8266_port_retire_rx_t retire_rx; /**< Establish RX epoch boundary. */
 } esp8266_optional_ops_t;
 
 /**

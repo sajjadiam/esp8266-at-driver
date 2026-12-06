@@ -77,11 +77,11 @@ static esp8266_port_t test_port(test_backend_t *backend)
         .optional = {
             .set_reset_asserted = test_control, .set_enabled = test_control,
             .set_powered = test_control, .query_tx_idle = test_idle,
-            .request_abort = test_idle
+            .request_abort = test_idle, .retire_rx = test_idle
         },
         .timing = {1u, 1u, 1u, 1u},
         .capabilities = ESP8266_HW_RESET | ESP8266_HW_ENABLE | ESP8266_HW_POWER |
-                        ESP8266_HW_TX_QUIESCENCE | ESP8266_HW_ABORT
+                        ESP8266_HW_TX_QUIESCENCE | ESP8266_HW_ABORT | ESP8266_HW_RX_RETIREMENT
     };
 }
 

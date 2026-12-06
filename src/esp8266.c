@@ -98,7 +98,8 @@ static bool esp8266_port_valid(const esp8266_port_t *port)
         ((caps & ESP8266_HW_POWER) && !ops->set_powered) ||
         ((caps & ESP8266_HW_ABORT) && !ops->request_abort) ||
         ((caps & ESP8266_HW_TX_QUIESCENCE) && !ops->query_tx_idle) ||
-        ((caps & ESP8266_HW_RX_NOTIFICATION) && !ops->has_rx_work)) {
+        ((caps & ESP8266_HW_RX_NOTIFICATION) && !ops->has_rx_work) ||
+        ((caps & ESP8266_HW_RX_RETIREMENT) && !ops->retire_rx)) {
         return false;
     }
 #if ESP8266_ENABLE_BOOT_MANAGEMENT
@@ -286,7 +287,7 @@ static bool esp8266_profiles_valid(const esp8266_config_t *config)
     }
 }
 
-/* Selected physical methods need a usable actuator and explicit old-TX evidence. */
+/* Selected physical methods need a usable actuator and old TX/RX retirement evidence. */
 static bool esp8266_recovery_method_valid(
     esp8266_recovery_method_t method,
     const esp8266_port_t *port
@@ -297,7 +298,7 @@ static bool esp8266_recovery_method_valid(
     if (method == ESP8266_RECOVERY_SOFTWARE) {
         return true;
     }
-    if (!(caps & ESP8266_HW_TX_QUIESCENCE)) {
+    if (!(caps & ESP8266_HW_TX_QUIESCENCE) || !(caps & ESP8266_HW_RX_RETIREMENT)) {
         return false;
     }
     switch (method) {
@@ -874,6 +875,20 @@ static bool esp8266_recovery_select(const esp8266_handle_t *handle, size_t *inde
     return false;
 }
 
+/* Held or uncertain physical controls require explicit application restoration. */
+static bool esp8266_recovery_control_safe(const esp8266_handle_t *handle)
+{
+    switch (handle->recovery.physical_phase) {
+    case ESP8266_PHYSICAL_IDLE:
+    case ESP8266_PHYSICAL_ARM_SETTLE:
+    case ESP8266_PHYSICAL_SETTLE:
+    case ESP8266_PHYSICAL_DONE:
+        return true;
+    default:
+        return false;
+    }
+}
+
 /* Check admission without observing hardware or mutating any borrowed storage. */
 static esp8266_status_t esp8266_recover_validate(const esp8266_handle_t *handle)
 {
@@ -895,6 +910,9 @@ static esp8266_status_t esp8266_recover_validate(const esp8266_handle_t *handle)
     }
     if (handle->session_id == UINT32_MAX) {
         return ESP8266_ERROR_ID_EXHAUSTED;
+    }
+    if (!esp8266_recovery_control_safe(handle)) {
+        return ESP8266_ERROR_INVALID_STATE;
     }
     if (!handle->config.recovery.method_count ||
         !esp8266_start_profile_available(&handle->config)) {
@@ -2822,6 +2840,11 @@ static size_t esp8266_deadline_collect(
     if (handle->recovery.deadline_valid) {
         deadlines[count++] = handle->recovery.deadline_ms;
     }
+    if (handle->state == ESP8266_STATE_RECOVERING &&
+        (handle->recovery.physical_phase == ESP8266_PHYSICAL_HOLD ||
+         handle->recovery.physical_phase == ESP8266_PHYSICAL_SETTLE)) {
+        deadlines[count++] = handle->recovery.physical_deadline_ms;
+    }
     if (handle->parser.frame_deadline_valid) {
         deadlines[count++] = handle->parser.frame_deadline_ms;
     }
@@ -2866,7 +2889,7 @@ esp8266_status_t esp8266_next_deadline(
         return ESP8266_ERROR_INVALID_STATE;
     }
 
-    esp8266_time_t deadlines[5u + ESP8266_ENABLE_AUTO_RECOVERY];
+    esp8266_time_t deadlines[6u + ESP8266_ENABLE_AUTO_RECOVERY];
     const size_t count = esp8266_deadline_collect(handle, deadlines);
     if (!count) {
         return ESP8266_ERROR_NO_DATA;
@@ -3046,5 +3069,127 @@ esp8266_status_t esp8266_recovery_tx_step(
         return ESP8266_ERROR_BUSY;
     default:
         return ESP8266_ERROR_PORT;
+    }
+}
+
+/* =========================================================================
+ * Internal T08B: physical recovery and RX epoch retirement
+ * ========================================================================= */
+
+/* A successful control callback is not evidence that an old RX epoch is gone. */
+static esp8266_status_t esp8266_physical_control(
+    esp8266_handle_t *h,
+    esp8266_port_set_control_t control,
+    bool value,
+    esp8266_physical_phase_t next
+)
+{
+    switch (control(h->port->context, value)) {
+    case ESP8266_IO_OK:
+        h->recovery.attempt = 1u;
+        h->recovery.physical_phase = next;
+        return ESP8266_PENDING;
+    case ESP8266_IO_BUSY:
+        return ESP8266_ERROR_BUSY;
+    default:
+        h->recovery.attempt = 1u;
+        h->recovery.physical_phase = ESP8266_PHYSICAL_CONTROL_UNKNOWN;
+        return ESP8266_ERROR_PORT;
+    }
+}
+
+esp8266_status_t esp8266_recovery_physical_step(
+    esp8266_handle_t *h,
+    esp8266_time_t now
+)
+{
+    const esp8266_status_t status = esp8266_recovery_tx_check(h, now);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+    if (h->tx_quiescence_required) {
+        return ESP8266_ERROR_BUSY;
+    }
+
+    const esp8266_port_t *port = h->port;
+    const esp8266_recovery_method_t method =
+        h->config.recovery.methods[h->recovery.method_index];
+    esp8266_port_set_control_t control;
+    uint32_t hold;
+    bool assert_value;
+    switch (method) {
+    case ESP8266_RECOVERY_RESET:
+        control = port->optional.set_reset_asserted;
+        hold = port->timing.reset_hold_ms;
+        assert_value = true;
+        break;
+    case ESP8266_RECOVERY_ENABLE:
+        control = port->optional.set_enabled;
+        hold = port->timing.enable_hold_ms;
+        assert_value = false;
+        break;
+    case ESP8266_RECOVERY_POWER_CYCLE:
+        control = port->optional.set_powered;
+        hold = port->timing.power_off_ms;
+        assert_value = false;
+        break;
+    default:
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    if (!control || !port->optional.retire_rx) {
+        return ESP8266_ERROR_PORT;
+    }
+
+    esp8266_recovery_context_t *r = &h->recovery;
+    switch (r->physical_phase) {
+    case ESP8266_PHYSICAL_IDLE:
+        return esp8266_physical_control(h, control, assert_value,
+                                        ESP8266_PHYSICAL_ARM_HOLD);
+    case ESP8266_PHYSICAL_ARM_HOLD:
+        /* Caller supplies a fresh observation after confirmed control. */
+        r->physical_deadline_ms = (esp8266_time_t)(now + hold);
+        r->physical_phase = ESP8266_PHYSICAL_HOLD;
+        return ESP8266_PENDING;
+    case ESP8266_PHYSICAL_HOLD:
+        if (esp8266_pending_due(now, r->physical_deadline_ms, true)) {
+            r->physical_phase = ESP8266_PHYSICAL_RETIRE_RX;
+        }
+        return ESP8266_PENDING;
+    case ESP8266_PHYSICAL_RETIRE_RX:
+        switch (port->optional.retire_rx(port->context)) {
+        case ESP8266_IO_OK:
+            h->parser = (esp8266_parser_context_t){.state = ESP8266_PARSER_LOST};
+            r->physical_phase = ESP8266_PHYSICAL_RELEASE;
+            return ESP8266_PENDING;
+        case ESP8266_IO_BUSY:
+            return ESP8266_ERROR_BUSY;
+        default:
+            return ESP8266_ERROR_PORT;
+        }
+    case ESP8266_PHYSICAL_RELEASE:
+        return esp8266_physical_control(h, control, !assert_value,
+            method == ESP8266_RECOVERY_POWER_CYCLE ? ESP8266_PHYSICAL_ARM_SETTLE :
+                ESP8266_PHYSICAL_DONE);
+    case ESP8266_PHYSICAL_ARM_SETTLE:
+        if (method != ESP8266_RECOVERY_POWER_CYCLE) {
+            return ESP8266_ERROR_INVALID_STATE;
+        }
+        r->physical_deadline_ms = (esp8266_time_t)(now + port->timing.power_settle_ms);
+        r->physical_phase = ESP8266_PHYSICAL_SETTLE;
+        return ESP8266_PENDING;
+    case ESP8266_PHYSICAL_SETTLE:
+        if (method != ESP8266_RECOVERY_POWER_CYCLE) {
+            return ESP8266_ERROR_INVALID_STATE;
+        }
+        if (esp8266_pending_due(now, r->physical_deadline_ms, true)) {
+            r->physical_phase = ESP8266_PHYSICAL_DONE;
+            return ESP8266_OK;
+        }
+        return ESP8266_PENDING;
+    case ESP8266_PHYSICAL_DONE:
+        return ESP8266_OK;
+    case ESP8266_PHYSICAL_CONTROL_UNKNOWN:
+    default:
+        return ESP8266_ERROR_INVALID_STATE;
     }
 }

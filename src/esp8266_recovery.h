@@ -49,4 +49,18 @@ esp8266_status_t esp8266_recovery_tx_step(
     bool abort_request
 );
 
+/**
+ * @brief Executes one bounded physical recovery step after old TX is retired.
+ * @param[in,out] handle Recovering instance, parser LOST, empty terminal mailbox.
+ * @param[in] now Fresh clock observation for each invocation.
+ * @return OK on physical completion only; PENDING for progress; ERROR_BUSY for pending
+ *     backend/old TX; specific fatal error otherwise.
+ * @details At most one backend callback, no clock calls or session commit. Caller must
+ *     contain nontransient errors immediately, never switch methods with uncertain control.
+ */
+esp8266_status_t esp8266_recovery_physical_step(
+    esp8266_handle_t *handle,
+    esp8266_time_t now
+);
+
 #endif /* ESP8266_RECOVERY_H */
