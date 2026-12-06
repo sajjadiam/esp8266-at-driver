@@ -1149,7 +1149,7 @@ typedef enum {
 } esp8266_parser_state_t;
 /** @brief Private-by-contract parser storage; layout provisional. */
 typedef struct {
-    size_t line_length; /**< Accumulated line. */
+    size_t line_length; /**< Accumulated text bytes, excluding CR/LF. */
     size_t chunk_offset; /**< Retained chunk offset. */
     size_t chunk_length; /**< Retained chunk length. */
     uint32_t frame_length; /**< Wire length. */
@@ -1157,6 +1157,7 @@ typedef struct {
     esp8266_time_t frame_deadline_ms; /**< Frame deadline. */
     esp8266_parser_state_t state; /**< Phase. */
     bool frame_deadline_valid; /**< Deadline armed. */
+    bool cr_pending; /**< CR consumed; next text byte must be LF. */
 } esp8266_parser_context_t;
 /** @brief Private-by-contract active transaction storage. */
 typedef struct {

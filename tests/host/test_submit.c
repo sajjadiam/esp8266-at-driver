@@ -227,6 +227,9 @@ static void test_validation(void)
     f.handle.parser.line_length = 1u;
     reject(&f, &c, ESP8266_ERROR_INVALID_STATE);
     f.handle.parser.line_length = 0u;
+    f.handle.parser.cr_pending = true;
+    reject(&f, &c, ESP8266_ERROR_INVALID_STATE);
+    f.handle.parser.cr_pending = false;
     f.handle.next_transaction_id = 0u;
     reject(&f, &c, ESP8266_ERROR_ID_EXHAUSTED);
     f.handle.next_transaction_id = 1u;

@@ -1,6 +1,6 @@
 /**
  * @file esp8266.c
- * @brief Portable ESP8266 AT driver; review increment implementing APIs 01 through 10.
+ * @brief Portable ESP8266 AT driver; review increment implementing APIs 01 through 16.
  */
 #include "esp8266.h"
 
@@ -807,7 +807,8 @@ static bool esp8266_recovery_boundary_valid(const esp8266_handle_t *handle)
     return handle->state == ESP8266_STATE_READY && handle->synchronized &&
         handle->session_id != 0u && !handle->fault.latched &&
         !handle->tx_quiescence_required && parser->state == ESP8266_PARSER_TEXT &&
-        parser->line_length == 0u && parser->chunk_offset == parser->chunk_length &&
+        parser->line_length == 0u && !parser->cr_pending &&
+        parser->chunk_offset == parser->chunk_length &&
         parser->frame_remaining == 0u && !parser->frame_deadline_valid;
 }
 

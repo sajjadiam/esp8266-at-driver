@@ -283,7 +283,7 @@ static void test_software(void)
     const char *const bad[] = {
         [ESP8266_CMD_AT] = "AT", [ESP8266_CMD_GMR] = "AT+GMR", [ESP8266_CMD_RST] = "AT+RESTORE"
     };
-    for (unsigned int mode = 0u; mode < 13u; ++mode) {
+    for (unsigned int mode = 0u; mode < 14u; ++mode) {
         test_backend_t backend = {0};
         const esp8266_port_t port = test_port(&backend);
         const esp8266_config_t config = recovery_config(memory);
@@ -308,6 +308,7 @@ static void test_software(void)
         case 10u: handle.firmware_caps.known = 0u; break;
         case 11u: handle.config.command_table = (esp8266_command_table_t){bad, 3u}; break;
         case 12u: handle.fault.latched = true; break;
+        case 13u: handle.parser.cr_pending = true; break;
         default: assert(false); break;
         }
         assert(esp8266_recover(&handle) == ESP8266_PENDING);
