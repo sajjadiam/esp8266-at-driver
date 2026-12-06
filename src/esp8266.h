@@ -1,57 +1,1876 @@
+/**
+ * @file esp8266.h
+ * @brief Public interface and caller-owned instance storage for the ESP8266 AT driver.
+ *
+ * @details Design-review draft; declarations specify intended contracts, not implemented support.
+ *     Portable ISO C11, asynchronous, bounded and scheduler-independent. No heap ownership.
+ *     Feature switches belong in esp8266_config.h. Review builds inject proposed switches;
+ *     this draft is not source-compatible with the existing ESP-01 implementation.
+ * @note All APIs and callbacks run in one serialized owner context unless explicitly stated.
+ *     No reentry. The port owns ISR/DMA synchronization. All retained storage must be valid,
+ *     disjoint, and accessible for its documented lifetime. Never copy a live handle.
+ * @note Build configuration must be identical across all translation units. Natural alignment
+ *     is used; neither object representation nor enum size is a wire format or a stable ABI.
+ * @see esp8266_config.h, esp8266_port.h
+ */
 #ifndef ESP8266_H
 #define ESP8266_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
 #include "esp8266_config.h"
 #include "esp8266_port.h"
 
+/** @brief Caller-owned, statically allocated instance. */
+typedef struct esp8266_handle esp8266_handle_t;
+/** @brief Monotonic modulo-2^32 milliseconds. */
+typedef uint32_t esp8266_time_t;
+/** @brief Transaction ID; zero is invalid. */
+typedef uint32_t esp8266_transaction_id_t;
+/** @brief Session generation; zero is invalid. */
+typedef uint32_t esp8266_session_id_t;
+/** @brief Connection generation; zero is invalid. */
+typedef uint32_t esp8266_generation_t;
+/** @brief Firmware link ID; zero is valid. */
+typedef uint16_t esp8266_link_id_t;
+/** @brief Synchronous completion, asynchronous acceptance or error. */
 typedef enum {
-    ESP8266_OK, ESP8266_INVALID_ARGUMENT, ESP8266_INVALID_CONFIGURATION,
-    ESP8266_INVALID_STATE, ESP8266_UNSUPPORTED, ESP8266_BUSY,
-    ESP8266_UART_ERROR, ESP8266_BUFFER_OVERFLOW, ESP8266_FAULT
+    ESP8266_OK = 0, /**< Completed. */
+    ESP8266_PENDING, /**< Accepted, not completed. */
+    ESP8266_ERROR_INVALID_ARG, /**< Invalid argument. */
+    ESP8266_ERROR_INVALID_CONFIG, /**< Invalid configuration. */
+    ESP8266_ERROR_INVALID_STATE, /**< Invalid state. */
+    ESP8266_ERROR_NOT_INITIALIZED, /**< Not initialized. */
+    ESP8266_ERROR_UNSUPPORTED, /**< Unavailable capability. */
+    ESP8266_ERROR_BUSY, /**< Not accepted. */
+    ESP8266_ERROR_NO_DATA, /**< No record available. */
+    ESP8266_ERROR_TIMEOUT, /**< Deadline expired. */
+    ESP8266_ERROR_UART, /**< UART failure. */
+    ESP8266_ERROR_PORT, /**< Port operation failed. */
+    ESP8266_ERROR_BUFFER_OVERFLOW, /**< Insufficient capacity. */
+    ESP8266_ERROR_DATA_LOSS, /**< Detected loss. */
+    ESP8266_ERROR_PARSER, /**< Invalid framing. */
+    ESP8266_ERROR_PROTOCOL, /**< Protocol violation. */
+    ESP8266_ERROR_FIRMWARE, /**< Firmware rejection. */
+    ESP8266_ERROR_SYNC_LOST, /**< Session no longer trusted. */
+    ESP8266_ERROR_WIFI_DISCONNECTED, /**< Station disconnected. */
+    ESP8266_ERROR_CONNECTION_LOST, /**< Connection lost. */
+    ESP8266_ERROR_SEND_FAILED, /**< Firmware send failure. */
+    ESP8266_ERROR_CANCELED, /**< Canceled. */
+    ESP8266_ERROR_RECOVERY_FAILED, /**< Recovery failed. */
+    ESP8266_ERROR_FAULT, /**< Fault latched. */
+    ESP8266_ERROR_ID_EXHAUSTED /**< Identifier space exhausted. */
 } esp8266_status_t;
+/** @brief Driver lifecycle. */
 typedef enum {
-    ESP8266_UNINITIALIZED, ESP8266_UNSYNCHRONIZED, ESP8266_STATE_FAULT
+    ESP8266_STATE_UNINITIALIZED = 0, /**< No binding. */
+    ESP8266_STATE_UNSYNCHRONIZED, /**< Session not trusted. */
+    ESP8266_STATE_PROBING, /**< Identification in progress. */
+    ESP8266_STATE_READY, /**< Eligible for supported operations. */
+    ESP8266_STATE_RECOVERING, /**< Recovery in progress. */
+    ESP8266_STATE_FAULT /**< Explicit action required. */
 } esp8266_state_t;
-typedef enum { ESP8266_PROFILE_AUTO, ESP8266_PROFILE_ESP_AT_2_3 } esp8266_profile_selection_t;
+/** @brief Certainty within the operation contract. */
+typedef enum {
+    ESP8266_OUTCOME_UNKNOWN = 0, /**< Outcome uncertain. */
+    ESP8266_OUTCOME_NOT_EXECUTED, /**< Proven no execution. */
+    ESP8266_OUTCOME_SUCCEEDED, /**< Operation contract satisfied. */
+    ESP8266_OUTCOME_FAILED /**< Conclusive failure, not proof of no side effects. */
+} esp8266_outcome_t;
+/** @brief AT transaction phase. */
+typedef enum {
+    ESP8266_TRANSACTION_IDLE = 0, /**< No active transaction. */
+    ESP8266_TRANSACTION_COMMAND_TX, /**< Command admission to UART. */
+    ESP8266_TRANSACTION_WAIT_RESPONSE, /**< Await final response. */
+    ESP8266_TRANSACTION_WAIT_PROMPT, /**< Await data prompt. */
+    ESP8266_TRANSACTION_PAYLOAD_TX, /**< Payload admission to UART. */
+    ESP8266_TRANSACTION_WAIT_SEND_RESULT, /**< Await send result. */
+    ESP8266_TRANSACTION_CANCELING, /**< Cancellation being resolved. */
+    ESP8266_TRANSACTION_TERMINAL /**< Result retained. */
+} esp8266_transaction_state_t;
+/** @brief Application-owned writable memory. */
 typedef struct {
-    esp8266_uart_config_t uart;
-    esp8266_profile_selection_t profile;
-    uint32_t features;
-    uint32_t command_timeout_ms;
-    uint8_t *line_buffer;
-    size_t line_capacity;
-    uint8_t *command_buffer;
-    size_t command_capacity;
-} esp8266_config_t;
+    uint8_t *data; /**< Writable address. */
+    size_t capacity; /**< Capacity in bytes. */
+} esp8266_buffer_t;
+/** @brief Borrowed immutable byte sequence. */
 typedef struct {
-    size_t max_rx_bytes, max_tx_bytes, max_transitions, max_events;
+    const uint8_t *data; /**< Readable address. */
+    size_t length; /**< Length in bytes, excluding any string terminator. */
+} esp8266_const_buffer_t;
+/** @brief Application-owned scratch storage; no overlapping live regions. */
+typedef struct {
+    esp8266_buffer_t line; /**< AT line storage. */
+    esp8266_buffer_t command; /**< Command staging. */
+    esp8266_buffer_t rx_chunk; /**< Bounded UART read and retained RX chunk. */
+#if ESP8266_ENABLE_TX_COPY || ESP8266_ENABLE_TX_STREAM
+    esp8266_buffer_t tx_chunk; /**< Copy payload or streaming staging storage. */
+#endif
+} esp8266_workspace_t;
+/** @brief Maximum work per pass; transitions must be positive. */
+typedef struct {
+    size_t max_rx_bytes; /**< Maximum RX bytes. */
+    size_t max_tx_bytes; /**< Maximum TX bytes accepted. */
+    size_t max_transitions; /**< Maximum state transitions. */
+    size_t max_events; /**< Maximum optional event publications. */
 } esp8266_budget_t;
+/** @brief Work completed in one pass. */
 typedef struct {
-    size_t rx_bytes, tx_bytes, transitions, events;
+    size_t rx_bytes; /**< Actual RX bytes removed. */
+    size_t tx_bytes; /**< Actual TX bytes accepted. */
+    size_t transitions; /**< Actual state transitions. */
+    size_t events; /**< Actual optional events published. */
 } esp8266_work_t;
+/* Firmware and command definitions */
+/** @brief Expected firmware family. */
+typedef enum {
+    ESP8266_PROFILE_AUTO = 0, /**< Identify safely. */
+    ESP8266_PROFILE_ESP_AT, /**< Espressif ESP-AT. */
+    ESP8266_PROFILE_NONOS_AT, /**< Legacy AT. */
+    ESP8266_PROFILE_CUSTOM /**< Application profile. */
+} esp8266_profile_selection_t;
+/** @brief Observed firmware family. */
+typedef enum {
+    ESP8266_FIRMWARE_UNKNOWN = 0, /**< Unidentified. */
+    ESP8266_FIRMWARE_ESP_AT, /**< ESP-AT. */
+    ESP8266_FIRMWARE_NONOS_AT, /**< NONOS-AT. */
+    ESP8266_FIRMWARE_CUSTOM /**< Custom firmware. */
+} esp8266_firmware_family_t;
+/** @brief Numeric firmware version components. */
 typedef struct {
-    esp8266_state_t state;
-    esp8266_status_t last_error;
-    uint32_t hardware_capabilities, firmware_capabilities, software_features;
-    uint32_t uart_faults;
-#if ESP8266_ENABLE_DIAGNOSTICS
-    uint32_t uart_fault_count;
+    uint16_t major; /**< Major component. */
+    uint16_t minor; /**< Minor component. */
+    uint16_t patch; /**< Patch component. */
+    uint16_t revision; /**< Revision component. */
+} esp8266_version_t;
+/** @brief Observed firmware identity; validity flags qualify numeric versions. */
+typedef struct {
+    esp8266_version_t at_version; /**< AT library version. */
+    esp8266_version_t sdk_version; /**< SDK version. */
+    esp8266_version_t binary_version; /**< Binary version. */
+    esp8266_firmware_family_t family; /**< Observed family. */
+    bool at_version_valid; /**< AT version parsed. */
+    bool sdk_version_valid; /**< SDK version parsed. */
+    bool binary_version_valid; /**< Binary version parsed. */
+} esp8266_firmware_info_t;
+/** @brief Base at capability or policy bit. */
+#define ESP8266_FW_BASE_AT (UINT32_C(1) << 0)
+/** @brief Version query capability or policy bit. */
+#define ESP8266_FW_VERSION_QUERY (UINT32_C(1) << 1)
+/** @brief Command query capability or policy bit. */
+#define ESP8266_FW_COMMAND_QUERY (UINT32_C(1) << 2)
+/** @brief Normal mode capability or policy bit. */
+#define ESP8266_FW_NORMAL_MODE (UINT32_C(1) << 3)
+/** @brief Wifi sta capability or policy bit. */
+#define ESP8266_FW_WIFI_STA (UINT32_C(1) << 4)
+/** @brief Wifi ap capability or policy bit. */
+#define ESP8266_FW_WIFI_AP (UINT32_C(1) << 5)
+/** @brief Wifi sta ap capability or policy bit. */
+#define ESP8266_FW_WIFI_STA_AP (UINT32_C(1) << 6)
+/** @brief Wifi scan capability or policy bit. */
+#define ESP8266_FW_WIFI_SCAN (UINT32_C(1) << 7)
+/** @brief Tcp client capability or policy bit. */
+#define ESP8266_FW_TCP_CLIENT (UINT32_C(1) << 8)
+/** @brief Tcp server capability or policy bit. */
+#define ESP8266_FW_TCP_SERVER (UINT32_C(1) << 9)
+/** @brief Udp capability or policy bit. */
+#define ESP8266_FW_UDP (UINT32_C(1) << 10)
+/** @brief Tls client capability or policy bit. */
+#define ESP8266_FW_TLS_CLIENT (UINT32_C(1) << 11)
+/** @brief Tls server capability or policy bit. */
+#define ESP8266_FW_TLS_SERVER (UINT32_C(1) << 12)
+/** @brief Active rx capability or policy bit. */
+#define ESP8266_FW_ACTIVE_RX (UINT32_C(1) << 13)
+/** @brief Passive rx tcp capability or policy bit. */
+#define ESP8266_FW_PASSIVE_RX_TCP (UINT32_C(1) << 14)
+/** @brief Passive rx udp capability or policy bit. */
+#define ESP8266_FW_PASSIVE_RX_UDP (UINT32_C(1) << 15)
+/** @brief Multi connection capability or policy bit. */
+#define ESP8266_FW_MULTI_CONNECTION (UINT32_C(1) << 16)
+/** @brief Remote endpoint capability or policy bit. */
+#define ESP8266_FW_REMOTE_ENDPOINT (UINT32_C(1) << 17)
+/** @brief Ipv6 capability or policy bit. */
+#define ESP8266_FW_IPV6 (UINT32_C(1) << 18)
+/** @brief Dns capability or policy bit. */
+#define ESP8266_FW_DNS (UINT32_C(1) << 19)
+/** @brief Sntp capability or policy bit. */
+#define ESP8266_FW_SNTP (UINT32_C(1) << 20)
+/** @brief Ping capability or policy bit. */
+#define ESP8266_FW_PING (UINT32_C(1) << 21)
+/** @brief Uart cur capability or policy bit. */
+#define ESP8266_FW_UART_CUR (UINT32_C(1) << 22)
+/** @brief Uart def capability or policy bit. */
+#define ESP8266_FW_UART_DEF (UINT32_C(1) << 23)
+/** @brief Persistence capability or policy bit. */
+#define ESP8266_FW_PERSISTENCE (UINT32_C(1) << 24)
+/** @brief Sleep capability or policy bit. */
+#define ESP8266_FW_SLEEP (UINT32_C(1) << 25)
+/** @brief Deep sleep capability or policy bit. */
+#define ESP8266_FW_DEEP_SLEEP (UINT32_C(1) << 26)
+/** @brief Udp datagram capability or policy bit. */
+#define ESP8266_FW_UDP_DATAGRAM (UINT32_C(1) << 27)
+/** @brief Known and supported masks; supported must be a subset of known. */
+typedef struct {
+    uint32_t known; /**< Established bits. */
+    uint32_t supported; /**< Established supported bits. */
+} esp8266_firmware_caps_t;
+/** @brief Wifi capability or policy bit. */
+#define ESP8266_FEATURE_WIFI (UINT32_C(1) << 0)
+/** @brief Tcp capability or policy bit. */
+#define ESP8266_FEATURE_TCP (UINT32_C(1) << 1)
+/** @brief Udp capability or policy bit. */
+#define ESP8266_FEATURE_UDP (UINT32_C(1) << 2)
+/** @brief Tls capability or policy bit. */
+#define ESP8266_FEATURE_TLS (UINT32_C(1) << 3)
+/** @brief Passive rx capability or policy bit. */
+#define ESP8266_FEATURE_PASSIVE_RX (UINT32_C(1) << 4)
+/** @brief Custom at capability or policy bit. */
+#define ESP8266_FEATURE_CUSTOM_AT (UINT32_C(1) << 5)
+/** @brief Statistics capability or policy bit. */
+#define ESP8266_FEATURE_STATISTICS (UINT32_C(1) << 6)
+/** @brief Boot capability or policy bit. */
+#define ESP8266_FEATURE_BOOT (UINT32_C(1) << 7)
+/** @brief Logging capability or policy bit. */
+#define ESP8266_FEATURE_LOGGING (UINT32_C(1) << 8)
+/** @brief Event queue capability or policy bit. */
+#define ESP8266_FEATURE_EVENT_QUEUE (UINT32_C(1) << 9)
+/** @brief Auto recovery capability or policy bit. */
+#define ESP8266_FEATURE_AUTO_RECOVERY (UINT32_C(1) << 10)
+/** @brief Ipv6 capability or policy bit. */
+#define ESP8266_FEATURE_IPV6 (UINT32_C(1) << 11)
+/** @brief Dns capability or policy bit. */
+#define ESP8266_FEATURE_DNS (UINT32_C(1) << 12)
+/** @brief Ping capability or policy bit. */
+#define ESP8266_FEATURE_PING (UINT32_C(1) << 13)
+/** @brief Sntp capability or policy bit. */
+#define ESP8266_FEATURE_SNTP (UINT32_C(1) << 14)
+/** @brief Wifi sta capability or policy bit. */
+#define ESP8266_FEATURE_WIFI_STA (UINT32_C(1) << 15)
+/** @brief Wifi ap capability or policy bit. */
+#define ESP8266_FEATURE_WIFI_AP (UINT32_C(1) << 16)
+/** @brief Wifi scan capability or policy bit. */
+#define ESP8266_FEATURE_WIFI_SCAN (UINT32_C(1) << 17)
+/** @brief Tcp server capability or policy bit. */
+#define ESP8266_FEATURE_TCP_SERVER (UINT32_C(1) << 18)
+/** @brief Rx linear capability or policy bit. */
+#define ESP8266_FEATURE_RX_LINEAR (UINT32_C(1) << 19)
+/** @brief Rx ring capability or policy bit. */
+#define ESP8266_FEATURE_RX_RING (UINT32_C(1) << 20)
+/** @brief Rx callback capability or policy bit. */
+#define ESP8266_FEATURE_RX_CALLBACK (UINT32_C(1) << 21)
+/** @brief Tx copy capability or policy bit. */
+#define ESP8266_FEATURE_TX_COPY (UINT32_C(1) << 22)
+/** @brief Tx stream capability or policy bit. */
+#define ESP8266_FEATURE_TX_STREAM (UINT32_C(1) << 23)
+/** @brief Uart reconfiguration capability or policy bit. */
+#define ESP8266_FEATURE_UART_RECONFIGURATION (UINT32_C(1) << 24)
+/** @brief Persistent config capability or policy bit. */
+#define ESP8266_FEATURE_PERSISTENT_CONFIG (UINT32_C(1) << 25)
+/** @brief Sleep capability or policy bit. */
+#define ESP8266_FEATURE_SLEEP (UINT32_C(1) << 26)
+/** @brief Stable logical command IDs; existence is not support. */
+typedef enum {
+    ESP8266_CMD_AT = 0, /**< AT. */
+    ESP8266_CMD_RST, /**< AT+RST. */
+    ESP8266_CMD_GMR, /**< AT+GMR. */
+    ESP8266_CMD_CMD, /**< AT+CMD. */
+    ESP8266_CMD_ATE, /**< ATE. */
+    ESP8266_CMD_RESTORE, /**< AT+RESTORE. */
+    ESP8266_CMD_UART_CUR, /**< AT+UART_CUR. */
+    ESP8266_CMD_UART_DEF, /**< AT+UART_DEF. */
+    ESP8266_CMD_SYSRAM, /**< AT+SYSRAM. */
+    ESP8266_CMD_SYSSTORE, /**< AT+SYSSTORE. */
+    ESP8266_CMD_SLEEP, /**< AT+SLEEP. */
+    ESP8266_CMD_GSLP, /**< AT+GSLP. */
+    ESP8266_CMD_CWMODE, /**< AT+CWMODE. */
+    ESP8266_CMD_CWSTATE, /**< AT+CWSTATE. */
+    ESP8266_CMD_CWJAP, /**< AT+CWJAP. */
+    ESP8266_CMD_CWQAP, /**< AT+CWQAP. */
+    ESP8266_CMD_CWLAP, /**< AT+CWLAP. */
+    ESP8266_CMD_CWLAPOPT, /**< AT+CWLAPOPT. */
+    ESP8266_CMD_CWSAP, /**< AT+CWSAP. */
+    ESP8266_CMD_CWLIF, /**< AT+CWLIF. */
+    ESP8266_CMD_CWQIF, /**< AT+CWQIF. */
+    ESP8266_CMD_CWDHCP, /**< AT+CWDHCP. */
+    ESP8266_CMD_CWDHCPS, /**< AT+CWDHCPS. */
+    ESP8266_CMD_CWAUTOCONN, /**< AT+CWAUTOCONN. */
+    ESP8266_CMD_CWRECONNCFG, /**< AT+CWRECONNCFG. */
+    ESP8266_CMD_CWHOSTNAME, /**< AT+CWHOSTNAME. */
+    ESP8266_CMD_CIPSTA, /**< AT+CIPSTA. */
+    ESP8266_CMD_CIPAP, /**< AT+CIPAP. */
+    ESP8266_CMD_CIPSTAMAC, /**< AT+CIPSTAMAC. */
+    ESP8266_CMD_CIPAPMAC, /**< AT+CIPAPMAC. */
+    ESP8266_CMD_CIPV6, /**< AT+CIPV6. */
+    ESP8266_CMD_CIPSTATE, /**< AT+CIPSTATE. */
+    ESP8266_CMD_CIPSTATUS, /**< AT+CIPSTATUS. */
+    ESP8266_CMD_CIPSTART, /**< AT+CIPSTART. */
+    ESP8266_CMD_CIPSTARTEX, /**< AT+CIPSTARTEX. */
+    ESP8266_CMD_CIPCLOSE, /**< AT+CIPCLOSE. */
+    ESP8266_CMD_CIPSEND, /**< AT+CIPSEND. */
+    ESP8266_CMD_CIPSENDEX, /**< AT+CIPSENDEX. */
+    ESP8266_CMD_CIPMUX, /**< AT+CIPMUX. */
+    ESP8266_CMD_CIPMODE, /**< AT+CIPMODE. */
+    ESP8266_CMD_CIPSERVER, /**< AT+CIPSERVER. */
+    ESP8266_CMD_CIPSERVERMAXCONN, /**< AT+CIPSERVERMAXCONN. */
+    ESP8266_CMD_CIPSTO, /**< AT+CIPSTO. */
+    ESP8266_CMD_CIFSR, /**< AT+CIFSR. */
+    ESP8266_CMD_CIPDINFO, /**< AT+CIPDINFO. */
+    ESP8266_CMD_CIPRECVMODE, /**< AT+CIPRECVMODE. */
+    ESP8266_CMD_CIPRECVDATA, /**< AT+CIPRECVDATA. */
+    ESP8266_CMD_CIPRECVLEN, /**< AT+CIPRECVLEN. */
+    ESP8266_CMD_CIPDOMAIN, /**< AT+CIPDOMAIN. */
+    ESP8266_CMD_CIPDNS, /**< AT+CIPDNS. */
+    ESP8266_CMD_PING, /**< AT+PING. */
+    ESP8266_CMD_CIPSSLCCONF, /**< AT+CIPSSLCCONF. */
+    ESP8266_CMD_CIPSSLCCN, /**< AT+CIPSSLCCN. */
+    ESP8266_CMD_CIPSSLCSNI, /**< AT+CIPSSLCSNI. */
+    ESP8266_CMD_CIPSSLCALPN, /**< AT+CIPSSLCALPN. */
+    ESP8266_CMD_CIPSSLCPSK, /**< AT+CIPSSLCPSK. */
+    ESP8266_CMD_CIPSNTPCFG, /**< AT+CIPSNTPCFG. */
+    ESP8266_CMD_CIPSNTPTIME, /**< AT+CIPSNTPTIME. */
+    ESP8266_CMD_COUNT /**< Table extent, not a command. */
+} esp8266_command_id_t;
+/** @brief Execute form capability. */
+#define ESP8266_AT_FORM_EXECUTE (UINT32_C(1) << 0)
+/** @brief Query form capability. */
+#define ESP8266_AT_FORM_QUERY (UINT32_C(1) << 1)
+/** @brief Set form capability. */
+#define ESP8266_AT_FORM_SET (UINT32_C(1) << 2)
+/** @brief Test form capability. */
+#define ESP8266_AT_FORM_TEST (UINT32_C(1) << 3)
+/** @brief AT command form. */
+typedef enum {
+    ESP8266_AT_EXECUTE = 0, /**< Execute. */
+    ESP8266_AT_QUERY, /**< Query. */
+    ESP8266_AT_SET, /**< Set. */
+    ESP8266_AT_TEST, /**< Test. */
+    ESP8266_AT_TYPE_COUNT /**< Form table extent. */
+} esp8266_at_command_type_t;
+/**
+ * @brief Immutable command stem table; bounded NUL search and no per-entry fallback.
+ * @details Use an explicit instance table, otherwise the selected profile table, otherwise a
+ *     compatible built-in table when ESP8266_ENABLE_DEFAULT_COMMAND_TABLE is enabled. Never
+ *     mix missing entries from different tables. All strings and entries remain valid until
+ *     deinit. Bootstrap AT/GMR require an explicitly qualified source before profile selection.
+ */
+typedef struct {
+    const char *const *entries; /**< NUL-terminated command stems, no CR or LF. */
+    size_t count; /**< Number of entries, not bytes. */
+} esp8266_command_table_t;
+/** @brief Expected completion sequence. */
+typedef enum {
+    ESP8266_COMPLETION_OK_ERROR = 0, /**< Standard final result. */
+    ESP8266_COMPLETION_PROMPT_SEND, /**< Prompt then payload and final result. */
+    ESP8266_COMPLETION_CUSTOM /**< Profile-specific completion. */
+} esp8266_completion_mode_t;
+/** @brief Command syntax policy. */
+typedef enum {
+    ESP8266_AT_SYNTAX_STANDARD = 0, /**< Standard form suffix. */
+    ESP8266_AT_SYNTAX_SUFFIX, /**< Direct suffix, e.g. ATE0. */
+    ESP8266_AT_SYNTAX_CUSTOM /**< Profile-specific builder. */
+} esp8266_at_syntax_t;
+/** @brief No known state change. */
+#define ESP8266_AT_EFFECT_NONE UINT32_C(0)
+/** @brief Wifi capability or policy bit. */
+#define ESP8266_AT_EFFECT_WIFI (UINT32_C(1) << 0)
+/** @brief Network capability or policy bit. */
+#define ESP8266_AT_EFFECT_NETWORK (UINT32_C(1) << 1)
+/** @brief Parser capability or policy bit. */
+#define ESP8266_AT_EFFECT_PARSER (UINT32_C(1) << 2)
+/** @brief Uart capability or policy bit. */
+#define ESP8266_AT_EFFECT_UART (UINT32_C(1) << 3)
+/** @brief Persistent capability or policy bit. */
+#define ESP8266_AT_EFFECT_PERSISTENT (UINT32_C(1) << 4)
+/** @brief Reset capability or policy bit. */
+#define ESP8266_AT_EFFECT_RESET (UINT32_C(1) << 5)
+/** @brief Rule for a specific command ID and form. */
+typedef struct {
+    uint32_t required_capabilities; /**< Required firmware mask. */
+    uint32_t effects; /**< Declared state effects. */
+    esp8266_completion_mode_t completion; /**< Expected final sequence. */
+    esp8266_at_syntax_t syntax; /**< Parameter syntax. */
+    bool supported; /**< Rule exists and form is supported. */
+} esp8266_command_rule_t;
+/** @brief Protocol maxima in bytes or records; zero means unknown. */
+typedef struct {
+    uint32_t max_command_length; /**< Wire command including terminator. */
+    uint32_t max_send_length; /**< Payload per operation. */
+    uint32_t max_receive_length; /**< Passive read length. */
+    uint32_t max_frame_length; /**< Maximum valid wire frame. */
+    uint16_t max_connections; /**< Firmware link capacity. */
+    uint16_t max_ap_stations; /**< SoftAP station capacity. */
+} esp8266_firmware_limits_t;
+/** @brief Firmware grammar selection. */
+typedef enum {
+    ESP8266_GRAMMAR_UNKNOWN = 0, /**< Not established. */
+    ESP8266_GRAMMAR_ESP_AT_2_3, /**< ESP-AT 2.3 grammar. */
+    ESP8266_GRAMMAR_ESP_AT_2_2, /**< ESP-AT 2.2 grammar. */
+    ESP8266_GRAMMAR_NONOS_AT, /**< Version-qualified legacy grammar. */
+    ESP8266_GRAMMAR_CUSTOM /**< Requires validated custom parser contract. */
+} esp8266_grammar_t;
+/**
+ * @brief Immutable profile descriptor; matching must establish exact grammar identity.
+ * @details A user profile may reuse a qualified built-in grammar with its own immutable rules.
+ *     GRAMMAR_CUSTOM requires the future bounded parser extension contract; reject it until that
+ *     contract is implemented. Version matching alone cannot prove grammar compatibility.
+ */
+typedef struct {
+    esp8266_command_table_t commands; /**< Profile command stems. */
+    const esp8266_command_rule_t (*rules)[ESP8266_AT_TYPE_COUNT]; /**< Per-form rules. */
+    size_t rule_count; /**< Number of command rows. */
+    esp8266_firmware_limits_t limits; /**< Qualified limits. */
+    esp8266_version_t version; /**< Qualified version. */
+    esp8266_const_buffer_t identity; /**< Exact profile-defined identity signature. */
+    esp8266_firmware_caps_t capabilities; /**< Documented capabilities, subject to detection. */
+    esp8266_firmware_family_t family; /**< Firmware family. */
+    esp8266_grammar_t grammar; /**< Grammar selector. */
+} esp8266_profile_t;
+/** @brief Immutable profile registry retained through deinit. */
+typedef struct {
+    const esp8266_profile_t *const *profiles; /**< Profile pointers. */
+    size_t count; /**< Number of profiles. */
+} esp8266_profile_registry_t;
+/* Network and Wi-Fi public types */
+/** @brief Wi-Fi operating mode. */
+typedef enum {
+    ESP8266_WIFI_MODE_UNKNOWN = 0, /**< Not established. */
+    ESP8266_WIFI_MODE_DISABLED, /**< Radio disabled. */
+    ESP8266_WIFI_MODE_STATION, /**< Station. */
+    ESP8266_WIFI_MODE_SOFTAP, /**< Access point. */
+    ESP8266_WIFI_MODE_STA_AP /**< Both roles. */
+} esp8266_wifi_mode_t;
+/** @brief Station state. */
+typedef enum {
+    ESP8266_WIFI_STATE_UNKNOWN = 0, /**< Unknown. */
+    ESP8266_WIFI_STATE_DISABLED, /**< Disabled. */
+    ESP8266_WIFI_STATE_DISCONNECTED, /**< Disconnected. */
+    ESP8266_WIFI_STATE_CONNECTING, /**< Joining. */
+    ESP8266_WIFI_STATE_CONNECTED, /**< Associated. */
+    ESP8266_WIFI_STATE_GOT_IP, /**< Address obtained. */
+    ESP8266_WIFI_STATE_DISCONNECTING /**< Leaving. */
+} esp8266_wifi_state_t;
+/** @brief SoftAP lifecycle. */
+typedef enum {
+    ESP8266_AP_STATE_UNKNOWN = 0, /**< Unknown. */
+    ESP8266_AP_STATE_DISABLED, /**< Disabled. */
+    ESP8266_AP_STATE_STARTING, /**< Starting. */
+    ESP8266_AP_STATE_ACTIVE, /**< Active. */
+    ESP8266_AP_STATE_STOPPING /**< Stopping. */
+} esp8266_ap_state_t;
+/** @brief IPV4 address, bytes in canonical order. */
+typedef struct {
+    uint8_t bytes[4]; /**< Address octets. */
+} esp8266_ipv4_t;
+/** @brief IPV6 address, bytes in canonical order. */
+typedef struct {
+    uint8_t bytes[16]; /**< Address octets. */
+} esp8266_ipv6_t;
+/** @brief MAC address, bytes in canonical order. */
+typedef struct {
+    uint8_t bytes[6]; /**< Address octets. */
+} esp8266_mac_t;
+/** @brief IP family. */
+typedef enum {
+    ESP8266_IP_NONE = 0, /**< Unknown or absent. */
+    ESP8266_IP_V4, /**< IPv4. */
+    ESP8266_IP_V6 /**< IPv6. */
+} esp8266_ip_family_t;
+/** @brief Tagged IP address; read only the member selected by family. */
+typedef struct {
+    union {
+        esp8266_ipv4_t v4; /**< IPv4. */
+        esp8266_ipv6_t v6; /**< IPv6. */
+    } address; /**< Address storage. */
+    esp8266_ip_family_t family; /**< Active member. */
+} esp8266_ip_address_t;
+/** @brief Network endpoint; port in host numeric representation. */
+typedef struct {
+    esp8266_ip_address_t address; /**< IP address. */
+    uint16_t port; /**< Port number. */
+} esp8266_endpoint_t;
+/** @brief Requested remote host; hostname may contain a textual IP literal. */
+typedef struct {
+    esp8266_const_buffer_t hostname; /**< Host name or IP text. */
+    esp8266_ip_family_t family; /**< Requested family. */
+    uint16_t port; /**< Port number. */
+} esp8266_remote_host_t;
+/** @brief Authentication modes; support is profile-specific. */
+typedef enum {
+    ESP8266_AUTH_UNKNOWN = 0, /**< UNKNOWN. */
+    ESP8266_AUTH_OPEN, /**< OPEN. */
+    ESP8266_AUTH_WEP, /**< WEP. */
+    ESP8266_AUTH_WPA_PSK, /**< WPA PSK. */
+    ESP8266_AUTH_WPA2_PSK, /**< WPA2 PSK. */
+    ESP8266_AUTH_WPA_WPA2_PSK, /**< WPA WPA2 PSK. */
+    ESP8266_AUTH_WPA2_ENTERPRISE, /**< WPA2 ENTERPRISE. */
+    ESP8266_AUTH_WPA3_PSK, /**< WPA3 PSK. */
+    ESP8266_AUTH_WPA2_WPA3_PSK /**< WPA2 WPA3 PSK. */
+} esp8266_auth_mode_t;
+/** @brief Join inputs; serialized into command staging before acceptance. */
+typedef struct {
+    esp8266_const_buffer_t ssid; /**< SSID bytes. */
+    esp8266_const_buffer_t password; /**< Credential bytes. */
+    esp8266_mac_t bssid; /**< Optional BSSID. */
+    bool use_bssid; /**< Use BSSID constraint. */
+} esp8266_station_config_t;
+/** @brief SoftAP configuration, no automatic persistent writes. */
+typedef struct {
+    esp8266_const_buffer_t ssid; /**< SSID. */
+    esp8266_const_buffer_t password; /**< Credential. */
+    esp8266_auth_mode_t auth_mode; /**< Authentication. */
+    uint16_t max_stations; /**< Requested limit. */
+    uint8_t channel; /**< Channel. */
+    bool hidden; /**< Hide SSID. */
+} esp8266_softap_config_t;
+/** @brief IPv4 assignment mode. */
+typedef enum {
+    ESP8266_IP_MODE_UNKNOWN = 0, /**< Not established. */
+    ESP8266_IP_MODE_DHCP, /**< Dynamic address. */
+    ESP8266_IP_MODE_STATIC /**< Static address. */
+} esp8266_ip_mode_t;
+/** @brief Static IPv4 interface. */
+typedef struct {
+    esp8266_ipv4_t address; /**< Local address. */
+    esp8266_ipv4_t gateway; /**< Gateway. */
+    esp8266_ipv4_t netmask; /**< Netmask. */
+} esp8266_static_ipv4_config_t;
+/** @brief Station IP request. */
+typedef struct {
+    esp8266_static_ipv4_config_t static_ip; /**< Static values. */
+    esp8266_ip_mode_t mode; /**< Assignment mode. */
+} esp8266_station_ipv4_config_t;
+/** @brief SoftAP DHCP configuration. */
+typedef struct {
+    esp8266_ipv4_t start_address; /**< First lease address. */
+    esp8266_ipv4_t end_address; /**< Last lease address. */
+    uint32_t lease_time_s; /**< Lease duration in seconds. */
+    bool enabled; /**< Server enabled. */
+} esp8266_dhcp_server_config_t;
+/** @brief Requested Wi-Fi initialization policy; init performs no AT I/O. */
+typedef struct {
+    esp8266_wifi_mode_t mode; /**< Desired mode; unknown leaves unchanged. */
+} esp8266_wifi_config_t;
+/** @brief One scan result; SSID stored separately by caller. */
+typedef struct {
+    esp8266_mac_t bssid; /**< AP address. */
+    int16_t rssi_dbm; /**< Signal strength in dBm. */
+    esp8266_auth_mode_t auth_mode; /**< Authentication. */
+    uint8_t channel; /**< Channel. */
+} esp8266_scan_result_t;
+/** @brief Network transport. */
+typedef enum {
+    ESP8266_TRANSPORT_UNKNOWN = 0, /**< Unknown. */
+    ESP8266_TRANSPORT_TCP, /**< TCP stream. */
+    ESP8266_TRANSPORT_UDP, /**< UDP socket. */
+    ESP8266_TRANSPORT_TLS /**< TLS over TCP. */
+} esp8266_transport_t;
+/** @brief Network connection role. */
+typedef enum {
+    ESP8266_ROLE_UNKNOWN = 0, /**< Unknown. */
+    ESP8266_ROLE_CLIENT, /**< Client. */
+    ESP8266_ROLE_SERVER_ACCEPTED, /**< Accepted server connection. */
+    ESP8266_ROLE_DATAGRAM /**< Datagram socket. */
+} esp8266_connection_role_t;
+/** @brief Network link lifecycle. */
+typedef enum {
+    ESP8266_CONNECTION_UNKNOWN = 0, /**< Unknown. */
+    ESP8266_CONNECTION_CLOSED, /**< Closed. */
+    ESP8266_CONNECTION_OPENING, /**< Opening. */
+    ESP8266_CONNECTION_OPEN, /**< Socket open. */
+    ESP8266_CONNECTION_CLOSING, /**< Closing. */
+    ESP8266_CONNECTION_FAULT /**< Invalidated. */
+} esp8266_connection_state_t;
+/** @brief Firmware multiplexing mode. */
+typedef enum {
+    ESP8266_CONNECTION_MODE_UNKNOWN = 0, /**< Unknown. */
+    ESP8266_CONNECTION_MODE_SINGLE, /**< Single link. */
+    ESP8266_CONNECTION_MODE_MULTIPLE /**< Multiple links. */
+} esp8266_connection_mode_t;
+/** @brief Firmware receive mode. */
+typedef enum {
+    ESP8266_RX_MODE_UNKNOWN = 0, /**< Not established. */
+    ESP8266_RX_MODE_ACTIVE, /**< Push receive. */
+    ESP8266_RX_MODE_PASSIVE /**< Pull receive. */
+} esp8266_rx_mode_t;
+/** @brief Identity scoped to the issuing instance and initialization; discard on deinit. */
+typedef struct {
+    esp8266_session_id_t session_id; /**< Session generation. */
+    esp8266_generation_t generation; /**< Link generation. */
+    esp8266_link_id_t link_id; /**< Firmware link ID. */
+} esp8266_connection_handle_t;
+/** @brief Application receive storage. */
+typedef enum {
+    ESP8266_RX_STORAGE_NONE = 0, /**< No receive storage. */
+    ESP8266_RX_STORAGE_LINEAR, /**< Linear buffer. */
+    ESP8266_RX_STORAGE_RING, /**< Circular buffer. */
+    ESP8266_RX_STORAGE_APPLICATION /**< Synchronous sink. */
+} esp8266_rx_storage_mode_t;
+/** @brief Overflow handling; never silently lose bytes. */
+typedef enum {
+    ESP8266_RX_OVERFLOW_INVALIDATE = 0, /**< Invalidate affected stream. */
+    ESP8266_RX_OVERFLOW_DROP_NEW, /**< Discard new data with loss indication. */
+    ESP8266_RX_OVERFLOW_BACKPRESSURE /**< Use only when feasible. */
+} esp8266_rx_overflow_policy_t;
+/** @brief AT frame metadata; TCP frame boundaries are not application messages. */
+typedef struct {
+    esp8266_connection_handle_t connection; /**< Connection identity. */
+    esp8266_endpoint_t remote; /**< Reported sender. */
+    uint32_t frame_length; /**< Wire length. */
+    uint32_t frame_offset; /**< Chunk offset. */
+    esp8266_transport_t transport; /**< Transport. */
+    bool remote_valid; /**< Remote known. */
+    bool frame_start; /**< First chunk. */
+    bool frame_end; /**< Final chunk. */
+} esp8266_rx_info_t;
+/** @brief All-or-nothing application chunk delivery. */
+typedef enum {
+    ESP8266_RX_ACCEPTED = 0, /**< All consumed. */
+    ESP8266_RX_BUSY, /**< None consumed; retry only if retained. */
+    ESP8266_RX_REJECTED /**< None consumed; apply loss policy. */
+} esp8266_rx_status_t;
+/**
+ * @brief Receives a borrowed network chunk synchronously in process.
+ * @param[in] user_context Application context, may be NULL.
+ * @param[in] info Borrowed frame metadata.
+ * @param[in] data Borrowed bytes, valid until return.
+ * @param[in] length Chunk length in bytes.
+ * @return All-or-nothing acceptance. No reentry or blocking.
+ * @note UDP delivery through this callback requires complete, validated datagrams; chunked
+ *     UDP publication is not allowed. BUSY retains the same chunk only if storage permits.
+ */
+typedef esp8266_rx_status_t (*esp8266_rx_callback_t)(
+    void *user_context,
+    const esp8266_rx_info_t *info,
+    const uint8_t *data,
+    size_t length
+);
+/** @brief Complete UDP datagram metadata; offset is internal to the payload store. */
+typedef struct {
+    size_t offset; /**< Payload offset. */
+    size_t length; /**< Complete datagram length. */
+    esp8266_endpoint_t remote; /**< Sender. */
+    esp8266_time_t timestamp_ms; /**< Observation time. */
+    bool remote_valid; /**< Sender known. */
+} esp8266_datagram_t;
+/** @brief Caller-owned UDP payload and descriptor queue. */
+typedef struct {
+    esp8266_buffer_t payload; /**< Payload arena. */
+    esp8266_datagram_t *descriptors; /**< Typed descriptor array. */
+    size_t descriptor_capacity; /**< Number of records. */
+} esp8266_datagram_storage_t;
+/**
+ * @brief Per-link receive configuration; selected mode must be compiled and feasible.
+ * @details Linear/ring modes serve byte streams; UDP uses complete datagram storage or a
+ *     validated whole-datagram callback. Never publish partial UDP records. NONE does not
+ *     authorize silently discarding data. Loss invalidates a TCP stream regardless of policy.
+ */
+typedef struct {
+#if ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER
+    esp8266_buffer_t buffer; /**< Caller-owned stream storage. */
 #endif
-} esp8266_snapshot_t;
-/* Caller-allocated typed storage, private-by-contract fields; never copy live. */
+#if ESP8266_ENABLE_RX_CALLBACK
+    esp8266_rx_callback_t callback; /**< Bounded sink. */
+    void *user_context; /**< Sink context. */
+#endif
+#if ESP8266_ENABLE_UDP
+    esp8266_datagram_storage_t datagrams; /**< Complete UDP storage. */
+#endif
+    esp8266_rx_storage_mode_t mode; /**< Storage policy. */
+    esp8266_rx_overflow_policy_t overflow; /**< Loss policy. */
+} esp8266_rx_config_t;
+/** @brief Connection record; application may not mutate while bound. */
 typedef struct {
-    const esp8266_port_t *port;
-    esp8266_config_t config;
-    esp8266_snapshot_t snapshot;
-} esp8266_t;
+    esp8266_connection_handle_t handle; /**< Identity. */
+    esp8266_endpoint_t remote; /**< Observed peer. */
+    esp8266_rx_config_t rx; /**< Receive configuration. */
+    size_t buffered_rx_bytes; /**< Bytes retained at host. */
+    uint32_t firmware_pending_rx_bytes; /**< Last module-reported count. */
+#if ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER || ESP8266_ENABLE_UDP
+    size_t rx_read_offset; /**< Private storage read offset. */
+    size_t rx_write_offset; /**< Private storage write offset. */
+#endif
+#if ESP8266_ENABLE_UDP
+    size_t datagram_head; /**< Private descriptor write position. */
+    size_t datagram_tail; /**< Private descriptor read position. */
+    size_t datagram_count; /**< Private committed datagram count. */
+#endif
+    esp8266_connection_state_t state; /**< Lifecycle. */
+    esp8266_transport_t transport; /**< Transport. */
+    esp8266_connection_role_t role; /**< Role. */
+    uint16_t local_port; /**< Observed local port. */
+    bool remote_valid; /**< Peer known. */
+    bool pending_rx_valid; /**< Pending count valid. */
+    bool rx_data_lost; /**< Loss latched. */
+} esp8266_connection_t;
+/** @brief Caller-owned connection records. */
+typedef struct {
+    esp8266_connection_t *data; /**< Typed record array. */
+    size_t capacity; /**< Number of records. */
+} esp8266_connection_storage_t;
+/** @brief Requested network mode and host resources. */
+typedef struct {
+    esp8266_connection_storage_t connections; /**< Connection storage. */
+    const esp8266_rx_config_t *initial_rx; /**< Optional per-slot initial RX policies. */
+    size_t initial_rx_count; /**< Zero or connection storage capacity. */
+    size_t max_rx_chunk_size; /**< Host RX chunk bound. */
+    size_t max_tx_chunk_size; /**< Host TX chunk bound. */
+    esp8266_connection_mode_t connection_mode; /**< Requested multiplexing. */
+    esp8266_rx_mode_t rx_mode; /**< Requested receive mode. */
+} esp8266_network_config_t;
+/** @brief Datagram destination; short destination does not consume packet. */
+typedef struct {
+    esp8266_buffer_t buffer; /**< Destination. */
+    esp8266_datagram_t info; /**< Output metadata; offset relative to destination. */
+} esp8266_datagram_read_t;
+/* Transaction and recovery */
+/** @brief Default timeouts; active values 1 through INT32_MAX ms. */
+typedef struct {
+    uint32_t tx_ms; /**< UART acceptance. */
+    uint32_t command_ms; /**< Final response. */
+    uint32_t prompt_ms; /**< Prompt. */
+    uint32_t send_result_ms; /**< Send result. */
+    uint32_t boot_ms; /**< Boot. */
+    uint32_t recovery_ms; /**< Recovery. */
+    uint32_t frame_ms; /**< Frame completion. */
+    uint32_t overall_ms; /**< Overall transaction. */
+} esp8266_timeout_config_t;
+/** @brief Per-operation timeouts; zero inherits default. */
+typedef struct {
+    uint32_t tx_timeout_ms; /**< TX. */
+    uint32_t response_timeout_ms; /**< Response. */
+    uint32_t prompt_timeout_ms; /**< Prompt. */
+    uint32_t send_timeout_ms; /**< Send result. */
+    uint32_t overall_timeout_ms; /**< Overall operation. */
+} esp8266_transaction_options_t;
+/** @brief Payload ownership policy. */
+typedef enum {
+    ESP8266_TX_BORROWED = 0, /**< Immutable until terminal result. */
+    ESP8266_TX_COPY, /**< Copy into caller-provided staging at admission. */
+    ESP8266_TX_STREAM /**< Bounded pull from provider. */
+} esp8266_tx_mode_t;
+/**
+ * @brief Fills a caller-provided TX staging slice at the requested payload offset.
+ * @param[in] user_context Provider context.
+ * @param[in] offset Total payload offset, in bytes.
+ * @param[in,out] destination Writable slice; capacity is the maximum requested count.
+ * @param[out] written Number of bytes produced, zero on BUSY/error.
+ * @return OK with positive progress, ERROR_BUSY with zero progress, or an error.
+ * @note No blocking, no reentry, no pointer retention. Total length is known at admission.
+ */
+typedef esp8266_status_t (*esp8266_tx_provider_t)(
+    void *user_context,
+    uint32_t offset,
+    esp8266_buffer_t *destination,
+    size_t *written
+);
+/** @brief Custom command descriptor; textual command copied at admission. */
+typedef struct {
+    esp8266_const_buffer_t command; /**< Text without CR/LF/NUL. */
+    esp8266_const_buffer_t payload; /**< Borrowed/copied bytes, length at most UINT32_MAX. */
+    esp8266_buffer_t response; /**< Borrowed writable response destination. */
+    esp8266_transaction_options_t options; /**< Timeout overrides. */
+#if ESP8266_ENABLE_TX_STREAM
+    esp8266_tx_provider_t provider; /**< Streaming source. */
+    void *provider_context; /**< Retained provider context. */
+    uint32_t stream_length; /**< Exact streamed payload length; no implicit narrowing. */
+#endif
+    uint32_t effects; /**< Requested effects, checked against trusted profile. */
+    esp8266_completion_mode_t completion; /**< Requested completion policy. */
+    esp8266_tx_mode_t tx_mode; /**< Payload ownership. */
+} esp8266_command_t;
+/** @brief Command builder inputs; parameters are already profile-encoded. */
+typedef struct {
+    esp8266_const_buffer_t parameters; /**< Encoded parameters, not raw credentials. */
+    esp8266_command_id_t id; /**< Logical command. */
+    esp8266_at_command_type_t type; /**< Requested form. */
+} esp8266_command_request_t;
+/** @brief Terminal result; confirmed bytes do not imply peer application delivery. */
+typedef struct {
+    uint32_t bytes_accepted; /**< Payload bytes accepted by UART backend. */
+    uint32_t bytes_confirmed; /**< Firmware-confirmed bytes if valid. */
+    size_t response_length; /**< Response bytes stored. */
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
+    esp8266_connection_handle_t connection; /**< New socket identity if valid. */
+#endif
+    esp8266_transaction_id_t transaction_id; /**< Accepted request ID. */
+    esp8266_session_id_t session_id; /**< Admission session. */
+    esp8266_time_t timestamp_ms; /**< Terminal observation time. */
+    uint32_t firmware_error_code; /**< Firmware error if valid. */
+    esp8266_status_t status; /**< Terminal status, never PENDING. */
+    esp8266_outcome_t outcome; /**< Operation certainty. */
+    esp8266_transaction_state_t phase; /**< Phase before termination. */
+    bool bytes_confirmed_valid; /**< Confirmed byte count known. */
+    bool firmware_error_valid; /**< Firmware code known. */
+    bool response_truncated; /**< Response exceeded storage. */
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
+    bool connection_valid; /**< Terminal socket identity valid. */
+#endif
+} esp8266_transaction_result_t;
+/** @brief Explicit recovery methods. */
+typedef enum {
+    ESP8266_RECOVERY_SOFTWARE = 0, /**< Only while synchronized. */
+    ESP8266_RECOVERY_RESET, /**< Reset pin. */
+    ESP8266_RECOVERY_ENABLE, /**< Enable control. */
+    ESP8266_RECOVERY_POWER_CYCLE /**< Actual supply cycle. */
+} esp8266_recovery_method_t;
+/** @brief Bounded recovery policy; method list retained immutable. */
+typedef struct {
+    const esp8266_recovery_method_t *methods; /**< Ordered methods. */
+    size_t method_count; /**< Method count. */
+    uint32_t backoff_ms; /**< Delay between attempts. */
+    uint8_t max_attempts; /**< Attempt limit. */
+#if ESP8266_ENABLE_AUTO_RECOVERY
+    bool automatic; /**< Enable automatic recovery. */
+#endif
+} esp8266_recovery_config_t;
+/** @brief Source of initial session trust. */
+typedef enum {
+    ESP8266_ATTACH_NONE = 0, /**< No clean-session assertion. */
+    ESP8266_ATTACH_CLEAN_SESSION, /**< Application asserts clean command-mode boundary. */
+    ESP8266_ATTACH_CONTROLLED_RESET /**< Driver establishes boundary by recovery. */
+} esp8266_attach_mode_t;
+/* Events and diagnostics */
+/** @brief Event discriminant; terminal mailbox is authoritative. */
+typedef enum {
+    ESP8266_EVENT_STATE_CHANGED = 0, /**< State changed. */
+    ESP8266_EVENT_MODULE_READY, /**< Module ready. */
+    ESP8266_EVENT_MODULE_RESET, /**< Module reset. */
+    ESP8266_EVENT_COMMAND_COMPLETED, /**< Command completed. */
+    ESP8266_EVENT_WIFI_CONNECTED, /**< Wifi connected. */
+    ESP8266_EVENT_WIFI_DISCONNECTED, /**< Wifi disconnected. */
+    ESP8266_EVENT_WIFI_GOT_IP, /**< Wifi got ip. */
+    ESP8266_EVENT_WIFI_SCAN_COMPLETED, /**< Wifi scan completed. */
+    ESP8266_EVENT_AP_STATION_CONNECTED, /**< Ap station connected. */
+    ESP8266_EVENT_AP_STATION_DISCONNECTED, /**< Ap station disconnected. */
+    ESP8266_EVENT_CONNECTION_OPENED, /**< Connection opened. */
+    ESP8266_EVENT_CONNECTION_CLOSED, /**< Connection closed. */
+    ESP8266_EVENT_DATA_AVAILABLE, /**< Data available. */
+    ESP8266_EVENT_RECOVERY_STARTED, /**< Recovery started. */
+    ESP8266_EVENT_RECOVERY_COMPLETED, /**< Recovery completed. */
+    ESP8266_EVENT_RECOVERY_FAILED, /**< Recovery failed. */
+    ESP8266_EVENT_DATA_LOSS, /**< Data loss. */
+    ESP8266_EVENT_QUEUE_OVERFLOW, /**< Queue overflow. */
+    ESP8266_EVENT_ERROR /**< Error. */
+} esp8266_event_type_t;
+/** @brief Lifecycle transition. */
+typedef struct {
+    esp8266_state_t previous; /**< Old state. */
+    esp8266_state_t current; /**< New state. */
+} esp8266_state_event_t;
+/** @brief Data availability notification, not ownership of payload. */
+typedef struct {
+    esp8266_connection_handle_t connection; /**< Connection. */
+    size_t available_bytes; /**< Host-buffered byte count. */
+} esp8266_data_event_t;
+/** @brief Connection notification. */
+typedef struct {
+    esp8266_connection_handle_t connection; /**< Connection. */
+    esp8266_connection_state_t state; /**< Observed state. */
+} esp8266_connection_event_t;
+/** @brief Error or loss notification. */
+typedef struct {
+    esp8266_status_t status; /**< Error. */
+    uint32_t uart_faults; /**< UART fault flags. */
+} esp8266_error_event_t;
+/** @brief Station state notification. */
+typedef struct {
+    esp8266_wifi_state_t state; /**< Observed state. */
+} esp8266_wifi_event_t;
+/** @brief Recovery notification. */
+typedef struct {
+    esp8266_recovery_method_t method; /**< Method. */
+    esp8266_status_t status; /**< Outcome. */
+    uint8_t attempt; /**< Attempt number. */
+} esp8266_recovery_event_t;
+/** @brief Tagged event payload; mapping is documented in esp8266_event_t. */
+typedef union {
+    esp8266_state_event_t state; /**< Lifecycle transition. */
+    esp8266_data_event_t data; /**< Data available. */
+    esp8266_connection_event_t connection; /**< Link notification. */
+    esp8266_error_event_t error; /**< Error/loss/overflow. */
+    esp8266_wifi_event_t wifi; /**< Station state. */
+    esp8266_mac_t station_mac; /**< SoftAP station notification. */
+    esp8266_recovery_event_t recovery; /**< Recovery progress. */
+    esp8266_transaction_id_t transaction_id; /**< Completion/scan notification. */
+} esp8266_event_data_t;
 
-/* All APIs owner-only, non-reentrant. Fresh storage must be initialized with {0}. */
-/* init copies config; borrows port and disjoint workspace. No hardware calls. */
-esp8266_status_t esp8266_init(esp8266_t *dev, const esp8266_config_t *cfg,
-                              const esp8266_port_t *port);
-/* ESP-01 only: one status-only RX poll; never consumes bytes or sends AT. */
-esp8266_status_t esp8266_process(esp8266_t *dev, const esp8266_budget_t *budget,
-                                 esp8266_work_t *work);
-esp8266_status_t esp8266_get_state(const esp8266_t *dev, esp8266_snapshot_t *state);
-/* ESP-01 has no outstanding TX; unbinds without hardware side effects. */
-esp8266_status_t esp8266_deinit(esp8266_t *dev);
+/**
+ * @brief Optional notification, no payload ownership.
+ * @details STATE_CHANGED uses state; MODULE_READY/RESET have no payload; COMMAND_COMPLETED
+ *     and WIFI_SCAN_COMPLETED use transaction_id; WIFI_CONNECTED/DISCONNECTED/GOT_IP use wifi;
+ *     AP_STATION_CONNECTED/DISCONNECTED use station_mac; CONNECTION_OPENED/CLOSED use connection;
+ *     DATA_AVAILABLE uses data; RECOVERY_* uses recovery; DATA_LOSS/QUEUE_OVERFLOW/ERROR use error.
+ */
+typedef struct {
+    esp8266_event_data_t data; /**< Active member selected by type. */
+    esp8266_time_t timestamp_ms; /**< Observation time. */
+    esp8266_session_id_t session_id; /**< Associated session. */
+    esp8266_event_type_t type; /**< Discriminant. */
+} esp8266_event_t;
+/** @brief Optional caller-owned event queue; NULL and zero disable. */
+typedef struct {
+    esp8266_event_t *data; /**< Typed storage. */
+    size_t capacity; /**< Record count. */
+} esp8266_event_storage_t;
+/** @brief Error origin. */
+typedef enum {
+    ESP8266_ERROR_SOURCE_NONE = 0, /**< None. */
+    ESP8266_ERROR_SOURCE_PORT, /**< Port. */
+    ESP8266_ERROR_SOURCE_UART, /**< Uart. */
+    ESP8266_ERROR_SOURCE_PARSER, /**< Parser. */
+    ESP8266_ERROR_SOURCE_TRANSACTION, /**< Transaction. */
+    ESP8266_ERROR_SOURCE_FIRMWARE, /**< Firmware. */
+    ESP8266_ERROR_SOURCE_WIFI, /**< Wifi. */
+    ESP8266_ERROR_SOURCE_NETWORK, /**< Network. */
+    ESP8266_ERROR_SOURCE_RECOVERY, /**< Recovery. */
+    ESP8266_ERROR_SOURCE_APPLICATION /**< Application. */
+} esp8266_error_source_t;
+/** @brief First fault context retained until explicit successful recovery. */
+typedef struct {
+    esp8266_time_t timestamp_ms; /**< Observation time. */
+    esp8266_session_id_t session_id; /**< Session. */
+    esp8266_transaction_id_t transaction_id; /**< Transaction or zero. */
+    uint32_t uart_faults; /**< UART flags. */
+    uint32_t firmware_error_code; /**< Firmware code. */
+    esp8266_status_t status; /**< Root status. */
+    esp8266_error_source_t source; /**< Origin. */
+    esp8266_state_t driver_state; /**< State at observation. */
+    esp8266_transaction_state_t transaction_state; /**< Phase at observation. */
+    bool valid; /**< Record valid. */
+    bool latched; /**< Fault active. */
+    bool firmware_error_valid; /**< Code valid. */
+} esp8266_fault_info_t;
+/** @brief Uart statistics; counts saturate. */
+typedef struct {
+    uint32_t rx_bytes; /**< Rx bytes. */
+    uint32_t tx_accepted_bytes; /**< Tx accepted bytes. */
+    uint32_t rx_calls; /**< Rx calls. */
+    uint32_t tx_calls; /**< Tx calls. */
+    uint32_t rx_overruns; /**< Rx overruns. */
+    uint32_t rx_errors; /**< Rx errors. */
+    uint32_t tx_errors; /**< Tx errors. */
+    uint32_t tx_busy_count; /**< Tx busy count. */
+} esp8266_uart_stats_t;
+/** @brief Transaction statistics; counts saturate. */
+typedef struct {
+    uint32_t accepted; /**< Accepted. */
+    uint32_t completed; /**< Completed. */
+    uint32_t succeeded; /**< Succeeded. */
+    uint32_t failed; /**< Failed. */
+    uint32_t timeouts; /**< Timeouts. */
+    uint32_t canceled; /**< Canceled. */
+    uint32_t unknown_outcomes; /**< Unknown outcomes. */
+    uint32_t busy_rejections; /**< Busy rejections. */
+    uint32_t firmware_errors; /**< Firmware errors. */
+    uint32_t max_duration_ms; /**< Max duration ms. */
+} esp8266_transaction_stats_t;
+/** @brief Parser statistics; counts saturate. */
+typedef struct {
+    uint32_t lines_processed; /**< Lines processed. */
+    uint32_t frames_processed; /**< Frames processed. */
+    uint32_t malformed_headers; /**< Malformed headers. */
+    uint32_t invalid_lengths; /**< Invalid lengths. */
+    uint32_t line_overflows; /**< Line overflows. */
+    uint32_t discarded_bytes; /**< Discarded bytes. */
+    uint32_t unknown_messages; /**< Unknown messages. */
+    uint32_t synchronization_losses; /**< Synchronization losses. */
+} esp8266_parser_stats_t;
+/** @brief Network statistics; counts saturate. */
+typedef struct {
+    uint32_t rx_payload_bytes; /**< Rx payload bytes. */
+    uint32_t tx_payload_accepted_bytes; /**< Tx payload accepted bytes. */
+    uint32_t rx_dropped_bytes; /**< Rx dropped bytes. */
+    uint32_t rx_dropped_datagrams; /**< Rx dropped datagrams. */
+    uint32_t connections_opened; /**< Connections opened. */
+    uint32_t connections_closed; /**< Connections closed. */
+    uint32_t wifi_disconnects; /**< Wifi disconnects. */
+    uint32_t receive_overflows; /**< Receive overflows. */
+} esp8266_network_stats_t;
+/** @brief Recovery statistics; counts saturate. */
+typedef struct {
+    uint32_t attempts; /**< Attempts. */
+    uint32_t succeeded; /**< Succeeded. */
+    uint32_t failed; /**< Failed. */
+    uint32_t software_resets; /**< Software resets. */
+    uint32_t hardware_resets; /**< Hardware resets. */
+    uint32_t enable_resets; /**< Enable resets. */
+    uint32_t power_cycles; /**< Power cycles. */
+    uint32_t unexpected_restarts; /**< Unexpected restarts. */
+} esp8266_recovery_stats_t;
+/** @brief Optional saturating counters, caller-owned. */
+typedef struct {
+    esp8266_uart_stats_t uart; /**< UART. */
+    esp8266_transaction_stats_t transaction; /**< Transactions. */
+    esp8266_parser_stats_t parser; /**< Parser. */
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
+    esp8266_network_stats_t network; /**< Network. */
 #endif
+    esp8266_recovery_stats_t recovery; /**< Recovery. */
+    bool saturated; /**< Any counter saturated. */
+} esp8266_statistics_t;
+/** @brief Logging severity. */
+typedef enum {
+    ESP8266_LOG_NONE = 0, /**< Disabled. */
+    ESP8266_LOG_ERROR, /**< Errors. */
+    ESP8266_LOG_WARNING, /**< Warnings. */
+    ESP8266_LOG_INFO, /**< Information. */
+    ESP8266_LOG_DEBUG, /**< Debug. */
+    ESP8266_LOG_TRACE /**< Trace. */
+} esp8266_log_level_t;
+/** @brief Structured logging record. */
+typedef enum {
+    ESP8266_LOG_CODE_STATE_CHANGED = 0, /**< State changed. */
+    ESP8266_LOG_CODE_COMMAND_ACCEPTED, /**< Command accepted. */
+    ESP8266_LOG_CODE_COMMAND_COMPLETED, /**< Command completed. */
+    ESP8266_LOG_CODE_COMMAND_TIMEOUT, /**< Command timeout. */
+    ESP8266_LOG_CODE_UART_ERROR, /**< Uart error. */
+    ESP8266_LOG_CODE_RX_OVERFLOW, /**< Rx overflow. */
+    ESP8266_LOG_CODE_PARSER_ERROR, /**< Parser error. */
+    ESP8266_LOG_CODE_SYNC_LOST, /**< Sync lost. */
+    ESP8266_LOG_CODE_FIRMWARE_IDENTIFIED, /**< Firmware identified. */
+    ESP8266_LOG_CODE_RECOVERY_STARTED, /**< Recovery started. */
+    ESP8266_LOG_CODE_RECOVERY_COMPLETED, /**< Recovery completed. */
+    ESP8266_LOG_CODE_RECOVERY_FAILED, /**< Recovery failed. */
+    ESP8266_LOG_CODE_EVENT_DROPPED /**< Event dropped. */
+} esp8266_log_code_t;
+/** @brief Structured log; no raw credentials, commands or payload. */
+typedef struct {
+    esp8266_time_t timestamp_ms; /**< Observation time. */
+    esp8266_session_id_t session_id; /**< Session. */
+    esp8266_transaction_id_t transaction_id; /**< Transaction or zero. */
+    uint32_t value; /**< State for STATE_CHANGED, UART flags for UART_ERROR; otherwise zero. */
+    esp8266_log_level_t level; /**< Severity. */
+    esp8266_log_code_t code; /**< Record category. */
+    esp8266_status_t status; /**< Associated status. */
+} esp8266_log_record_t;
+/**
+ * @brief Receives a structured record synchronously; non-blocking, no reentry.
+ * @param[in] user_context Application context.
+ * @param[in] record Borrowed record, valid only until return.
+ */
+typedef void (*esp8266_log_callback_t)(void *user_context, const esp8266_log_record_t *record);
+/** @brief Optional logging policy. */
+typedef struct {
+    esp8266_log_callback_t callback; /**< Log sink. */
+    void *user_context; /**< Context. */
+    esp8266_log_level_t level; /**< Maximum verbosity. */
+} esp8266_log_config_t;
+/** @brief Independent hardware, software and firmware domains. */
+typedef struct {
+    uint32_t hardware; /**< Declared hardware. */
+    uint32_t software_compiled; /**< Compiled software. */
+    uint32_t software_enabled; /**< Enabled instance software. */
+    esp8266_firmware_caps_t firmware; /**< Established firmware support. */
+} esp8266_capabilities_t;
+/** @brief Read-only copy of transaction progress. */
+typedef struct {
+    size_t command_bytes_accepted; /**< Command bytes. */
+    uint32_t payload_bytes_accepted; /**< Payload bytes. */
+    esp8266_transaction_id_t transaction_id; /**< Active or retained ID. */
+    esp8266_time_t started_ms; /**< Start. */
+    esp8266_time_t deadline_ms; /**< Nearest active deadline. */
+    esp8266_transaction_state_t state; /**< Phase. */
+    bool active; /**< Transaction active. */
+    bool deadline_valid; /**< Deadline valid. */
+    bool result_pending; /**< Unread terminal result. */
+} esp8266_transaction_snapshot_t;
+/** @brief Last established network state. */
+typedef struct {
+    size_t open_connections; /**< Known open links. */
+    size_t tracked_connections; /**< Tracked links. */
+    esp8266_wifi_mode_t wifi_mode; /**< Observed mode. */
+    esp8266_wifi_state_t station_state; /**< Observed STA state. */
+    esp8266_ap_state_t ap_state; /**< Observed AP state. */
+    esp8266_connection_mode_t connection_mode; /**< Observed multiplexing. */
+    esp8266_rx_mode_t rx_mode; /**< Observed receive mode. */
+    bool configuration_valid; /**< Network settings known. */
+    bool connection_table_valid; /**< Link state known. */
+} esp8266_network_snapshot_t;
+/** @brief Coherent processed state; no hidden UART operation. */
+typedef struct {
+    esp8266_capabilities_t capabilities; /**< Capability domains. */
+    esp8266_transaction_snapshot_t transaction; /**< Transaction. */
+#if ESP8266_ENABLE_WIFI || ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
+    esp8266_network_snapshot_t network; /**< Network state. */
+#endif
+    esp8266_fault_info_t fault; /**< Root fault. */
+    esp8266_time_t timestamp_ms; /**< Last observation. */
+    esp8266_session_id_t session_id; /**< Session. */
+    uint32_t dropped_events; /**< Saturating queue drops; disabled queue is not a drop. */
+    esp8266_state_t state; /**< Lifecycle. */
+    esp8266_status_t last_error; /**< Last operational error. */
+    bool synchronized; /**< Trusted command session. */
+    bool event_loss; /**< Event loss or continuity gap. */
+} esp8266_snapshot_t;
+/** @brief Module-reported heap; not host MCU RAM. */
+typedef struct {
+    uint32_t free_heap_bytes; /**< Current free heap. */
+    uint32_t minimum_free_heap_bytes; /**< Minimum free heap. */
+    esp8266_time_t timestamp_ms; /**< Observation time. */
+    bool valid; /**< Measurement valid. */
+} esp8266_module_memory_info_t;
+/* Configuration and instance storage */
+/** @brief Initial instance configuration; init has no port side effects. */
+typedef struct {
+    esp8266_uart_config_t uart; /**< Host UART configuration. */
+    esp8266_workspace_t workspace; /**< Borrowed scratch storage. */
+    esp8266_timeout_config_t timeouts; /**< Default deadlines. */
+    esp8266_command_table_t command_table; /**< Explicit override; no per-entry fallback. */
+    esp8266_profile_registry_t profile_registry; /**< Optional immutable registry. */
+    esp8266_recovery_config_t recovery; /**< Manual policy; automatic is gated by build. */
+#if ESP8266_ENABLE_STATISTICS
+    esp8266_statistics_t *statistics; /**< Caller-owned counters; NULL disables. */
+#endif
+#if ESP8266_ENABLE_LOGGING
+    esp8266_log_config_t logging; /**< Optional structured logging. */
+#endif
+#if ESP8266_ENABLE_EVENT_QUEUE
+    esp8266_event_storage_t event_storage; /**< Optional queue storage. */
+#endif
+#if ESP8266_ENABLE_WIFI
+    esp8266_wifi_config_t wifi; /**< Requested Wi-Fi policy. */
+#endif
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
+    esp8266_network_config_t network; /**< Requested network resources. */
+#endif
+    esp8266_profile_selection_t profile; /**< Expected family. */
+    esp8266_attach_mode_t attach_mode; /**< Initial trust policy. */
+    uint32_t features; /**< Enabled optional software bits. */
+} esp8266_config_t;
+/** @brief Incremental parser phase. */
+typedef enum {
+    ESP8266_PARSER_TEXT = 0, /**< Text. */
+    ESP8266_PARSER_HEADER, /**< Incremental header. */
+    ESP8266_PARSER_BINARY, /**< Known-length payload. */
+    ESP8266_PARSER_DISCARD_BINARY, /**< Discard exact known length. */
+    ESP8266_PARSER_LOST /**< Untrusted framing. */
+} esp8266_parser_state_t;
+/** @brief Private-by-contract parser storage; layout provisional. */
+typedef struct {
+    size_t line_length; /**< Accumulated line. */
+    size_t chunk_offset; /**< Retained chunk offset. */
+    size_t chunk_length; /**< Retained chunk length. */
+    uint32_t frame_length; /**< Wire length. */
+    uint32_t frame_remaining; /**< Remaining bytes. */
+    esp8266_time_t frame_deadline_ms; /**< Frame deadline. */
+    esp8266_parser_state_t state; /**< Phase. */
+    bool frame_deadline_valid; /**< Deadline armed. */
+} esp8266_parser_context_t;
+/** @brief Private-by-contract active transaction storage. */
+typedef struct {
+    esp8266_command_t command; /**< Copied descriptor. */
+    size_t command_offset; /**< Command progress. */
+#if ESP8266_ENABLE_TX_STREAM
+    size_t tx_chunk_offset; /**< Retained streaming chunk position. */
+    size_t tx_chunk_length; /**< Retained streaming chunk length. */
+#endif
+    size_t command_length; /**< Staged length. */
+    uint32_t payload_offset; /**< Payload progress. */
+    size_t response_length; /**< Stored response. */
+    esp8266_transaction_id_t id; /**< Request ID. */
+    esp8266_session_id_t session_id; /**< Admission session. */
+    esp8266_time_t started_ms; /**< Start. */
+    esp8266_time_t phase_deadline_ms; /**< Phase deadline. */
+    esp8266_time_t overall_deadline_ms; /**< Overall deadline. */
+    esp8266_transaction_state_t state; /**< Phase. */
+    bool cancel_requested; /**< Cancellation pending. */
+    bool phase_deadline_valid; /**< Phase armed. */
+    bool overall_deadline_valid; /**< Overall armed. */
+} esp8266_transaction_context_t;
+/** @brief Terminal mailbox ownership. */
+typedef enum {
+    ESP8266_MAILBOX_EMPTY = 0, /**< No reservation. */
+    ESP8266_MAILBOX_RESERVED, /**< Active request owns slot. */
+    ESP8266_MAILBOX_PENDING /**< Unread terminal result. */
+} esp8266_mailbox_state_t;
+/** @brief Mandatory terminal storage. */
+typedef struct {
+    esp8266_transaction_result_t result; /**< Retained result. */
+    esp8266_mailbox_state_t state; /**< Exclusive ownership state. */
+} esp8266_terminal_mailbox_t;
+/** @brief Owner-only circular queue indices. */
+typedef struct {
+    size_t head; /**< Write index. */
+    size_t tail; /**< Read index. */
+    size_t count; /**< Occupied records. */
+} esp8266_event_queue_context_t;
+/** @brief Private Wi-Fi state; no credential duplication. */
+typedef struct {
+    esp8266_wifi_mode_t mode; /**< Observed mode. */
+    esp8266_wifi_state_t station; /**< Station state. */
+    esp8266_ap_state_t ap; /**< AP state. */
+} esp8266_wifi_context_t;
+/** @brief Private network state. */
+typedef struct {
+    esp8266_connection_mode_t mode; /**< Observed multiplexing. */
+    esp8266_rx_mode_t rx_mode; /**< Observed RX mode. */
+    bool table_valid; /**< Connection table valid. */
+} esp8266_network_context_t;
+/** @brief Manual recovery progress; automatic scheduling is optional. */
+typedef struct {
+    size_t method_index; /**< Current method. */
+    esp8266_time_t deadline_ms; /**< Current deadline. */
+    uint8_t attempt; /**< Current attempt. */
+    bool deadline_valid; /**< Deadline armed. */
+} esp8266_recovery_context_t;
+/** @brief Caller-owned instance; private fields, zero-initialize before first init. */
+struct esp8266_handle {
+    const esp8266_port_t *port; /**< Borrowed immutable port. */
+    const esp8266_profile_t *profile; /**< Selected qualified profile. */
+    esp8266_config_t config; /**< Copied configuration. */
+    esp8266_parser_context_t parser; /**< Incremental parser. */
+    esp8266_transaction_context_t transaction; /**< Active transaction. */
+    esp8266_terminal_mailbox_t terminal; /**< Reserved result. */
+    esp8266_firmware_info_t firmware; /**< Observed identity. */
+    esp8266_firmware_caps_t firmware_caps; /**< Established support. */
+    esp8266_fault_info_t fault; /**< Root cause. */
+    esp8266_recovery_context_t recovery; /**< Manual recovery context. */
+#if ESP8266_ENABLE_WIFI
+    esp8266_wifi_context_t wifi; /**< Wi-Fi state. */
+#endif
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
+    esp8266_network_context_t network; /**< Network state. */
+#endif
+#if ESP8266_ENABLE_EVENT_QUEUE
+    esp8266_event_queue_context_t event_queue; /**< Queue indices. */
+#endif
+#if ESP8266_ENABLE_AUTO_RECOVERY
+    esp8266_time_t auto_recovery_due_ms; /**< Retry deadline. */
+#endif
+    esp8266_session_id_t session_id; /**< Current session, zero if absent. */
+    esp8266_transaction_id_t next_transaction_id; /**< Non-reused ID within initialization. */
+    esp8266_time_t last_process_ms; /**< Last processing time. */
+    uint32_t dropped_events; /**< Saturating lost-event count. */
+    esp8266_status_t last_error; /**< Last operational error. */
+    esp8266_state_t state; /**< Lifecycle. */
+    bool event_loss; /**< Notification continuity lost. */
+#if ESP8266_ENABLE_AUTO_RECOVERY
+    bool auto_recovery_due_valid; /**< Retry scheduled. */
+#endif
+    bool synchronized; /**< Trusted session. */
+    /** @brief Old driver TX may still reach the module.
+     * @details Arm before offering TX; BUSY or OK with zero acceptance may preserve the
+     *     prior value if no side effects are guaranteed. ERROR retains uncertainty even
+     *     at zero acceptance. Clear only on proven retirement of all old driver TX, not
+     *     merely transaction termination, timeout, cancellation or module reset.
+     */
+    bool tx_quiescence_required;
+};
+/** @brief Connection request; desired link may be selected by profile. */
+typedef struct {
+    esp8266_remote_host_t remote; /**< Remote host. */
+    esp8266_transport_t transport; /**< Transport. */
+    uint16_t local_port; /**< Requested local port; zero means profile default. */
+} esp8266_connect_request_t;
+/** @brief Network send input; payload ownership follows selected TX mode. */
+typedef struct {
+    esp8266_const_buffer_t payload; /**< Payload, length at most UINT32_MAX. */
+    esp8266_transaction_options_t options; /**< Timeouts. */
+#if ESP8266_ENABLE_TX_STREAM
+    esp8266_tx_provider_t provider; /**< Streaming source. */
+    void *provider_context; /**< Provider context. */
+    uint32_t stream_length; /**< Exact stream length. */
+#endif
+    esp8266_tx_mode_t tx_mode; /**< Ownership policy. */
+} esp8266_send_request_t;
+/** @brief UDP send input. */
+typedef struct {
+    esp8266_send_request_t send; /**< Payload request. */
+    esp8266_endpoint_t remote; /**< Optional peer override. */
+    bool remote_valid; /**< Override provided. */
+} esp8266_datagram_send_t;
+/** @brief Server request. */
+typedef struct {
+    uint16_t port; /**< Local port. */
+    uint16_t max_connections; /**< Requested connection limit. */
+    esp8266_transport_t transport; /**< Server transport. */
+} esp8266_server_config_t;
+
+/* Public API declarations (design contracts, not linked implementation) */
+/**
+ * @brief Initializes software only.
+ *
+ * @details Validate all required descriptors and build dependencies before mutation. No
+ *     UART/GPIO calls.
+ *     On rejection the instance remains unchanged.
+ * @param[in,out] handle Fresh typed zero-initialized instance.
+ * @param[in] config Configuration copied; pointed-to storage retained.
+ * @param[in] port Immutable port retained through deinit.
+ * @return ESP8266_OK on completion, or an applicable error status.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_init(
+    esp8266_handle_t *handle,
+    const esp8266_config_t *config,
+    const esp8266_port_t *port
+);
+
+/**
+ * @brief Releases an idle instance.
+ *
+ * @details Reject while terminal result, active operation or unsafe outstanding TX exists.
+ *     If old driver TX may remain, query the authorized quiescence callback once. Never
+ *     wait, abort, reset, flush RX, or close remote connections implicitly. On success,
+ *     invalidate the instance and its IDs; release all borrowed storage without clearing it.
+ *     Pending optional events and scheduled (not active) auto recovery are discarded.
+ *     On failure the handle and caller storage remain unchanged. The application owns
+ *     backend shutdown and must establish a new trusted session before later AT use.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @retval ESP8266_OK Detached; all instance-scoped identifiers invalid.
+ * @retval ESP8266_ERROR_INVALID_ARG NULL handle.
+ * @retval ESP8266_ERROR_NOT_INITIALIZED Already detached or never initialized.
+ * @retval ESP8266_ERROR_INVALID_STATE Invalid binding or lifecycle.
+ * @retval ESP8266_ERROR_BUSY Active operation, unread result or pending TX.
+ * @retval ESP8266_ERROR_UNSUPPORTED TX uncertain and no authorized quiescence observation.
+ * @retval ESP8266_ERROR_PORT Quiescence observation failed or required callback missing.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_deinit(esp8266_handle_t *handle);
+
+/**
+ * @brief Starts bounded synchronization and identification.
+ *
+ * @details Requires a trusted attach assertion or a controlled reset boundary. No AT on unknown
+ *     framing. A clean-session assertion applies to initial attachment only, not later recovery.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @return ESP8266_PENDING if accepted; otherwise an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_start(esp8266_handle_t *handle);
+
+/**
+ * @brief Requests explicit recovery.
+ *
+ * @details Requires a provable boundary; no automatic replay. Manual recovery remains available
+ *     without auto recovery.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @return ESP8266_PENDING if accepted; otherwise an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_recover(esp8266_handle_t *handle);
+
+/**
+ * @brief Builds command text without transmitting.
+ *
+ * @details Profile validates syntax, length and effects. Parameters must already be encoded.
+ *     No terminator is appended; submit adds CR/LF. No partial output on capacity failure.
+ * @param[in] handle Initialized owner instance.
+ * @param[in] request Logical ID, form and encoded parameters.
+ * @param[in,out] destination Disjoint writable destination.
+ * @param[out] written Text length without CR/LF; unchanged on failure.
+ * @return ESP8266_OK on completion, or an applicable error status.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_build_command(
+    const esp8266_handle_t *handle,
+    const esp8266_command_request_t *request,
+    esp8266_buffer_t *destination,
+    size_t *written
+);
+
+#if ESP8266_ENABLE_CUSTOM_AT
+/**
+ * @brief Admits one custom transaction.
+ *
+ * @details Copies text and reserves terminal slot before returning. Reject unknown effects or
+ *     grammar.
+ *     Borrowed buffers are released at terminal publication; response remains caller-owned.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] command Descriptor; pointed-to payload/response retained per policy.
+ * @param[out] transaction_id Accepted ID; unchanged on rejection.
+ * @return ESP8266_PENDING on admission, ERROR_BUSY if active or unread result, or another error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_submit(
+    esp8266_handle_t *handle,
+    const esp8266_command_t *command,
+    esp8266_transaction_id_t *transaction_id
+);
+
+#endif
+/**
+ * @brief Requests cancellation.
+ *
+ * @details Does not guarantee rollback or a synchronized session. Ambiguous outcomes require a
+ *     boundary.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] transaction_id Accepted request ID.
+ * @return ESP8266_PENDING on acceptance, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_cancel(esp8266_handle_t *handle, esp8266_transaction_id_t transaction_id);
+
+/**
+ * @brief Consumes one retained terminal result.
+ *
+ * @details Exactly once; releases reserved slot, not necessarily synchronization.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[out] result Terminal result, unchanged if absent.
+ * @return ESP8266_OK, ERROR_NO_DATA, or an argument/state error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_take_result(
+    esp8266_handle_t *handle,
+    esp8266_transaction_result_t *result
+);
+
+#if ESP8266_ENABLE_EVENT_QUEUE
+/**
+ * @brief Consumes one optional notification.
+ *
+ * @details Queue loss is separately observable in snapshot; terminal results never depend on queue.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[out] event Next event; unchanged if absent.
+ * @return ESP8266_OK, ERROR_NO_DATA, or an applicable error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_take_event(esp8266_handle_t *handle, esp8266_event_t *event);
+
+#endif
+/**
+ * @brief Copies processed state.
+ *
+ * @details No I/O or state mutation. Check validity flags.
+ * @param[in] handle Initialized owner instance.
+ * @param[out] snapshot Destination record.
+ * @return ESP8266_OK on completion, or an applicable error status.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_get_snapshot(const esp8266_handle_t *handle, esp8266_snapshot_t *snapshot);
+
+/**
+ * @brief Copies retained root fault.
+ *
+ * @details No I/O or state mutation. Check validity flags.
+ * @param[in] handle Initialized owner instance.
+ * @param[out] fault Destination record.
+ * @return ESP8266_OK on completion, or an applicable error status.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_get_fault(const esp8266_handle_t *handle, esp8266_fault_info_t *fault);
+
+/**
+ * @brief Copies established firmware identity.
+ *
+ * @details No I/O or state mutation. Check validity flags.
+ * @param[in] handle Initialized owner instance.
+ * @param[out] info Destination record.
+ * @return ESP8266_OK on completion, or an applicable error status.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_get_firmware_info(
+    const esp8266_handle_t *handle,
+    esp8266_firmware_info_t *info
+);
+
+#if ESP8266_ENABLE_STATISTICS
+/**
+ * @brief Copies optional statistics.
+ *
+ * @details Requires configured caller-owned statistics.
+ * @param[in] handle Initialized owner instance.
+ * @param[out] statistics Destination counters.
+ * @return ESP8266_OK on completion, or an applicable error status.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_get_statistics(
+    const esp8266_handle_t *handle,
+    esp8266_statistics_t *statistics
+);
+
+/**
+ * @brief Clears optional cumulative counters.
+ *
+ * @details Does not clear fault, session or loss flags.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @return ESP8266_OK on completion, or an applicable error status.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_reset_statistics(esp8266_handle_t *handle);
+
+#endif
+#if ESP8266_ENABLE_WIFI
+/**
+ * @brief Requests Wi-Fi mode change.
+ *
+ * @details Profile and state validate before admission.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] mode Requested mode.
+ * @param[out] transaction_id Accepted ID; unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_wifi_set_mode(
+    esp8266_handle_t *handle,
+    esp8266_wifi_mode_t mode,
+    esp8266_transaction_id_t *transaction_id
+);
+
+#endif
+#if ESP8266_ENABLE_WIFI_STA
+/**
+ * @brief Requests station association.
+ *
+ * @details No automatic persistent writes; profile validates and escapes credentials.
+ *     Reject any credential that cannot be represented losslessly in the selected grammar.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] config Join inputs copied into command staging.
+ * @param[out] transaction_id Accepted ID; unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_wifi_join(
+    esp8266_handle_t *handle,
+    const esp8266_station_config_t *config,
+    esp8266_transaction_id_t *transaction_id
+);
+
+/**
+ * @brief Requests station disconnection.
+ *
+ * @details Does not stop SoftAP implicitly.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[out] transaction_id Accepted ID; unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_wifi_leave(
+    esp8266_handle_t *handle,
+    esp8266_transaction_id_t *transaction_id
+);
+
+/**
+ * @brief Requests station IPv4 configuration.
+ *
+ * @details Multi-command changes may have partial effects; no implicit persistence.
+ *     One public operation owns the single terminal mailbox across all internal commands.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] config Requested IP policy.
+ * @param[out] transaction_id Accepted ID; unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_wifi_configure_ipv4(
+    esp8266_handle_t *handle,
+    const esp8266_station_ipv4_config_t *config,
+    esp8266_transaction_id_t *transaction_id
+);
+
+#endif
+#if ESP8266_ENABLE_WIFI_AP
+/**
+ * @brief Requests SoftAP configuration.
+ *
+ * @details Never silently downgrades authentication.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] config AP inputs copied before acceptance.
+ * @param[out] transaction_id Accepted ID; unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_wifi_configure_ap(
+    esp8266_handle_t *handle,
+    const esp8266_softap_config_t *config,
+    esp8266_transaction_id_t *transaction_id
+);
+
+/**
+ * @brief Requests DHCP server configuration.
+ *
+ * @details Validate ranges using profile and interface state.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] config Lease policy.
+ * @param[out] transaction_id Accepted ID; unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_wifi_configure_dhcp_server(
+    esp8266_handle_t *handle,
+    const esp8266_dhcp_server_config_t *config,
+    esp8266_transaction_id_t *transaction_id
+);
+
+#endif
+#if ESP8266_ENABLE_WIFI_SCAN
+/**
+ * @brief Requests a Wi-Fi scan.
+ *
+ * @details Response retained through terminal result; truncation is explicit. Structured scan
+ *     iteration
+ *     requires a later profile-specific contract.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in,out] response Caller-owned bounded scan response storage.
+ * @param[out] transaction_id Accepted ID; unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_wifi_scan(
+    esp8266_handle_t *handle,
+    esp8266_buffer_t *response,
+    esp8266_transaction_id_t *transaction_id
+);
+
+#endif
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
+/**
+ * @brief Requests a network socket.
+ *
+ * @details Successful socket identity is returned in the terminal result, even without the
+ *     event queue.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] request Connection request.
+ * @param[out] transaction_id Accepted ID; unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_connect(
+    esp8266_handle_t *handle,
+    const esp8266_connect_request_t *request,
+    esp8266_transaction_id_t *transaction_id
+);
+
+/**
+ * @brief Requests socket close.
+ *
+ * @details Reject stale identities; closed data disposition must be explicit.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] connection Current identity from the same instance and initialization.
+ * @param[out] transaction_id Accepted ID; unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_disconnect(
+    esp8266_handle_t *handle,
+    const esp8266_connection_handle_t *connection,
+    esp8266_transaction_id_t *transaction_id
+);
+
+/**
+ * @brief Copies the current identity at a host connection-table slot.
+ * @param[in] handle Initialized owner instance.
+ * @param[in] slot Host table index, not firmware link ID.
+ * @param[out] connection Valid current identity, unchanged if slot is unused.
+ * @return ESP8266_OK, ERROR_NO_DATA, or an applicable error.
+ * @note No UART I/O; works without an event queue. Serialized owner only.
+ */
+esp8266_status_t esp8266_get_connection_at(
+    const esp8266_handle_t *handle,
+    size_t slot,
+    esp8266_connection_handle_t *connection
+);
+
+/**
+ * @brief Copies connection record.
+ *
+ * @details No UART I/O; reject stale identities.
+ * @param[in] handle Initialized owner instance.
+ * @param[in] connection Current identity from the same instance and initialization.
+ * @param[out] record Destination record; contained storage pointers remain borrowed.
+ * @return ESP8266_OK on completion, or an applicable error status.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_get_connection(
+    const esp8266_handle_t *handle,
+    const esp8266_connection_handle_t *connection,
+    esp8266_connection_t *record
+);
+
+/**
+ * @brief Binds receive storage.
+ *
+ * @details Only while link and parser permit replacement; no silent discard.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] connection Current identity from the same instance and initialization.
+ * @param[in] config Receive storage and delivery policy.
+ * @return ESP8266_OK on completion, or an applicable error status.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_configure_rx(
+    esp8266_handle_t *handle,
+    const esp8266_connection_handle_t *connection,
+    const esp8266_rx_config_t *config
+);
+
+/**
+ * @brief Requests receive grammar change.
+ *
+ * @details Only at a profile-proven boundary.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] mode Requested firmware receive mode.
+ * @param[out] transaction_id Accepted ID; unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_set_receive_mode(
+    esp8266_handle_t *handle,
+    esp8266_rx_mode_t mode,
+    esp8266_transaction_id_t *transaction_id
+);
+
+/**
+ * @brief Requests multiplexing change.
+ *
+ * @details Requires no open links and a profile-proven boundary.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] mode Requested multiplexing mode.
+ * @param[out] transaction_id Accepted ID; unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_set_connection_mode(
+    esp8266_handle_t *handle,
+    esp8266_connection_mode_t mode,
+    esp8266_transaction_id_t *transaction_id
+);
+
+#endif
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+/**
+ * @brief Requests stream transmission.
+ *
+ * @details SEND OK is not remote delivery; no ambiguous replay.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] connection Current identity from the same instance and initialization.
+ * @param[in] request Payload and ownership policy.
+ * @param[out] transaction_id Accepted ID; unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_send(
+    esp8266_handle_t *handle,
+    const esp8266_connection_handle_t *connection,
+    const esp8266_send_request_t *request,
+    esp8266_transaction_id_t *transaction_id
+);
+
+/**
+ * @brief Consumes buffered stream bytes.
+ *
+ * @details Reject invalidated streams; no hidden UART I/O.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] connection Current identity from the same instance and initialization.
+ * @param[in,out] destination Writable destination.
+ * @param[out] received Consumed byte count.
+ * @return ESP8266_OK, ERROR_NO_DATA, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_read(
+    esp8266_handle_t *handle,
+    const esp8266_connection_handle_t *connection,
+    esp8266_buffer_t *destination,
+    size_t *received
+);
+
+#endif
+#if ESP8266_ENABLE_UDP
+/**
+ * @brief Requests one UDP datagram.
+ *
+ * @details Only if profile proves datagram send semantics.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] connection Current identity from the same instance and initialization.
+ * @param[in] request UDP payload and destination.
+ * @param[out] transaction_id Accepted ID; unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_send_datagram(
+    esp8266_handle_t *handle,
+    const esp8266_connection_handle_t *connection,
+    const esp8266_datagram_send_t *request,
+    esp8266_transaction_id_t *transaction_id
+);
+
+/**
+ * @brief Consumes one complete datagram.
+ *
+ * @details On short buffer report required length in info.length and do not consume. Reject
+ *     unsupported grammar.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] connection Current identity from the same instance and initialization.
+ * @param[in,out] datagram Destination and metadata.
+ * @return ESP8266_OK on completion, or an applicable error status.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_receive_datagram(
+    esp8266_handle_t *handle,
+    const esp8266_connection_handle_t *connection,
+    esp8266_datagram_read_t *datagram
+);
+
+#endif
+#if ESP8266_ENABLE_TCP_SERVER
+/**
+ * @brief Requests server start.
+ *
+ * @details Requires representable connection storage and profile-supported multiplexing.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] config Server limits and transport.
+ * @param[out] transaction_id Accepted ID; unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_server_start(
+    esp8266_handle_t *handle,
+    const esp8266_server_config_t *config,
+    esp8266_transaction_id_t *transaction_id
+);
+
+/**
+ * @brief Requests server stop.
+ *
+ * @details Existing link handling follows verified profile behavior.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[out] transaction_id Accepted ID; unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_server_stop(
+    esp8266_handle_t *handle,
+    esp8266_transaction_id_t *transaction_id
+);
+
+#endif
+/**
+ * @brief Reports immediate service needs.
+ *
+ * @details Conservative hint only; no guarantee that future input will be absent.
+ * @param[in] handle Initialized owner instance.
+ * @return True when immediate work is known; false otherwise or invalid.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+bool esp8266_has_pending(const esp8266_handle_t *handle);
+
+/**
+ * @brief Returns nearest active deadline.
+ *
+ * @details Modulo-2^32 ordering with intervals and observation gaps shorter than half-range.
+ * @param[in] handle Initialized owner instance.
+ * @param[out] deadline_ms Nearest absolute deadline, unchanged if absent.
+ * @return ESP8266_OK, ERROR_NO_DATA, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_next_deadline(const esp8266_handle_t *handle, esp8266_time_t *deadline_ms);
+
+/**
+ * @brief Advances bounded cooperative processing.
+ *
+ * @details Check faults and deadlines before RX, after bounded RX and before TX. Zero byte
+ *     budgets still
+ *     service deadlines. Optional events/logs cannot block parser or mandatory terminal
+ *     publication.
+ * @param[in,out] handle Initialized owner instance unless specified.
+ * @param[in] budget Maximum bounded work; transitions positive.
+ * @param[out] work Actual performed work.
+ * @return ESP8266_OK for completed pass, PENDING for outstanding work, or an error.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_process(
+    esp8266_handle_t *handle,
+    const esp8266_budget_t *budget,
+    esp8266_work_t *work
+);
+
+#endif /* ESP8266_H */

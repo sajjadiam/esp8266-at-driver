@@ -1,6 +1,12 @@
 # Verification plan
 
-Status: ESP-01 local infrastructure tests executed; later stages planned. GitHub Actions result must be verified separately.
+Status: owner-approved APIs 01/02 implemented; later stages planned. The previous status-only process prototype and incompatible tests are superseded. GitHub Actions result must be verified separately.
+
+## Current increment (2026-12-06)
+
+Run `./run_tests.sh` on Linux with GCC and Clang. The approved package was rerun: 20 host test executions with ASan/UBSan (init and deinit, five configurations, two compilers) and six Clang freestanding syntax checks (Cortex-M0+, RV32IMAC and AVR, minimal/full) passed. Deinit exercises 3,840 injected state combinations per build plus three groups. Init reports zero backend calls. The default CMake/CTest build also passed both tests with GCC and Clang. This does not establish protocol correctness, target linking, physical TX quiescence or HIL. See [review notes](../docs/API_01_02_REVIEW.md).
+
+The following plan and dated historical record describe the earlier infrastructure baseline; its old test commands and size measurements do not apply to the current headers.
 
 ESP-01: deterministic mock UART/clock and optional controls; strict independent header compilation; invalid configs, capability combinations, multi-instance and bounded process. ESP-02: partition all representative frames at each byte boundary, byte-at-a-time and randomized chunking, all byte values, control keywords in binary, malformed decimal lengths, overflow, oversized line, RX gaps, truncated payload, concatenation and URC interleaving. Property: partition-invariant token stream for identical bytes/config; binary body never emits AT tokens. Add libFuzzer/ASan/UBSan harness with bounded input and reproducible regression corpus.
 
