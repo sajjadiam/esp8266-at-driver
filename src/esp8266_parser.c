@@ -668,3 +668,182 @@ esp8266_status_t esp8266_parser_guard(
 
     return ESP8266_OK;
 }
+
+/* Map a consumed framing result to the driver's error domain. */
+static esp8266_status_t esp8266_dispatch_status(esp8266_parse_kind_t kind)
+{
+    switch (kind) {
+    case ESP8266_PARSE_LINE_OVERFLOW:
+        return ESP8266_ERROR_BUFFER_OVERFLOW;
+    case ESP8266_PARSE_FRAMING_ERROR:
+        return ESP8266_ERROR_PARSER;
+    case ESP8266_PARSE_BLOCKED:
+    case ESP8266_PARSE_INVALID_ARG:
+        return ESP8266_ERROR_INVALID_STATE;
+    default:
+        return ESP8266_OK;
+    }
+}
+
+/* Dispatch only a known prefix under explicitly qualified grammar. */
+static esp8266_ipd_result_t esp8266_dispatch_header(
+    esp8266_parser_context_t *parser,
+    const esp8266_buffer_t *line,
+    const esp8266_dispatch_input_t *input,
+    uint8_t byte
+)
+{
+    if (parser->line_length >= ESP8266_RECVDATA_PREFIX_LENGTH &&
+        esp8266_parser_prefix(line, ESP8266_RECVDATA_PREFIX_LENGTH, "+CIPRECVDATA",
+                               ESP8266_RECVDATA_PREFIX_LENGTH)) {
+        return esp8266_parser_recvdata_step(parser, line, &input->recvdata, byte);
+    }
+    if (input->ipd_mode == ESP8266_DISPATCH_IPD_ACTIVE) {
+        return esp8266_parser_ipd_step(parser, line, &input->active, byte);
+    }
+    if (input->ipd_mode == ESP8266_DISPATCH_IPD_PASSIVE) {
+        return esp8266_parser_pending_step(parser, line, &input->passive, byte);
+    }
+    return esp8266_ipd_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+}
+
+/* Account for one consumed octet, never for a rejected primitive input. */
+static void esp8266_dispatch_account(
+    esp8266_parser_context_t *parser,
+    esp8266_dispatch_result_t *result
+)
+{
+    result->status = esp8266_dispatch_status(result->kind);
+    if (result->kind == ESP8266_PARSE_BLOCKED ||
+        result->kind == ESP8266_PARSE_INVALID_ARG) {
+        (void)esp8266_parser_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+        return;
+    }
+    ++parser->chunk_offset;
+    result->consumed = 1u;
+}
+
+/* Dispatch a text or header octet, arm a new header deadline immediately. */
+static esp8266_dispatch_result_t esp8266_dispatch_octet(
+    esp8266_parser_context_t *parser,
+    const esp8266_buffer_t *line,
+    const esp8266_dispatch_input_t *input,
+    uint8_t byte
+)
+{
+    esp8266_dispatch_result_t result = {0};
+    if (parser->state == ESP8266_PARSER_TEXT) {
+        const esp8266_parse_result_t text =
+            esp8266_parser_text_step(parser, line, byte, input->prompt_expected);
+        result.kind = text.kind;
+        if (text.kind == ESP8266_PARSE_LINE) {
+            result.bytes = (esp8266_const_buffer_t){.data = line->data, .length = text.length};
+        }
+        if (text.kind == ESP8266_PARSE_HEADER) {
+            const esp8266_status_t status =
+                esp8266_parser_frame_arm(parser, input->now, input->frame_ms);
+            if (status != ESP8266_OK) {
+                (void)esp8266_parser_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+                result.kind = ESP8266_PARSE_FRAMING_ERROR;
+            } else {
+                result.kind = ESP8266_PARSE_MORE;
+            }
+        }
+    } else {
+        result.header = esp8266_dispatch_header(parser, line, input, byte);
+        result.kind = result.header.kind;
+    }
+    esp8266_dispatch_account(parser, &result);
+    return result;
+}
+
+/* Offer a bounded prefix, or commit a previously selected exact discard. */
+static esp8266_dispatch_result_t esp8266_dispatch_binary(
+    esp8266_parser_context_t *parser,
+    const esp8266_buffer_t *rx,
+    size_t available
+)
+{
+    if (!esp8266_binary_valid(parser)) {
+        (void)esp8266_parser_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+        return (esp8266_dispatch_result_t){.status = ESP8266_ERROR_INVALID_STATE};
+    }
+    const size_t count = available > parser->frame_remaining ?
+        (size_t)parser->frame_remaining : available;
+    if (parser->state == ESP8266_PARSER_BINARY) {
+        return (esp8266_dispatch_result_t){
+            .bytes = {.data = rx->data + parser->chunk_offset, .length = count},
+            .kind = ESP8266_PARSE_PAYLOAD
+        };
+    }
+    const esp8266_binary_result_t result = esp8266_parser_binary_commit(parser, count);
+    parser->chunk_offset += result.consumed;
+    return (esp8266_dispatch_result_t){.consumed = result.consumed, .kind = result.kind};
+}
+
+/* =========================================================================
+ * Internal P08: esp8266_parser_dispatch
+ * ========================================================================= */
+
+esp8266_dispatch_result_t esp8266_parser_dispatch(
+    esp8266_parser_context_t *parser,
+    const esp8266_workspace_t *workspace,
+    const esp8266_dispatch_input_t *input
+)
+{
+    if (!parser || !workspace || !input || !workspace->line.data ||
+        !workspace->line.capacity || !workspace->rx_chunk.data ||
+        !workspace->rx_chunk.capacity || !input->frame_ms ||
+        input->frame_ms > ESP8266_INTERVAL_MAX) {
+        return (esp8266_dispatch_result_t){.status = ESP8266_ERROR_INVALID_ARG};
+    }
+    const esp8266_status_t status =
+        esp8266_parser_guard(parser, input->now, input->stream_lost);
+    if (status != ESP8266_OK) {
+        return (esp8266_dispatch_result_t){.status = status};
+    }
+    if (parser->chunk_offset > parser->chunk_length ||
+        parser->chunk_length > workspace->rx_chunk.capacity ||
+        parser->line_length > workspace->line.capacity ||
+        (unsigned int)parser->state > (unsigned int)ESP8266_PARSER_DISCARD_BINARY) {
+        (void)esp8266_parser_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+        return (esp8266_dispatch_result_t){.status = ESP8266_ERROR_INVALID_STATE};
+    }
+    size_t available = parser->chunk_length - parser->chunk_offset;
+    if (available > input->max_bytes) {
+        available = input->max_bytes;
+    }
+    if (!available) {
+        return (esp8266_dispatch_result_t){.status = ESP8266_ERROR_NO_DATA};
+    }
+    if (parser->state == ESP8266_PARSER_BINARY ||
+        parser->state == ESP8266_PARSER_DISCARD_BINARY) {
+        return esp8266_dispatch_binary(parser, &workspace->rx_chunk, available);
+    }
+    return esp8266_dispatch_octet(parser, &workspace->line, input,
+                                  workspace->rx_chunk.data[parser->chunk_offset]);
+}
+
+/* =========================================================================
+ * Internal P08: esp8266_parser_dispatch_commit
+ * ========================================================================= */
+
+esp8266_binary_result_t esp8266_parser_dispatch_commit(
+    esp8266_parser_context_t *parser,
+    const esp8266_dispatch_result_t *offer,
+    size_t accepted
+)
+{
+    if (!parser || !offer || offer->status != ESP8266_OK ||
+        offer->kind != ESP8266_PARSE_PAYLOAD || !offer->bytes.data ||
+        !offer->bytes.length || accepted > offer->bytes.length ||
+        parser->state != ESP8266_PARSER_BINARY ||
+        parser->chunk_offset > parser->chunk_length ||
+        offer->bytes.length > parser->chunk_length - parser->chunk_offset ||
+        offer->bytes.length > parser->frame_remaining) {
+        return (esp8266_binary_result_t){.kind = ESP8266_PARSE_INVALID_ARG};
+    }
+    const esp8266_binary_result_t result = esp8266_parser_binary_commit(parser, accepted);
+    parser->chunk_offset += result.consumed;
+    return result;
+}

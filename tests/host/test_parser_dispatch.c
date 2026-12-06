@@ -1,0 +1,159 @@
+#include "esp8266_parser.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+/* Exercise retained chunks and a synchronous, partially accepting sink. */
+static void esp8266_test_stream(size_t split, bool discard)
+{
+    static const uint8_t wire[] = "+IPD,8:OK\r\n\0>\xff" "A\r\nOK\r\n";
+    static const uint8_t expected[] = {'O','K','\r','\n',0,'>',255,'A'};
+    uint8_t line[80], rx[sizeof(wire)], delivered[8];
+    esp8266_workspace_t workspace = {
+        .line = {line, sizeof(line)}, .rx_chunk = {rx, sizeof(rx)}
+    };
+    esp8266_parser_context_t parser = {0};
+    const esp8266_dispatch_input_t input = {
+        .active = {.max_frame_length = 100u}, .frame_ms = 100u,
+        .max_bytes = 3u, .ipd_mode = ESP8266_DISPATCH_IPD_ACTIVE
+    };
+    size_t starts = 0u, ends = 0u, lines = 0u, copied = 0u;
+    const size_t total = sizeof(wire) - 1u;
+    for (size_t base = 0u; base < total;) {
+        size_t count = total - base;
+        if (count > split) { count = split; }
+        memcpy(rx, wire + base, count);
+        parser.chunk_offset = 0u;
+        parser.chunk_length = count;
+        while (parser.chunk_offset < count) {
+            size_t before = parser.chunk_offset;
+            esp8266_dispatch_result_t result =
+                esp8266_parser_dispatch(&parser, &workspace, &input);
+            assert(result.status == ESP8266_OK);
+            assert(result.consumed <= input.max_bytes);
+            assert(parser.chunk_offset == before + result.consumed);
+            if (result.kind == ESP8266_PARSE_FRAME_START) {
+                ++starts;
+                assert(result.header.length == 8u);
+                assert(parser.frame_deadline_valid);
+                if (discard) {
+                    assert(esp8266_parser_binary_discard(&parser) == ESP8266_OK);
+                }
+            } else if (result.kind == ESP8266_PARSE_PAYLOAD) {
+                assert(!discard && result.consumed == 0u);
+                assert(result.bytes.length <= 3u && result.bytes.length > 0u);
+                assert(esp8266_parser_dispatch_commit(&parser, &result,
+                    result.bytes.length + 1u).kind == ESP8266_PARSE_INVALID_ARG);
+                assert(esp8266_parser_dispatch_commit(&parser, &result, 0u).consumed == 0u);
+                assert(parser.chunk_offset == before);
+                assert(copied < sizeof(delivered));
+                delivered[copied++] = result.bytes.data[0];
+                esp8266_binary_result_t commit =
+                    esp8266_parser_dispatch_commit(&parser, &result, 1u);
+                assert(commit.consumed == 1u);
+                if (commit.kind == ESP8266_PARSE_FRAME_END) { ++ends; }
+            } else if (result.kind == ESP8266_PARSE_FRAME_END) {
+                assert(discard);
+                ++ends;
+            } else if (result.kind == ESP8266_PARSE_LINE) {
+                ++lines;
+                assert(result.bytes.length == 2u);
+                assert(memcmp(result.bytes.data, "OK", 2u) == 0);
+            }
+            assert(parser.chunk_offset > before);
+        }
+        base += count;
+    }
+    assert(starts == 1u && ends == 1u && lines == 1u);
+    assert(parser.state == ESP8266_PARSER_TEXT && !parser.frame_deadline_valid);
+    assert(copied == (discard ? 0u : sizeof(expected)));
+    if (!discard) { assert(memcmp(delivered, expected, sizeof(expected)) == 0); }
+}
+
+static void esp8266_test_passive(void)
+{
+    uint8_t rx[] = "+IPD,1,7\r\n+CIPRECVDATA:2,AB\r\nOK\r\n>";
+    uint8_t line[80];
+    esp8266_workspace_t workspace = {
+        .line = {line, sizeof(line)}, .rx_chunk = {rx, sizeof(rx)}
+    };
+    esp8266_parser_context_t parser = {.chunk_length = sizeof(rx) - 1u};
+    esp8266_dispatch_input_t input = {
+        .passive = {.max_pending_length = 100u, .max_link_id = 4u, .multiple = true},
+        .recvdata = {.max_actual_length = 7u, .link_id = 1u, .response_expected = true},
+        .frame_ms = 100u, .max_bytes = 8u, .ipd_mode = ESP8266_DISPATCH_IPD_PASSIVE,
+        .prompt_expected = true
+    };
+    size_t pending = 0u, frames = 0u, prompts = 0u, lines = 0u;
+    while (parser.chunk_offset < parser.chunk_length) {
+        esp8266_dispatch_result_t result = esp8266_parser_dispatch(&parser, &workspace, &input);
+        assert(result.status == ESP8266_OK);
+        if (result.kind == ESP8266_PARSE_PENDING_DATA) {
+            ++pending;
+            assert(result.header.length == 7u && result.header.link_id == 1u);
+            assert(parser.state == ESP8266_PARSER_TEXT && !parser.frame_deadline_valid);
+        } else if (result.kind == ESP8266_PARSE_FRAME_START) {
+            ++frames;
+            assert(result.header.length == 2u && result.header.link_id == 1u);
+            input.recvdata.response_expected = false;
+        } else if (result.kind == ESP8266_PARSE_PAYLOAD) {
+            assert(result.bytes.length == 2u && memcmp(result.bytes.data, "AB", 2u) == 0);
+            assert(esp8266_parser_dispatch_commit(&parser, &result, 2u).kind ==
+                ESP8266_PARSE_FRAME_END);
+        } else if (result.kind == ESP8266_PARSE_LINE) {
+            ++lines;
+            assert(result.bytes.length == 2u && memcmp(result.bytes.data, "OK", 2u) == 0);
+        } else if (result.kind == ESP8266_PARSE_PROMPT) {
+            ++prompts;
+            input.prompt_expected = false;
+        }
+    }
+    assert(pending == 1u && frames == 1u && prompts == 1u && lines == 1u);
+}
+
+static void esp8266_test_guard(void)
+{
+    uint8_t rx[] = "+IPD,8:";
+    uint8_t line[80];
+    esp8266_workspace_t workspace = {
+        .line = {line, sizeof(line)}, .rx_chunk = {rx, sizeof(rx)}
+    };
+    esp8266_dispatch_input_t input = {.frame_ms = 10u, .max_bytes = 1u, .now = UINT32_MAX-4u};
+    esp8266_parser_context_t parser = {.chunk_length = sizeof(rx)-1u};
+    for (size_t i = 0u; i < 4u; ++i) {
+        assert(esp8266_parser_dispatch(&parser, &workspace, &input).status == ESP8266_OK);
+    }
+    assert(parser.state == ESP8266_PARSER_HEADER && parser.frame_deadline_ms == 5u);
+    esp8266_parser_context_t saved = parser;
+    assert(esp8266_parser_dispatch(&parser, &workspace, &input).status == ESP8266_ERROR_PARSER);
+    assert(parser.state == ESP8266_PARSER_LOST);
+    parser = saved;
+    input.max_bytes = 0u;
+    input.now = 4u;
+    assert(esp8266_parser_dispatch(&parser, &workspace, &input).status == ESP8266_ERROR_NO_DATA);
+    input.now = 5u;
+    assert(esp8266_parser_dispatch(&parser, &workspace, &input).status == ESP8266_ERROR_TIMEOUT);
+    assert(parser.chunk_offset == saved.chunk_offset && parser.state == ESP8266_PARSER_LOST);
+    parser = saved;
+    input.stream_lost = true;
+    assert(esp8266_parser_dispatch(&parser, &workspace, &input).status == ESP8266_ERROR_DATA_LOSS);
+    assert(esp8266_parser_dispatch(&parser, &workspace, &input).status == ESP8266_ERROR_SYNC_LOST);
+    parser = saved;
+    input.stream_lost = false;
+    input.now = 4u;
+    parser.chunk_length = sizeof(rx) + 1u;
+    assert(esp8266_parser_dispatch(&parser, &workspace, &input).status == ESP8266_ERROR_INVALID_STATE);
+    assert(parser.state == ESP8266_PARSER_LOST);
+}
+
+int main(void)
+{
+    for (size_t split = 1u; split <= 24u; ++split) {
+        esp8266_test_stream(split, false);
+        esp8266_test_stream(split, true);
+    }
+    esp8266_test_passive();
+    esp8266_test_guard();
+    puts("P08 dispatcher PASS (48 chunk/discard cases, passive, guard)");
+    return 0;
+}

@@ -1,6 +1,6 @@
 /**
  * @file esp8266_parser.h
- * @brief Internal streaming parser primitives (P01-P07).
+ * @brief Internal streaming parser primitives (P01-P08).
  * @note Not an application API. Owner context only; no ISR calls or reentry.
  */
 #ifndef ESP8266_PARSER_H
@@ -20,7 +20,8 @@ typedef enum {
     ESP8266_PARSE_PROMPT, /**< Consumed one expected leading prompt; no line bytes. */
     ESP8266_PARSE_FRAME_START, /**< Consumed final header delimiter; exact length known. */
     ESP8266_PARSE_FRAME_END, /**< Consumed final payload octet; restored TEXT boundary. */
-    ESP8266_PARSE_PENDING_DATA /**< Consumed LF of a passive notification; no binary frame. */
+    ESP8266_PARSE_PENDING_DATA, /**< Consumed LF of a passive notification; no binary frame. */
+    ESP8266_PARSE_PAYLOAD /**< Borrowed binary prefix; not yet consumed. */
 } esp8266_parse_kind_t;
 
 /** @brief Text framer step result; data resides in the supplied line buffer. */
@@ -252,6 +253,75 @@ esp8266_status_t esp8266_parser_guard(
     esp8266_parser_context_t *parser,
     esp8266_time_t now,
     bool stream_lost
+);
+
+/** @brief Qualified IPD grammar selection; unknown mode fails closed. */
+typedef enum {
+    ESP8266_DISPATCH_IPD_UNKNOWN = 0,
+    ESP8266_DISPATCH_IPD_ACTIVE,
+    ESP8266_DISPATCH_IPD_PASSIVE
+} esp8266_dispatch_ipd_mode_t;
+
+/** @brief Dispatcher permissions, fixed for each in-progress header. */
+typedef struct {
+    esp8266_ipd_grammar_t active;
+    esp8266_pending_grammar_t passive;
+    esp8266_recvdata_grammar_t recvdata;
+    esp8266_time_t now;
+    uint32_t frame_ms;
+    size_t max_bytes;
+    esp8266_dispatch_ipd_mode_t ipd_mode;
+    bool prompt_expected;
+    bool stream_lost;
+} esp8266_dispatch_input_t;
+
+/** @brief One dispatcher result. Views expire before workspace reuse. */
+typedef struct {
+    esp8266_ipd_result_t header; /**< Metadata on FRAME_START or PENDING_DATA. */
+    esp8266_const_buffer_t bytes; /**< LINE or uncommitted PAYLOAD view. */
+    size_t consumed; /**< Actual RX octets committed by this invocation. */
+    esp8266_status_t status; /**< OK, NO_DATA or error. */
+    esp8266_parse_kind_t kind; /**< Token or MORE. */
+} esp8266_dispatch_result_t;
+
+/**
+ * @brief Guard and dispatch one text/header octet or bounded binary prefix.
+ * @details Uses retained chunk_length/chunk_offset and workspace; never calls a port.
+ *     On HEADER handoff arms one absolute deadline. Unknown grammar fails closed.
+ *     Checks loss/deadline even with zero byte budget. PAYLOAD is a borrowed offer,
+ *     not consumption; caller routes synchronously then commits accepted bytes.
+ *     DISCARD consumes a bounded prefix directly; caller records transport loss.
+ * @param[in,out] parser Initialized owner-context parser.
+ * @param[in] workspace Valid disjoint line and RX chunk storage.
+ * @param[in] input Qualified grammar/permissions and sampled clock, byte budget.
+ * @return Result by value; dispatch each token before next call. Errors do not
+ *     authorize TX or recovery. A newly lost stream retains diagnostic offsets;
+ *     caller must discard untrusted RX, publish fault and invalidate session.
+ * @note No UART I/O, callbacks, connection mutation or transaction completion.
+ *     Caller must revoke prompt/recvdata permission after the matching token.
+ *     Do not change grammar while a header is incomplete. Zero byte budget or
+ *     exhausted chunk returns NO_DATA after guard. No asynchronous view retention.
+ */
+esp8266_dispatch_result_t esp8266_parser_dispatch(
+    esp8266_parser_context_t *parser,
+    const esp8266_workspace_t *workspace,
+    const esp8266_dispatch_input_t *input
+);
+
+/**
+ * @brief Commit accepted bytes from a preceding PAYLOAD offer.
+ * @param[in,out] parser Same unchanged parser used for the offer.
+ * @param[in] offer Most recent PAYLOAD result, not previously positively committed.
+ * @param[in] accepted Accepted prefix, at most offered bytes; zero is backpressure.
+ * @return Exact consumption and MORE/FRAME_END, or non-consuming rejection.
+ * @note Only synchronous owner use; no other parser mutation between offer and commit.
+ *     Zero acceptance leaves the offer unchanged; positive acceptance invalidates it.
+ *     No time check after delivery (cannot undo accepted data). Guard before next step.
+ */
+esp8266_binary_result_t esp8266_parser_dispatch_commit(
+    esp8266_parser_context_t *parser,
+    const esp8266_dispatch_result_t *offer,
+    size_t accepted
 );
 
 #endif
