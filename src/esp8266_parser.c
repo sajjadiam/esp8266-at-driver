@@ -66,21 +66,22 @@ static esp8266_parse_result_t esp8266_parser_end_line(
     };
 }
 
-/* Control bytes and a leading unsupported prompt cannot be treated as text. */
-static bool esp8266_parser_text_byte(uint8_t byte, size_t length)
+/* Reject control bytes other than HT; framing and prompt are handled separately. */
+static bool esp8266_parser_text_byte(uint8_t byte)
 {
     return (byte >= UINT8_C(0x20) || byte == UINT8_C(0x09)) &&
-        byte != UINT8_C(0x7f) && (length != 0u || byte != (uint8_t)'>');
+        byte != UINT8_C(0x7f);
 }
 
 /* =========================================================================
- * Internal P01: esp8266_parser_text_step
+ * Internal P02: esp8266_parser_text_step
  * ========================================================================= */
 
 esp8266_parse_result_t esp8266_parser_text_step(
     esp8266_parser_context_t *parser,
     const esp8266_buffer_t *line,
-    uint8_t byte
+    uint8_t byte,
+    bool prompt_expected
 )
 {
     if (!parser || !line || !line->data || !line->capacity) {
@@ -99,7 +100,13 @@ esp8266_parse_result_t esp8266_parser_text_step(
         parser->cr_pending = true;
         return (esp8266_parse_result_t){.kind = ESP8266_PARSE_MORE};
     }
-    if (!esp8266_parser_text_byte(byte, parser->line_length)) {
+    if (!parser->line_length && byte == (uint8_t)'>') {
+        if (!prompt_expected) {
+            return esp8266_parser_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+        }
+        return (esp8266_parse_result_t){.kind = ESP8266_PARSE_PROMPT};
+    }
+    if (!esp8266_parser_text_byte(byte)) {
         return esp8266_parser_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
     }
     if (parser->line_length == line->capacity) {

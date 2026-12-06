@@ -10,7 +10,7 @@
 static void test_step(esp8266_parser_context_t *parser, const esp8266_buffer_t *line,
                       uint8_t byte, esp8266_parse_kind_t expected)
 {
-    const esp8266_parse_result_t result = esp8266_parser_text_step(parser, line, byte);
+    const esp8266_parse_result_t result = esp8266_parser_text_step(parser, line, byte, false);
     assert(result.kind == expected);
     if (expected != ESP8266_PARSE_LINE && expected != ESP8266_PARSE_HEADER) {
         assert(result.length == 0u);
@@ -35,7 +35,7 @@ static void test_partitions(void)
             }
             for (size_t i = start; i < end; ++i) {
                 const esp8266_parse_result_t result =
-                    esp8266_parser_text_step(&parser, &line, input[i]);
+                    esp8266_parser_text_step(&parser, &line, input[i], false);
                 if (i == 5u || i == 8u) {
                     const size_t length = i == 5u ? 2u : 1u;
                     assert(result.kind == ESP8266_PARSE_LINE && result.length == length);
@@ -68,7 +68,7 @@ static void test_capacity(void)
         test_step(&parser, &line, (uint8_t)'\r', ESP8266_PARSE_MORE);
         assert(parser.line_length == capacity && parser.cr_pending);
         const esp8266_parse_result_t result =
-            esp8266_parser_text_step(&parser, &line, (uint8_t)'\n');
+            esp8266_parser_text_step(&parser, &line, (uint8_t)'\n', false);
         assert(result.kind == ESP8266_PARSE_LINE && result.length == capacity);
         for (size_t i = 0u; i < capacity; ++i) {
             assert(line.data[i] == (uint8_t)'X');
@@ -130,7 +130,7 @@ static void test_headers(void)
         esp8266_parser_context_t parser = {0};
         for (size_t j = 0u; j < length; ++j) {
             const esp8266_parse_result_t result = esp8266_parser_text_step(
-                &parser, &line, (uint8_t)prefixes[i][j]);
+                &parser, &line, (uint8_t)prefixes[i][j], false);
             assert(result.kind == (j + 1u == length ? ESP8266_PARSE_HEADER : ESP8266_PARSE_MORE));
             assert(result.length == (j + 1u == length ? length : 0u));
         }
@@ -154,7 +154,7 @@ static void test_opaque(void)
     esp8266_parser_context_t parser = {0};
     size_t tokens = 0u;
     for (size_t i = 0u; i < sizeof(input) - 1u; ++i) {
-        const esp8266_parse_result_t result = esp8266_parser_text_step(&parser, &line, input[i]);
+        const esp8266_parse_result_t result = esp8266_parser_text_step(&parser, &line, input[i], false);
         if (result.kind == ESP8266_PARSE_LINE) {
             assert(tokens < sizeof(expected) / sizeof(expected[0]));
             assert(result.length == strlen(expected[tokens]));
