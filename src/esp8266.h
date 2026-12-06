@@ -1612,11 +1612,18 @@ esp8266_status_t esp8266_get_statistics(
 );
 
 /**
- * @brief Clears optional cumulative counters.
+ * @brief Clears all optional statistics, including maxima and saturation.
  *
- * @details Does not clear fault, session or loss flags.
- * @param[in,out] handle Initialized owner instance unless specified.
- * @return ESP8266_OK on completion, or an applicable error status.
+ * @details No I/O. Does not clear fault, session, loss flags or transaction state.
+ *     Allowed during an active transaction; counters after reset may include
+ *     completions of operations admitted before reset. Not an accounting epoch.
+ * @param[in,out] handle Initialized owner instance.
+ * @retval ESP8266_OK Statistics reset.
+ * @retval ESP8266_ERROR_INVALID_ARG NULL handle.
+ * @retval ESP8266_ERROR_NOT_INITIALIZED Instance not initialized.
+ * @retval ESP8266_ERROR_UNSUPPORTED Statistics disabled for this instance.
+ * @retval ESP8266_ERROR_INVALID_STATE Missing port or statistics storage.
+ * @note Rejection preserves state and statistics.
  * @note Serialized owner only; never from an ISR or a driver callback.
  */
 esp8266_status_t esp8266_reset_statistics(esp8266_handle_t *handle);

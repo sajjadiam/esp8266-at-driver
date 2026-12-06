@@ -2189,3 +2189,34 @@ esp8266_status_t esp8266_get_statistics(
 }
 
 #endif
+
+/* =========================================================================
+ * API 14: esp8266_reset_statistics
+ * ========================================================================= */
+
+#if ESP8266_ENABLE_STATISTICS
+
+esp8266_status_t esp8266_reset_statistics(esp8266_handle_t *handle)
+{
+    if (!handle) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (handle->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!handle->port) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (!(handle->config.features & ESP8266_FEATURE_STATISTICS)) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    if (!handle->config.statistics) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+
+    *handle->config.statistics = (esp8266_statistics_t){0};
+
+    return ESP8266_OK;
+}
+
+#endif
