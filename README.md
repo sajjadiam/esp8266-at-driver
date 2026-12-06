@@ -74,3 +74,6 @@ ESP-03 T06 owner-approved: qualified READY-session URC state dispatch, shared op
 
 ESP-03 T07 owner-approved: cancellation/deadline resolution and unclaimed-line invalidation. Six targeted sanitizer runs, eighteen regression runs, 64 CTest runs, sixteen header checks and six freestanding syntax checks passed locally. No public process executor, target link, full optional matrix rerun locally or HIL. Next increment T08: fault and recovery execution.
 [Cancellation review](docs/T07_REVIEW.md)
+
+ESP-03 T08A owner-approved: root fault containment and bounded TX retirement, six targeted sanitizer runs, eighteen regression runs, 66 CTest runs, eighteen header checks and six freestanding syntax checks passed locally. No physical reset executor, RX retirement, bootstrap, public process, target link or HIL. Next increment T08B: physical recovery and RX boundary qualification.
+[Fault containment review](docs/T08A_REVIEW.md)

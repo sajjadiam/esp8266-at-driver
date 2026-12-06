@@ -6,6 +6,7 @@
 #include "esp8266_transaction.h"
 #include "esp8266_parser.h"
 #include "esp8266_urc.h"
+#include "esp8266_recovery.h"
 
 #if ESP8266_ENABLE_DEFAULT_COMMAND_TABLE
 /* Default ESP-AT 2.3 stems; presence does not establish support. */
@@ -2881,4 +2882,169 @@ esp8266_status_t esp8266_next_deadline(
     }
     *deadline_ms = nearest;
     return ESP8266_OK;
+}
+
+/* =========================================================================
+ * Internal T08A: fault containment and old TX retirement
+ * ========================================================================= */
+
+/* Reject API admission errors and transient statuses as root fault causes. */
+static bool esp8266_fault_observation_valid(const esp8266_fault_observation_t *o)
+{
+    if (!o || o->source <= ESP8266_ERROR_SOURCE_NONE ||
+        o->source > ESP8266_ERROR_SOURCE_RECOVERY) {
+        return false;
+    }
+    switch (o->status) {
+    case ESP8266_ERROR_TIMEOUT:
+    case ESP8266_ERROR_UART:
+    case ESP8266_ERROR_PORT:
+    case ESP8266_ERROR_BUFFER_OVERFLOW:
+    case ESP8266_ERROR_DATA_LOSS:
+    case ESP8266_ERROR_PARSER:
+    case ESP8266_ERROR_PROTOCOL:
+    case ESP8266_ERROR_SYNC_LOST:
+    case ESP8266_ERROR_CONNECTION_LOST:
+    case ESP8266_ERROR_RECOVERY_FAILED:
+    case ESP8266_ERROR_ID_EXHAUSTED:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Retain first causal observation before mutating lifecycle or transaction. */
+static void esp8266_fault_capture(
+    esp8266_handle_t *h,
+    const esp8266_fault_observation_t *o,
+    esp8266_time_t now
+)
+{
+    if (!h->fault.latched) {
+        h->fault = (esp8266_fault_info_t){
+            .timestamp_ms = now, .session_id = h->session_id,
+            .transaction_id = h->terminal.state == ESP8266_MAILBOX_RESERVED ?
+                h->transaction.id : 0u,
+            .uart_faults = o->uart_faults, .status = o->status,
+            .source = o->source, .driver_state = h->state,
+            .transaction_state = h->transaction.state,
+            .valid = true, .latched = true
+        };
+    }
+    h->last_error = o->status;
+}
+
+/* Stop all normal work without releasing external RX storage or retiring wire TX. */
+static void esp8266_fault_contain(esp8266_handle_t *h, esp8266_time_t now)
+{
+    esp8266_terminal_invalidate(h, now);
+    h->state = ESP8266_STATE_FAULT;
+    h->parser.chunk_offset = 0u;
+    h->parser.chunk_length = 0u;
+    h->start_phase = ESP8266_START_FINISHED;
+    h->recovery.deadline_valid = false;
+#if ESP8266_ENABLE_AUTO_RECOVERY
+    h->auto_recovery_due_valid = false;
+#endif
+#if ESP8266_ENABLE_WIFI
+    h->wifi = (esp8266_wifi_context_t){0};
+#endif
+#if ESP8266_ENABLE_NETWORK
+    h->network = (esp8266_network_context_t){0};
+#endif
+}
+
+esp8266_status_t esp8266_fault_latch(
+    esp8266_handle_t *h,
+    const esp8266_fault_observation_t *observation,
+    esp8266_time_t now
+)
+{
+    if (!h || !esp8266_fault_observation_valid(observation)) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (h->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!h->port || h->state > ESP8266_STATE_FAULT) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    const esp8266_state_t previous = h->state;
+    esp8266_fault_capture(h, observation, now);
+    esp8266_fault_contain(h, now);
+    esp8266_status_t status = ESP8266_OK;
+    if (h->terminal.state == ESP8266_MAILBOX_RESERVED) {
+        const esp8266_transaction_decision_t d = {
+            observation->status, ESP8266_OUTCOME_UNKNOWN
+        };
+        status = esp8266_transaction_publish(h, &d, now);
+    }
+    if (previous != h->state) {
+        esp8266_state_notify(h, previous, now);
+    }
+    return status;
+}
+
+/* Only a physical recovery admission owns retirement of an uncertain old stream. */
+static esp8266_status_t esp8266_recovery_tx_check(
+    const esp8266_handle_t *h,
+    esp8266_time_t now
+)
+{
+    if (!h) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (h->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    const esp8266_recovery_config_t *r = &h->config.recovery;
+    if (!h->port || h->state != ESP8266_STATE_RECOVERING || h->synchronized ||
+        h->parser.state != ESP8266_PARSER_LOST ||
+        h->terminal.state != ESP8266_MAILBOX_EMPTY ||
+        h->transaction.state != ESP8266_TRANSACTION_IDLE || !r->methods ||
+        h->recovery.method_index >= r->method_count) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    const esp8266_recovery_method_t method = r->methods[h->recovery.method_index];
+    if (method == ESP8266_RECOVERY_SOFTWARE ||
+        !esp8266_recovery_method_valid(method, h->port)) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    const bool start = h->start_phase == ESP8266_START_QUEUED ||
+        h->start_phase == ESP8266_START_ACTIVE;
+    if (!start && !h->recovery.deadline_valid) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    const esp8266_time_t deadline = start ? h->start_deadline_ms : h->recovery.deadline_ms;
+    return esp8266_pending_due(now, deadline, true) ? ESP8266_ERROR_TIMEOUT : ESP8266_OK;
+}
+
+esp8266_status_t esp8266_recovery_tx_step(
+    esp8266_handle_t *h,
+    esp8266_time_t now,
+    bool abort_request
+)
+{
+    const esp8266_status_t status = esp8266_recovery_tx_check(h, now);
+    if (status != ESP8266_OK || !h->tx_quiescence_required) {
+        return status;
+    }
+    if (!abort_request) {
+        return esp8266_io_tx_quiesce(h);
+    }
+    const esp8266_port_t *port = h->port;
+    if (!(port->capabilities & ESP8266_HW_ABORT)) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    if (!port->optional.request_abort) {
+        return ESP8266_ERROR_PORT;
+    }
+    switch (port->optional.request_abort(port->context)) {
+    case ESP8266_IO_OK:
+        return ESP8266_PENDING;
+    case ESP8266_IO_BUSY:
+        return ESP8266_ERROR_BUSY;
+    default:
+        return ESP8266_ERROR_PORT;
+    }
 }
