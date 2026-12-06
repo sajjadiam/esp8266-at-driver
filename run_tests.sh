@@ -53,6 +53,9 @@ for cc in gcc clang; do
         printf '%s %s get_firmware_info: ' "$cc" "$mode"
         "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_get_firmware_info.c -o "$build/test"
         "$build/test"
+        printf '%s %s get_statistics: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_get_statistics.c -o "$build/test"
+        "$build/test"
     done
 done
 # Independently exercise optional TX modes and CUSTOM_AT without any network transport.
@@ -107,4 +110,24 @@ for cc in gcc clang; do
         "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_get_snapshot.c -o "$build/test"
         "$build/test"
     done
+done
+# Statistics independently of network and other optional features.
+for cc in gcc clang; do
+    for mode in stats_only stats_default; do
+        case "$mode" in
+            stats_only) defs="$minimal -DESP8266_ENABLE_STATISTICS=1" ;;
+            stats_default) defs='-DESP8266_ENABLE_STATISTICS=1' ;;
+        esac
+        printf '%s %s get_statistics: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c tests/host/test_get_statistics.c -o "$build/test"
+        "$build/test"
+    done
+    "$cc" $flags -Isrc -DESP8266_ENABLE_STATISTICS=0 -c src/esp8266.c -o "$build/off.o"
+    "$cc" $flags -Isrc -DESP8266_ENABLE_STATISTICS=1 -c src/esp8266.c -o "$build/on.o"
+    if nm "$build/off.o" | grep -Eq 'esp8266_get_statistics$'; then
+        echo "Unexpected statistics getter in disabled build" >&2
+        exit 1
+    fi
+    nm "$build/on.o" | grep -Eq '[[:space:]]T[[:space:]]esp8266_get_statistics$'
+    printf '%s statistics getter symbols: PASS (off/on)\n' "$cc"
 done

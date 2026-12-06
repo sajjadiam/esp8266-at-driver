@@ -1,6 +1,6 @@
 # Verification plan
 
-Status: owner-approved APIs 01–12. Owner-approved APIs 01–12: init, deinit, start, recover, build_command, submit, cancel, take_result, take_event, get_snapshot, get_fault, get_firmware_info. Start/recover/submit are admission only; only unexposed cancellation finishes synchronously. No executable process/parser/probe/recovery engine yet. No real firmware or HIL qualification. Local API12 review: 158 host checks (including feature-disabled checks), 24 default CTest runs, six freestanding syntax checks. No target linking or WCET measurement. Next API 13: optional statistics getter.
+Status: owner-approved APIs 01–13. Owner-approved APIs 01–12: init, deinit, start, recover, build_command, submit, cancel, take_result, take_event, get_snapshot, get_fault, get_firmware_info. Start/recover/submit are admission only; only unexposed cancellation finishes synchronously. No executable process/parser/probe/recovery engine yet. No real firmware or HIL qualification. Local API12 review: 158 host checks (including feature-disabled checks), 24 default CTest runs, six freestanding syntax checks. No target linking or WCET measurement. API 13 (`esp8266_get_statistics`) owner-approved: optional read-only retained statistics getter. Local review: 158 prior checks, 6 active getter tests, 10 feature-excluded checks, 26 default CTest runs, six freestanding syntax checks. No parser, process engine or HIL claim.
 
 ## Historical API 01/02 increment (2026-12-06)
 

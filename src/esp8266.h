@@ -1591,12 +1591,19 @@ esp8266_status_t esp8266_get_firmware_info(
 
 #if ESP8266_ENABLE_STATISTICS
 /**
- * @brief Copies optional statistics.
+ * @brief Copies optional cumulative statistics without consuming or refreshing them.
  *
- * @details Requires configured caller-owned statistics.
+ * @details Requires the instance statistics feature and configured caller-owned storage.
+ *     No I/O, callbacks or state mutation. All counters and the saturation flag are copied
+ *     as retained, including in FAULT. The getter does not repair or reset counters.
  * @param[in] handle Initialized owner instance.
- * @param[out] statistics Destination counters.
- * @return ESP8266_OK on completion, or an applicable error status.
+ * @param[out] statistics Writable destination disjoint from handle and bound storage.
+ * @retval ESP8266_OK Record copied.
+ * @retval ESP8266_ERROR_INVALID_ARG NULL argument or direct source alias.
+ * @retval ESP8266_ERROR_NOT_INITIALIZED Instance not initialized.
+ * @retval ESP8266_ERROR_INVALID_STATE Missing port or enabled statistics storage.
+ * @retval ESP8266_ERROR_UNSUPPORTED Statistics disabled for this instance.
+ * @note Output is unchanged on rejection.
  * @note Serialized owner only; never from an ISR or a driver callback.
  */
 esp8266_status_t esp8266_get_statistics(
