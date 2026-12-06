@@ -7,6 +7,7 @@
 #include "esp8266_parser.h"
 #include "esp8266_urc.h"
 #include "esp8266_recovery.h"
+#include "esp8266_gmr.h"
 
 #if ESP8266_ENABLE_DEFAULT_COMMAND_TABLE
 /* Default ESP-AT 2.3 stems; presence does not establish support. */
@@ -3523,4 +3524,240 @@ esp8266_at_probe_result_t esp8266_bootstrap_at_step(
     }
     out.status = tx.status == ESP8266_ERROR_BUSY ? ESP8266_ERROR_BUSY : ESP8266_PENDING;
     return out;
+}
+
+/* =========================================================================
+ * Internal T08C3A: bounded GMR identity extraction
+ * ========================================================================= */
+
+static bool esp8266_gmr_prefix(
+    const esp8266_const_buffer_t *line,
+    const char *prefix,
+    size_t length
+)
+{
+    if (line->length < length) {
+        return false;
+    }
+    for (size_t i = 0u; i < length; ++i) {
+        if (line->data[i] != (uint8_t)prefix[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool esp8266_gmr_exact(
+    const esp8266_const_buffer_t *line,
+    const char *text,
+    size_t length
+)
+{
+    return line->length == length && esp8266_gmr_prefix(line, text, length);
+}
+
+static bool esp8266_gmr_digit(uint8_t byte)
+{
+    return byte >= (uint8_t)'0' && byte <= (uint8_t)'9';
+}
+
+/* Parse a numeric prefix, never coerce a missing component or silently overflow. */
+static bool esp8266_gmr_version(
+    const esp8266_const_buffer_t *line,
+    size_t offset,
+    bool sdk,
+    esp8266_version_t *version,
+    size_t *suffix
+)
+{
+    uint16_t parts[4] = {0u};
+    unsigned int count = 0u;
+    if (sdk && offset < line->length && line->data[offset] == (uint8_t)'v') {
+        ++offset;
+    }
+    for (;;) {
+        if (count == 4u || offset == line->length ||
+            !esp8266_gmr_digit(line->data[offset])) {
+            return false;
+        }
+        uint32_t value = 0u;
+        unsigned int digits = 0u;
+        do {
+            const uint32_t digit = (uint32_t)(line->data[offset] - (uint8_t)'0');
+            if (digits == 5u || value > (UINT16_MAX - digit) / 10u) {
+                return false;
+            }
+            value = value * 10u + digit;
+            ++offset;
+            ++digits;
+        } while (offset < line->length && esp8266_gmr_digit(line->data[offset]));
+        parts[count++] = (uint16_t)value;
+        if (offset == line->length || line->data[offset] != (uint8_t)'.') {
+            break;
+        }
+        ++offset;
+    }
+    if (count < (sdk ? 2u : 3u)) {
+        return false;
+    }
+    if (offset < line->length) {
+        const uint8_t delimiter = line->data[offset];
+        if ((delimiter != (uint8_t)'-' && delimiter != (uint8_t)'(' &&
+             delimiter != (uint8_t)' ') || line->length - offset == 1u) {
+            return false;
+        }
+    }
+    *version = (esp8266_version_t){parts[0], parts[1], parts[2], parts[3]};
+    *suffix = offset;
+    return true;
+}
+
+static bool esp8266_gmr_marker(const esp8266_const_buffer_t *line, size_t offset)
+{
+    static const char marker[] = " - ESP8266 - ";
+    const size_t n = sizeof(marker) - 1u;
+    while (line->length - offset >= n) {
+        const esp8266_const_buffer_t tail = {line->data + offset, line->length - offset};
+        if (esp8266_gmr_prefix(&tail, marker, n)) {
+            return true;
+        }
+        ++offset;
+    }
+    return false;
+}
+
+static bool esp8266_gmr_compile(const esp8266_const_buffer_t *line)
+{
+    const size_t n = sizeof("compile time") - 1u;
+    if (line->length <= n) {
+        return false;
+    }
+    size_t pos = n;
+    if (line->data[pos] == (uint8_t)'(') {
+        ++pos;
+        const size_t first = pos;
+        while (pos < line->length && line->data[pos] != (uint8_t)')') {
+            ++pos;
+        }
+        if (pos == first || pos == line->length) {
+            return false;
+        }
+        ++pos;
+    }
+    return pos < line->length && line->data[pos] == (uint8_t)':' &&
+        line->length - pos > 1u;
+}
+
+esp8266_status_t esp8266_gmr_begin(
+    esp8266_gmr_context_t *context,
+    const esp8266_buffer_t *identity
+)
+{
+    if (!context || !identity || !identity->data || !identity->capacity) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    const esp8266_buffer_t storage = *identity;
+    *context = (esp8266_gmr_context_t){
+        .identity = storage, .phase = ESP8266_GMR_COLLECTING
+    };
+    return ESP8266_OK;
+}
+
+static esp8266_status_t esp8266_gmr_fail(
+    esp8266_gmr_context_t *context,
+    esp8266_status_t status
+)
+{
+    context->phase = ESP8266_GMR_FAILED;
+    return status;
+}
+
+esp8266_status_t esp8266_gmr_line(
+    esp8266_gmr_context_t *context,
+    const esp8266_const_buffer_t *line
+)
+{
+    if (!context || !line || (!line->data && line->length)) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (context->phase != ESP8266_GMR_COLLECTING || !context->identity.data ||
+        context->used > context->identity.capacity) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (!line->length) {
+        return ESP8266_PENDING;
+    }
+    /* Reject non-printable and ambiguous non-ASCII metadata before publication. */
+    for (size_t i = 0u; i < line->length; ++i) {
+        if (line->data[i] < UINT8_C(0x20) || line->data[i] > UINT8_C(0x7e)) {
+            return esp8266_gmr_fail(context, ESP8266_ERROR_PROTOCOL);
+        }
+    }
+    if (esp8266_gmr_exact(line, "AT+GMR", sizeof("AT+GMR") - 1u)) {
+        if (context->echo_seen || context->seen) {
+            return esp8266_gmr_fail(context, ESP8266_ERROR_PROTOCOL);
+        }
+        context->echo_seen = true;
+        return ESP8266_PENDING;
+    }
+    if (esp8266_gmr_exact(line, "OK", sizeof("OK") - 1u)) {
+        const uint8_t required = ESP8266_GMR_AT_VERSION | ESP8266_GMR_SDK_VERSION |
+            ESP8266_GMR_COMPILE;
+        if ((context->seen & required) != required) {
+            return esp8266_gmr_fail(context, ESP8266_ERROR_PROTOCOL);
+        }
+        if ((context->seen & ESP8266_GMR_BIN_VERSION) && context->esp8266_marker) {
+            context->info.family = ESP8266_FIRMWARE_ESP_AT;
+        }
+        context->phase = ESP8266_GMR_DONE;
+        return ESP8266_OK;
+    }
+
+    /* Work on a local candidate; no partial field or transcript writes on failure. */
+    esp8266_firmware_info_t info = context->info;
+    bool marker = context->esp8266_marker;
+    uint8_t bit;
+    size_t suffix = 0u;
+    bool valid;
+    if (esp8266_gmr_prefix(line, "AT version:", sizeof("AT version:") - 1u)) {
+        bit = ESP8266_GMR_AT_VERSION;
+        valid = esp8266_gmr_version(line, sizeof("AT version:") - 1u, false,
+                                    &info.at_version, &suffix);
+        if (valid) {
+            marker = esp8266_gmr_marker(line, suffix);
+            info.at_version_valid = true;
+        }
+    } else if (esp8266_gmr_prefix(line, "SDK version:", sizeof("SDK version:") - 1u)) {
+        bit = ESP8266_GMR_SDK_VERSION;
+        valid = esp8266_gmr_version(line, sizeof("SDK version:") - 1u, true,
+                                    &info.sdk_version, &suffix);
+        info.sdk_version_valid = valid;
+    } else if (esp8266_gmr_prefix(line, "Bin version:", sizeof("Bin version:") - 1u)) {
+        bit = ESP8266_GMR_BIN_VERSION;
+        valid = esp8266_gmr_version(line, sizeof("Bin version:") - 1u, false,
+                                    &info.binary_version, &suffix);
+        info.binary_version_valid = valid;
+    } else if (esp8266_gmr_prefix(line, "compile time", sizeof("compile time") - 1u)) {
+        bit = ESP8266_GMR_COMPILE;
+        valid = esp8266_gmr_compile(line);
+    } else {
+        return esp8266_gmr_fail(context, ESP8266_ERROR_PROTOCOL);
+    }
+    if (!valid || (context->seen & bit)) {
+        return esp8266_gmr_fail(context, ESP8266_ERROR_PROTOCOL);
+    }
+    const size_t remaining = context->identity.capacity - context->used;
+    if (remaining < 2u || line->length > remaining - 2u) {
+        return esp8266_gmr_fail(context, ESP8266_ERROR_BUFFER_OVERFLOW);
+    }
+    for (size_t i = 0u; i < line->length; ++i) {
+        context->identity.data[context->used + i] = line->data[i];
+    }
+    context->used += line->length;
+    context->identity.data[context->used++] = (uint8_t)'\r';
+    context->identity.data[context->used++] = (uint8_t)'\n';
+    context->info = info;
+    context->esp8266_marker = marker;
+    context->seen |= bit;
+    return ESP8266_PENDING;
 }
