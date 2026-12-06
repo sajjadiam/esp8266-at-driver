@@ -48,6 +48,68 @@ static void assign(esp8266_handle_t *handle, unsigned mask, const int32_t *offse
 #endif
 }
 
+/* Independently check all physical phases, both admission owners and clock wrap. */
+static void test_physical_deadlines(const esp8266_port_t *port)
+{
+    const esp8266_physical_phase_t phases[] = {
+        ESP8266_PHYSICAL_IDLE, ESP8266_PHYSICAL_ARM_HOLD,
+        ESP8266_PHYSICAL_HOLD, ESP8266_PHYSICAL_RETIRE_RX,
+        ESP8266_PHYSICAL_RELEASE, ESP8266_PHYSICAL_ARM_SETTLE,
+        ESP8266_PHYSICAL_SETTLE, ESP8266_PHYSICAL_DONE,
+        ESP8266_PHYSICAL_CONTROL_UNKNOWN
+    };
+    const uint32_t origins[] = {0u, 1u, UINT32_MAX - 2u, UINT32_MAX};
+    const int32_t offsets[] = {-9, -1, 0, 1, 9};
+    unsigned int cases = 0u;
+    for (size_t t = 0u; t < sizeof(origins) / sizeof(origins[0]); ++t) {
+        tick = origins[t];
+        for (size_t p = 0u; p < sizeof(phases) / sizeof(phases[0]); ++p) {
+            for (unsigned int owner = 0u; owner < 2u; ++owner) {
+                for (size_t a = 0u; a < sizeof(offsets) / sizeof(offsets[0]); ++a) {
+                    for (size_t g = 0u; g < sizeof(offsets) / sizeof(offsets[0]); ++g) {
+                        esp8266_handle_t h = {
+                            .port = port, .state = ESP8266_STATE_RECOVERING
+                        };
+                        const uint32_t admission = tick + (uint32_t)offsets[a];
+                        h.start_phase = owner ? ESP8266_START_ACTIVE : ESP8266_START_FINISHED;
+                        h.start_deadline_ms = admission;
+                        h.recovery.deadline_valid = owner == 0u;
+                        h.recovery.deadline_ms = admission;
+                        h.recovery.physical_phase = phases[p];
+                        h.recovery.physical_deadline_ms = tick + (uint32_t)offsets[g];
+                        const bool guard = phases[p] == ESP8266_PHYSICAL_HOLD ||
+                            phases[p] == ESP8266_PHYSICAL_SETTLE;
+                        const int32_t earliest = guard && offsets[g] < offsets[a] ?
+                            offsets[g] : offsets[a];
+                        check(&h, ESP8266_OK, tick + (uint32_t)earliest);
+                        ++cases;
+                        /* A retained physical phase after containment is not armed. */
+                        h.state = ESP8266_STATE_FAULT;
+                        h.start_phase = ESP8266_START_FINISHED;
+                        h.recovery.deadline_valid = false;
+                        check(&h, ESP8266_ERROR_NO_DATA, 0u);
+                        ++cases;
+                    }
+                }
+            }
+        }
+    }
+    printf("PASS: %u physical deadline/containment combinations\n", cases);
+}
+
+/* Exercise the complete deadline array, including optional retry storage. */
+static void test_physical_deadline_capacity(const esp8266_port_t *port)
+{
+    esp8266_handle_t h = {.port = port, .state = ESP8266_STATE_RECOVERING};
+    const int32_t offsets[] = {9, 8, 7, 6, 5, 4};
+    tick = UINT32_MAX - 2u;
+    assign(&h, 63u, offsets);
+    h.terminal.state = ESP8266_MAILBOX_RESERVED;
+    h.recovery.physical_phase = ESP8266_PHYSICAL_HOLD;
+    h.recovery.physical_deadline_ms = tick - 1u;
+    check(&h, ESP8266_OK, tick - 1u);
+}
+
 int main(void)
 {
     esp8266_port_t port = {.required.now_ms = now};
@@ -105,6 +167,8 @@ int main(void)
     handle.transaction.phase_deadline_valid = true;
     handle.start_phase = ESP8266_START_FINISHED;
     check(&handle, ESP8266_ERROR_NO_DATA, 0u);
+    test_physical_deadlines(&port);
+    test_physical_deadline_capacity(&port);
     printf("PASS: %u scheduler combinations, immutable handle\n", combinations);
     return 0;
 }

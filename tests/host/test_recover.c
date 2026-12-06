@@ -5,7 +5,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "esp8266.h"
+#include "esp8266_recovery.h"
 
 typedef struct {
     uint32_t now;
@@ -185,6 +185,76 @@ static void test_lifecycle(void)
     handle.config.command_table.count = 1u;
     test_reject(&handle, &backend, TEST_HAS_PROFILE ? ESP8266_ERROR_INVALID_CONFIG :
                 ESP8266_ERROR_UNSUPPORTED);
+}
+
+/* Fault containment must retain actuator ownership evidence and first causal fault. */
+static void test_physical_fault_admission(void)
+{
+    const esp8266_physical_phase_t phases[] = {
+        ESP8266_PHYSICAL_IDLE, ESP8266_PHYSICAL_ARM_HOLD,
+        ESP8266_PHYSICAL_HOLD, ESP8266_PHYSICAL_RETIRE_RX,
+        ESP8266_PHYSICAL_RELEASE, ESP8266_PHYSICAL_ARM_SETTLE,
+        ESP8266_PHYSICAL_SETTLE, ESP8266_PHYSICAL_DONE,
+        ESP8266_PHYSICAL_CONTROL_UNKNOWN
+    };
+    const esp8266_fault_observation_t root = {
+        ESP8266_RX_OVERRUN, ESP8266_ERROR_DATA_LOSS, ESP8266_ERROR_SOURCE_UART
+    };
+    const esp8266_fault_observation_t failure = {
+        0u, ESP8266_ERROR_PORT, ESP8266_ERROR_SOURCE_RECOVERY
+    };
+    for (size_t p = 0u; p < sizeof(phases) / sizeof(phases[0]); ++p) {
+        for (unsigned int owner = 0u; owner < 2u; ++owner) {
+            uint8_t memory[3][32] = {{0}};
+            test_backend_t backend = {.now = 31u};
+            const esp8266_port_t port = test_port(&backend);
+            const esp8266_config_t config = recovery_config(memory);
+            esp8266_handle_t h = {0};
+            assert(esp8266_init(&h, &config, &port) == ESP8266_OK);
+            h.session_id = 7u;
+            assert(esp8266_fault_latch(&h, &root, 10u) == ESP8266_OK);
+
+            /* Synthetic admitted recovery, independent of compiled profile options. */
+            h.state = ESP8266_STATE_RECOVERING;
+            h.start_phase = owner ? ESP8266_START_ACTIVE : ESP8266_START_FINISHED;
+            h.start_deadline_ms = 50u;
+            h.recovery.method_index = 3u;
+            h.recovery.deadline_valid = owner == 0u;
+            h.recovery.deadline_ms = 50u;
+            h.recovery.physical_phase = phases[p];
+            h.recovery.physical_deadline_ms = 40u;
+            assert(esp8266_fault_latch(&h, &failure, 20u) == ESP8266_OK);
+            assert(h.state == ESP8266_STATE_FAULT && !h.synchronized);
+            assert(h.session_id == 7u && h.fault.session_id == 7u);
+            assert(h.fault.latched && h.fault.valid &&
+                   h.fault.timestamp_ms == 10u && h.fault.status == ESP8266_ERROR_DATA_LOSS &&
+                   h.fault.uart_faults == ESP8266_RX_OVERRUN);
+            assert(h.last_error == ESP8266_ERROR_PORT);
+            assert(h.recovery.physical_phase == phases[p] &&
+                   h.recovery.physical_deadline_ms == 40u);
+            assert(!h.recovery.deadline_valid && h.start_phase == ESP8266_START_FINISHED);
+            assert(backend.clock_calls == 0u && backend.io_calls == 0u);
+
+            const bool safe = phases[p] == ESP8266_PHYSICAL_IDLE ||
+                phases[p] == ESP8266_PHYSICAL_ARM_SETTLE ||
+                phases[p] == ESP8266_PHYSICAL_SETTLE ||
+                phases[p] == ESP8266_PHYSICAL_DONE;
+            if (!safe) {
+                test_reject(&h, &backend, ESP8266_ERROR_INVALID_STATE);
+                assert(esp8266_deinit(&h) == ESP8266_OK);
+                assert(h.state == ESP8266_STATE_UNINITIALIZED);
+                assert(backend.clock_calls == 0u && backend.io_calls == 0u);
+            } else if (TEST_HAS_PROFILE) {
+                assert(esp8266_recover(&h) == ESP8266_PENDING);
+                assert(h.recovery.physical_phase == ESP8266_PHYSICAL_IDLE);
+                assert(h.fault.latched && h.fault.timestamp_ms == 10u);
+                assert(backend.clock_calls == 1u && backend.io_calls == 0u);
+            } else {
+                test_reject(&h, &backend, ESP8266_ERROR_UNSUPPORTED);
+            }
+        }
+    }
+    puts("PASS: 18 physical fault/admission cases; no actuator side effects");
 }
 
 /* The admission does not need optional GPIO when only software was configured. */
@@ -426,6 +496,7 @@ static void test_notification(void)
 int main(void)
 {
     test_lifecycle();
+    test_physical_fault_admission();
     test_untrusted_software();
 #if TEST_HAS_PROFILE
     test_physical();
