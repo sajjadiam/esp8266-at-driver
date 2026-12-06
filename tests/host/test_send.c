@@ -1,0 +1,340 @@
+/** @file test_send.c
+ * @brief T04 normal-mode send execution with synthetic READY and fake backend.
+ */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "esp8266_transaction.h"
+#include "esp8266_parser.h"
+
+#if ESP8266_ENABLE_CUSTOM_AT && (ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS)
+#define NOW (UINT32_MAX - UINT32_C(2))
+#define CAPS (ESP8266_FW_BASE_AT | ESP8266_FW_NORMAL_MODE | ESP8266_FW_TCP_CLIENT | \
+              ESP8266_FW_TLS_CLIENT | ESP8266_FW_MULTI_CONNECTION)
+static const uint8_t payload[] = {0u, '>', '\r', '\n', 0xffu, 'O', 'K'};
+static const char *const stems[ESP8266_CMD_COUNT] = {[ESP8266_CMD_CIPSEND] = "AT+CIPSEND"};
+static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COUNT] = {
+    [ESP8266_CMD_CIPSEND][ESP8266_AT_SET] = {.supported = true,
+        .effects = ESP8266_AT_EFFECT_NETWORK, .completion = ESP8266_COMPLETION_PROMPT_SEND}
+};
+static const esp8266_profile_t profile = {
+    .commands = {stems, ESP8266_CMD_COUNT}, .rules = rules, .rule_count = ESP8266_CMD_COUNT,
+    .limits = {.max_command_length = 256u, .max_send_length = 2048u, .max_connections = 5u},
+    .family = ESP8266_FIRMWARE_ESP_AT, .grammar = ESP8266_GRAMMAR_ESP_AT_2_3
+};
+typedef struct {
+    esp8266_handle_t h;
+    esp8266_port_t port;
+    esp8266_connection_t links[2];
+    uint8_t line[32], command[32], rx[32], borrowed[sizeof(payload)], captured[64];
+#if ESP8266_ENABLE_TX_COPY || ESP8266_ENABLE_TX_STREAM
+    uint8_t tx[sizeof(payload)];
+#endif
+    size_t count, calls, limit, providers;
+    esp8266_io_status_t tx_status;
+    unsigned int provider_mode;
+} fixture_t;
+
+static esp8266_time_t clock_now(void *context)
+{
+    (void)context;
+    return NOW;
+}
+
+static esp8266_tx_result_t write_tx(void *context, const uint8_t *source, size_t length)
+{
+    fixture_t *f = context;
+    ++f->calls;
+    assert(f->h.tx_quiescence_required && f->h.transaction.wire_exposed);
+    const size_t n = f->tx_status == ESP8266_IO_BUSY ? 0u :
+        (f->limit < length ? f->limit : length);
+    assert(n <= sizeof(f->captured) - f->count);
+    memcpy(f->captured + f->count, source, n);
+    f->count += n;
+    return (esp8266_tx_result_t){n, f->tx_status};
+}
+
+#if ESP8266_ENABLE_TX_STREAM
+static esp8266_status_t provider(void *context, uint32_t offset,
+    esp8266_buffer_t *destination, size_t *written)
+{
+    fixture_t *f = context;
+    ++f->providers;
+    assert(offset == f->h.transaction.payload_offset);
+    assert(destination->capacity <= sizeof(payload) - offset);
+    assert(destination->capacity <= f->h.config.network.max_tx_chunk_size);
+    switch (f->provider_mode) {
+    case 1u: return ESP8266_ERROR_BUSY;
+    case 2u: *written = destination->capacity + 1u; return ESP8266_OK;
+    case 3u: return ESP8266_OK;
+    case 4u: ++destination->capacity; return ESP8266_OK;
+    case 5u: return ESP8266_ERROR_PORT;
+    case 6u: *written = 1u; return ESP8266_ERROR_BUSY;
+    case 7u: return ESP8266_PENDING;
+    case 8u: return ESP8266_ERROR_NO_DATA;
+    case 9u: return (esp8266_status_t)99;
+    default: break;
+    }
+    memcpy(destination->data, payload + (size_t)offset, destination->capacity);
+    *written = destination->capacity;
+    return ESP8266_OK;
+}
+#endif
+
+static void setup(fixture_t *f, esp8266_tx_mode_t mode)
+{
+    *f = (fixture_t){0};
+    memcpy(f->borrowed, payload, sizeof(payload));
+    f->limit = SIZE_MAX;
+    f->port.context = f;
+    f->port.required.write_tx = write_tx;
+    f->port.required.now_ms = clock_now;
+    esp8266_handle_t *h = &f->h;
+    h->port = &f->port;
+    h->profile = &profile;
+    h->state = ESP8266_STATE_READY;
+    h->synchronized = true;
+    h->session_id = 5u;
+    h->next_transaction_id = 1u;
+    h->firmware_caps = (esp8266_firmware_caps_t){CAPS, CAPS};
+    h->config.features = ESP8266_FEATURE_CUSTOM_AT;
+    h->config.workspace.line = (esp8266_buffer_t){f->line, sizeof(f->line)};
+    h->config.workspace.command = (esp8266_buffer_t){f->command, sizeof(f->command)};
+    h->config.workspace.rx_chunk = (esp8266_buffer_t){f->rx, sizeof(f->rx)};
+    h->config.timeouts = (esp8266_timeout_config_t){.tx_ms = 9u, .command_ms = 10u,
+        .prompt_ms = 11u, .send_result_ms = 12u, .overall_ms = 50u};
+    h->config.network.connections = (esp8266_connection_storage_t){f->links, 2u};
+    h->config.network.max_tx_chunk_size = 3u;
+    h->network.mode = ESP8266_CONNECTION_MODE_MULTIPLE;
+    h->network.table_valid = true;
+    f->links[0].handle = (esp8266_connection_handle_t){5u, 42u, 1u};
+    f->links[0].state = ESP8266_CONNECTION_OPEN;
+    f->links[0].role = ESP8266_ROLE_CLIENT;
+#if ESP8266_ENABLE_TCP
+    h->config.features |= ESP8266_FEATURE_TCP;
+    f->links[0].transport = ESP8266_TRANSPORT_TCP;
+#else
+    h->config.features |= ESP8266_FEATURE_TLS;
+    f->links[0].transport = ESP8266_TRANSPORT_TLS;
+#endif
+    esp8266_command_t c = {.command = {(const uint8_t *)"AT+CIPSEND=1,7", sizeof("AT+CIPSEND=1,7") - 1u},
+        .payload = {f->borrowed, sizeof(payload)}, .effects = ESP8266_AT_EFFECT_NETWORK,
+        .completion = ESP8266_COMPLETION_PROMPT_SEND, .tx_mode = mode};
+#if ESP8266_ENABLE_TX_COPY || ESP8266_ENABLE_TX_STREAM
+    h->config.workspace.tx_chunk = (esp8266_buffer_t){f->tx, sizeof(f->tx)};
+#endif
+#if ESP8266_ENABLE_TX_COPY
+    if (mode == ESP8266_TX_COPY) {
+        h->config.features |= ESP8266_FEATURE_TX_COPY;
+    }
+#endif
+#if ESP8266_ENABLE_TX_STREAM
+    if (mode == ESP8266_TX_STREAM) {
+        h->config.features |= ESP8266_FEATURE_TX_STREAM;
+        c.payload = (esp8266_const_buffer_t){0};
+        c.provider = provider;
+        c.provider_context = f;
+        c.stream_length = sizeof(payload);
+    }
+#endif
+    esp8266_transaction_id_t id;
+    assert(esp8266_submit(h, &c, &id) == ESP8266_PENDING && id == 1u);
+    assert(!f->providers && !f->calls);
+}
+
+static esp8266_transaction_decision_t response(fixture_t *f, esp8266_response_kind_t kind)
+{
+    const esp8266_response_result_t r = {.kind = kind};
+    return esp8266_transaction_send_response(&f->h, &r, NOW);
+}
+
+/* Feed actual preliminary OK and prompt through P08 and T02. */
+static void prompt_chain(fixture_t *f)
+{
+    esp8266_handle_t *h = &f->h;
+    assert(!esp8266_transaction_prompt_expected(h, NOW));
+    while (h->transaction.state == ESP8266_TRANSACTION_COMMAND_TX) {
+        assert(esp8266_transaction_command_step(h, NOW, 3u).status == ESP8266_OK);
+    }
+    assert(f->count == 16u && !memcmp(f->captured, "AT+CIPSEND=1,7\r\n", 16u));
+    assert(h->transaction.state == ESP8266_TRANSACTION_WAIT_RESPONSE);
+    assert(h->transaction.phase_deadline_ms == NOW + UINT32_C(10));
+    assert(!esp8266_transaction_prompt_expected(h, NOW));
+    assert(esp8266_transaction_prompt(h, NOW) == ESP8266_ERROR_INVALID_STATE);
+    assert(response(f, ESP8266_RESPONSE_SEND_OK).status == ESP8266_ERROR_PROTOCOL);
+    memcpy(f->rx, "\r\nOK\r\n>", 7u);
+    h->parser.chunk_length = 7u;
+    esp8266_dispatch_input_t input = {.now = NOW, .frame_ms = 9u, .max_bytes = 1u};
+    const esp8266_response_policy_t policy = {.grammar = profile.grammar};
+    while (h->parser.chunk_offset < h->parser.chunk_length) {
+        input.prompt_expected = esp8266_transaction_prompt_expected(h, NOW);
+        const esp8266_dispatch_result_t token = esp8266_parser_dispatch(&h->parser,
+            &h->config.workspace, &input);
+        assert(token.status == ESP8266_OK);
+        if (token.kind == ESP8266_PARSE_LINE) {
+            const esp8266_response_result_t r = esp8266_response_classify(&token.bytes, &policy);
+            assert(esp8266_transaction_send_response(h, &r, NOW).status == ESP8266_PENDING);
+            assert(h->transaction.state == ESP8266_TRANSACTION_WAIT_PROMPT);
+            assert(h->transaction.phase_deadline_ms == NOW + UINT32_C(11));
+        } else if (token.kind == ESP8266_PARSE_PROMPT) {
+            assert(esp8266_transaction_prompt(h, NOW) == ESP8266_OK);
+        }
+    }
+    assert(h->transaction.state == ESP8266_TRANSACTION_PAYLOAD_TX);
+    assert(h->transaction.phase_deadline_ms == NOW + UINT32_C(9));
+    assert(!esp8266_transaction_prompt_expected(h, NOW));
+    assert(esp8266_transaction_prompt(h, NOW) == ESP8266_ERROR_INVALID_STATE);
+    assert(response(f, ESP8266_RESPONSE_SEND_OK).status == ESP8266_ERROR_PROTOCOL);
+}
+
+static void test_modes(esp8266_tx_mode_t mode)
+{
+    for (size_t budget = 1u; budget <= 5u; ++budget) {
+        for (size_t accepted = 1u; accepted <= 4u; ++accepted) {
+            fixture_t f;
+            setup(&f, mode);
+            if (mode == ESP8266_TX_COPY) {
+                memset(f.borrowed, 0x55, sizeof(f.borrowed));
+            }
+            prompt_chain(&f);
+            f.limit = accepted;
+            unsigned int iterations = 0u;
+            while (f.h.transaction.state == ESP8266_TRANSACTION_PAYLOAD_TX) {
+                assert(++iterations < 30u);
+                const size_t before_calls = f.calls, before_providers = f.providers;
+                const uint32_t before = f.h.transaction.payload_offset;
+                const esp8266_io_tx_result_t r = esp8266_transaction_payload_step(&f.h, NOW, budget);
+                assert(r.status == ESP8266_OK || r.status == ESP8266_PENDING);
+                assert(f.calls - before_calls + f.providers - before_providers == 1u);
+                assert(r.accepted <= budget && r.accepted <= 3u);
+                assert(f.h.transaction.payload_offset == before + r.accepted);
+            }
+            assert(f.h.transaction.state == ESP8266_TRANSACTION_WAIT_SEND_RESULT);
+            assert(f.count == 16u + sizeof(payload));
+            assert(!memcmp(f.captured + 16u, payload, sizeof(payload)));
+            assert(f.h.transaction.phase_deadline_ms == NOW + UINT32_C(12));
+            assert(f.h.transaction.overall_deadline_ms == NOW + UINT32_C(50));
+            const esp8266_transaction_decision_t d = response(&f, ESP8266_RESPONSE_SEND_OK);
+            assert(d.status == ESP8266_OK && d.outcome == ESP8266_OUTCOME_SUCCEEDED);
+            assert(response(&f, ESP8266_RESPONSE_SEND_FAIL).status == ESP8266_ERROR_SEND_FAILED);
+            assert(response(&f, ESP8266_RESPONSE_OK).status == ESP8266_ERROR_PROTOCOL);
+            assert(f.h.terminal.state == ESP8266_MAILBOX_RESERVED && f.h.tx_quiescence_required);
+        }
+    }
+}
+
+static void test_rejections(void)
+{
+    for (unsigned int i = 0u; i < 10u; ++i) {
+        fixture_t f;
+        setup(&f, ESP8266_TX_BORROWED);
+        esp8266_status_t expected = ESP8266_ERROR_CONNECTION_LOST;
+        switch (i) {
+        case 0u: ++f.links[0].handle.generation; break;
+        case 1u: ++f.links[0].handle.session_id; break;
+        case 2u: f.links[0].state = ESP8266_CONNECTION_CLOSED; break;
+        case 3u: f.links[0].rx_data_lost = true; break;
+        case 4u: f.h.network.table_valid = false; break;
+        case 5u: f.links[1] = f.links[0]; break;
+        case 6u: f.h.firmware_caps.known = 0u; break;
+        case 7u: f.h.transaction.cancel_requested = true; expected = ESP8266_ERROR_CANCELED; break;
+        case 8u: f.h.transaction.phase_deadline_ms = NOW; expected = ESP8266_ERROR_TIMEOUT; break;
+        default: f.h.config.network.max_tx_chunk_size = 0u;
+            expected = ESP8266_ERROR_INVALID_STATE; break;
+        }
+        assert(esp8266_transaction_command_step(&f.h, NOW, 8u).status == expected);
+        assert(!f.calls);
+    }
+    fixture_t f;
+    setup(&f, ESP8266_TX_BORROWED);
+    prompt_chain(&f);
+    const size_t before = f.calls;
+    ++f.links[0].handle.generation;
+    assert(esp8266_transaction_payload_step(&f.h, NOW, 3u).status == ESP8266_ERROR_CONNECTION_LOST);
+    assert(f.calls == before);
+    --f.links[0].handle.generation;
+    f.tx_status = ESP8266_IO_BUSY;
+    assert(esp8266_transaction_payload_step(&f.h, NOW, 3u).status == ESP8266_ERROR_BUSY);
+    assert(!f.h.transaction.payload_offset);
+    f.tx_status = ESP8266_IO_ERROR;
+    assert(esp8266_transaction_payload_step(&f.h, NOW, 3u).status == ESP8266_ERROR_UART);
+    assert(f.h.transaction.payload_offset == 3u && f.h.transaction.state == ESP8266_TRANSACTION_PAYLOAD_TX);
+    assert(f.h.tx_quiescence_required);
+}
+
+static void test_payload_guards(void)
+{
+    fixture_t f;
+    setup(&f, ESP8266_TX_BORROWED);
+    prompt_chain(&f);
+    const size_t calls = f.calls;
+    esp8266_handle_t *h = &f.h;
+    assert(esp8266_transaction_payload_step(h, NOW, 0u).status == ESP8266_ERROR_NO_DATA);
+    ++h->parser.chunk_length;
+    assert(esp8266_transaction_payload_step(h, NOW, 3u).status == ESP8266_ERROR_BUSY);
+    --h->parser.chunk_length;
+    h->transaction.cancel_requested = true;
+    assert(esp8266_transaction_payload_step(h, NOW, 3u).status == ESP8266_ERROR_CANCELED);
+    h->transaction.cancel_requested = false;
+    assert(esp8266_transaction_payload_step(h, NOW + UINT32_C(9), 3u).status ==
+        ESP8266_ERROR_TIMEOUT);
+    const esp8266_response_result_t closed = {.kind = ESP8266_RESPONSE_CLOSED,
+        .link_id = 1u, .link_id_valid = true};
+    assert(esp8266_transaction_send_response(h, &closed, NOW).status ==
+        ESP8266_ERROR_CONNECTION_LOST);
+    assert(response(&f, ESP8266_RESPONSE_ERROR).outcome == ESP8266_OUTCOME_UNKNOWN);
+    assert(f.calls == calls && !h->transaction.payload_offset);
+}
+
+#if ESP8266_ENABLE_TX_STREAM
+static void test_provider_errors(void)
+{
+    for (unsigned int i = 1u; i <= 9u; ++i) {
+        fixture_t f;
+        setup(&f, ESP8266_TX_STREAM);
+        prompt_chain(&f);
+        const size_t calls = f.calls;
+        f.provider_mode = i;
+        assert(esp8266_transaction_payload_step(&f.h, NOW, 0u).status == ESP8266_ERROR_NO_DATA);
+        assert(!f.providers);
+        assert(esp8266_transaction_payload_step(&f.h, NOW, 3u).status ==
+            (i == 1u ? ESP8266_ERROR_BUSY : ESP8266_ERROR_PORT));
+        assert(f.providers == 1u && f.calls == calls && !f.h.transaction.payload_offset);
+    }
+    fixture_t f;
+    setup(&f, ESP8266_TX_STREAM);
+    prompt_chain(&f);
+    assert(esp8266_transaction_payload_step(&f.h, NOW, 3u).status == ESP8266_PENDING);
+    f.tx_status = ESP8266_IO_BUSY;
+    assert(esp8266_transaction_payload_step(&f.h, NOW, 2u).status == ESP8266_ERROR_BUSY);
+    assert(f.providers == 1u && f.h.transaction.tx_chunk_offset == 0u);
+    f.tx_status = ESP8266_IO_OK;
+    assert(esp8266_transaction_payload_step(&f.h, NOW, 2u).accepted == 2u);
+    assert(f.providers == 1u && f.h.transaction.tx_chunk_offset == 2u);
+    assert(esp8266_transaction_payload_step(&f.h, NOW, 2u).accepted == 1u);
+    assert(f.providers == 1u);
+    assert(esp8266_transaction_payload_step(&f.h, NOW, 2u).status == ESP8266_PENDING);
+    assert(f.providers == 2u);
+}
+#endif
+#endif
+
+int main(void)
+{
+#if ESP8266_ENABLE_CUSTOM_AT && (ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS)
+    test_modes(ESP8266_TX_BORROWED);
+    test_rejections();
+    test_payload_guards();
+#if ESP8266_ENABLE_TX_COPY
+    test_modes(ESP8266_TX_COPY);
+#endif
+#if ESP8266_ENABLE_TX_STREAM
+    test_modes(ESP8266_TX_STREAM);
+    test_provider_errors();
+#endif
+    puts("T04 PASS: actual submit, prompt chain, send modes, target and provider failures");
+#else
+    puts("T04 excluded: public admission or TCP/TLS disabled");
+#endif
+    return 0;
+}

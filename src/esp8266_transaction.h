@@ -1,6 +1,6 @@
 /**
  * @file esp8266_transaction.h
- * @brief Internal standard command execution primitives (T03).
+ * @brief Internal command and normal-mode send execution primitives (T03/T04).
  * @note Serialized owner only; no terminal publication or public process executor.
  */
 #ifndef ESP8266_TRANSACTION_H
@@ -16,7 +16,7 @@ typedef struct {
 } esp8266_transaction_decision_t;
 
 /**
- * @brief Offer one bounded prefix of an admitted standard command.
+ * @brief Offer one bounded prefix of an admitted standard or qualified send command.
  * @param[in,out] handle Current READY session with reserved mailbox.
  * @param[in] now Fresh monotonic time, sampled after RX fault observation and parser guard.
  * @param[in] max_bytes Remaining TX byte budget.
@@ -25,7 +25,7 @@ typedef struct {
  * @details Accounts accepted bytes even on UART error. Preserves overall deadline,
  *     exposure and quiescence. Never offers bytes after cancellation or expiry.
  *     Retained RX or incomplete framing defers TX; caller drains/guards RX first.
- * @warning Only OK_ERROR completion is supported here. Caller must immediately
+ * @warning PROMPT_SEND is supported only with a requalified TCP/TLS target. Caller must immediately
  *     handle errors other than BUSY/NO_DATA; no automatic retry after errors.
  *     Check time and faults again after callback before further protocol work.
  */
@@ -51,5 +51,54 @@ esp8266_transaction_decision_t esp8266_transaction_response(
     const esp8266_response_result_t *response,
     esp8266_time_t now
 );
+
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+/**
+ * @brief Qualify one fresh classified line during a normal-mode send.
+ * @param[in,out] handle Current READY session with reserved mailbox.
+ * @param[in] response Fresh classified LINE from the dispatcher.
+ * @param[in] now Fresh time after RX observation and guard.
+ * @return PENDING after preliminary OK (enters WAIT_PROMPT) or ordinary information/URC;
+ *     a final candidate or an error otherwise. No mailbox publication.
+ * @warning Dispatch connection/session URCs before any further TX. Never retry an error.
+ *     A failure candidate alone does not establish a safe command boundary.
+ */
+esp8266_transaction_decision_t esp8266_transaction_send_response(
+    esp8266_handle_t *handle,
+    const esp8266_response_result_t *response,
+    esp8266_time_t now
+);
+/**
+ * @brief Compute one-shot parser permission from the qualified WAIT_PROMPT phase.
+ * @param[in] handle Current owner instance.
+ * @param[in] now Fresh time after RX observation and guard.
+ * @return True only at a clean token boundary with a live target and unexpired operation.
+ */
+bool esp8266_transaction_prompt_expected(const esp8266_handle_t *handle, esp8266_time_t now);
+/**
+ * @brief Consume a fresh authorized PROMPT token, transitioning to PAYLOAD_TX.
+ * @param[in,out] handle Current owner instance.
+ * @param[in] now Fresh time after RX observation and guard.
+ * @return OK on transition; error without transition otherwise.
+ * @warning Only call for a fresh PROMPT token; not an independent proof of receipt.
+ */
+esp8266_status_t esp8266_transaction_prompt(esp8266_handle_t *handle, esp8266_time_t now);
+/**
+ * @brief Produce or offer one bounded payload prefix, never both in the same step.
+ * @param[in,out] handle Current owner with reserved send in PAYLOAD_TX.
+ * @param[in] now Fresh time after RX observation and guard.
+ * @param[in] max_bytes Remaining TX byte budget.
+ * @return PENDING/0 when stream staging was filled, OK with accepted bytes, BUSY or
+ *     NO_DATA for no progress, or an error. On final successful acceptance enter
+ *     WAIT_SEND_RESULT. No clock, waiting, publication or implicit retry.
+ * @warning Reobserve faults/time before every invocation, especially after provider
+ *     return. Preserve staging on BUSY. Never send new AT text on post-prompt errors.
+ */
+esp8266_io_tx_result_t esp8266_transaction_payload_step(
+    esp8266_handle_t *handle,
+    esp8266_time_t now,
+    size_t max_bytes
+);
+#endif
 
 #endif /* ESP8266_TRANSACTION_H */
