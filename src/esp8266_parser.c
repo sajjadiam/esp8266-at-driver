@@ -405,3 +405,208 @@ esp8266_status_t esp8266_parser_binary_discard(esp8266_parser_context_t *parser)
     parser->state = ESP8266_PARSER_DISCARD_BINARY;
     return ESP8266_OK;
 }
+
+/* P06 retained header bounds exclude the terminal LF or comma. */
+enum {
+    ESP8266_PENDING_HEADER_MAX = 21,
+    ESP8266_RECVDATA_PREFIX_LENGTH = sizeof("+CIPRECVDATA") - 1u,
+    ESP8266_RECVDATA_HEADER_MAX = 77
+};
+
+/* Restore a complete header boundary with no outstanding binary payload. */
+static void esp8266_header_complete_empty(esp8266_parser_context_t *parser)
+{
+    parser->line_length = 0u;
+    parser->frame_length = 0u;
+    parser->frame_remaining = 0u;
+    parser->frame_deadline_ms = 0u;
+    parser->frame_deadline_valid = false;
+    parser->cr_pending = false;
+    parser->header_quoted = false;
+    parser->state = ESP8266_PARSER_TEXT;
+}
+
+/* Decode only the notification grammar; never establish a payload frame. */
+static esp8266_ipd_result_t esp8266_pending_finish(
+    esp8266_parser_context_t *parser,
+    const esp8266_buffer_t *line,
+    const esp8266_pending_grammar_t *grammar,
+    uint8_t byte
+)
+{
+    const esp8266_ipd_grammar_t fields = {
+        .max_frame_length = grammar->max_pending_length,
+        .max_link_id = grammar->max_link_id, .multiple = grammar->multiple
+    };
+    esp8266_header_cursor_t cursor = {
+        .data = line->data, .length = parser->line_length, .offset = ESP8266_IPD_PREFIX_LENGTH
+    };
+    esp8266_ipd_result_t result = {0};
+    if (byte != (uint8_t)'\n' || !esp8266_header_ipd_decode(&cursor, &fields, &result)) {
+        return esp8266_ipd_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+    }
+    esp8266_header_complete_empty(parser);
+    result.kind = ESP8266_PARSE_PENDING_DATA;
+    return result;
+}
+
+/* =========================================================================
+ * Internal P06: esp8266_parser_pending_step
+ * ========================================================================= */
+
+esp8266_ipd_result_t esp8266_parser_pending_step(
+    esp8266_parser_context_t *parser,
+    const esp8266_buffer_t *line,
+    const esp8266_pending_grammar_t *grammar,
+    uint8_t byte
+)
+{
+    if (!parser || !line || !line->data || !line->capacity || !grammar) {
+        return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_INVALID_ARG};
+    }
+    if (parser->state != ESP8266_PARSER_HEADER) {
+        return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_BLOCKED};
+    }
+    if (parser->line_length < ESP8266_IPD_PREFIX_LENGTH ||
+        parser->line_length > line->capacity || parser->header_quoted ||
+        parser->frame_remaining || parser->line_length > ESP8266_PENDING_HEADER_MAX) {
+        return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_INVALID_ARG};
+    }
+    if (!esp8266_parser_prefix(line, ESP8266_IPD_PREFIX_LENGTH, "+IPD",
+                               ESP8266_IPD_PREFIX_LENGTH)) {
+        return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_BLOCKED};
+    }
+    if (parser->cr_pending) {
+        return esp8266_pending_finish(parser, line, grammar, byte);
+    }
+    if (byte == (uint8_t)'\r') {
+        parser->cr_pending = true;
+        return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_MORE};
+    }
+    if (byte != (uint8_t)',' && (byte < UINT8_C(0x30) || byte > UINT8_C(0x39))) {
+        return esp8266_ipd_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+    }
+    if (parser->line_length == line->capacity ||
+        parser->line_length == ESP8266_PENDING_HEADER_MAX) {
+        return esp8266_ipd_lose(parser, ESP8266_PARSE_LINE_OVERFLOW);
+    }
+    line->data[parser->line_length++] = byte;
+    return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_MORE};
+}
+
+/* Decode the response fields only at the qualified final comma. */
+static esp8266_ipd_result_t esp8266_recvdata_finish(
+    esp8266_parser_context_t *parser,
+    const esp8266_buffer_t *line,
+    const esp8266_recvdata_grammar_t *grammar
+)
+{
+    esp8266_header_cursor_t cursor = {
+        .data = line->data, .length = parser->line_length,
+        .offset = ESP8266_RECVDATA_PREFIX_LENGTH
+    };
+    esp8266_ipd_result_t result = {.link_id = grammar->link_id};
+    if (!esp8266_header_expect(&cursor, (uint8_t)':') ||
+        !esp8266_header_decimal(&cursor, grammar->max_actual_length, 10u, &result.length) ||
+        (grammar->remote_info && !esp8266_header_remote(&cursor, &result)) ||
+        cursor.offset != cursor.length) {
+        return esp8266_ipd_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+    }
+    if (!result.length) {
+        esp8266_header_complete_empty(parser);
+    } else {
+        parser->line_length = 0u;
+        parser->header_quoted = false;
+        parser->frame_length = result.length;
+        parser->frame_remaining = result.length;
+        parser->state = ESP8266_PARSER_BINARY;
+    }
+    result.kind = ESP8266_PARSE_FRAME_START;
+    return result;
+}
+
+/* A qualified remote header has two stored commas; commas inside IP are invalid. */
+static bool esp8266_recvdata_final_comma(
+    const esp8266_parser_context_t *parser,
+    const esp8266_buffer_t *line,
+    const esp8266_recvdata_grammar_t *grammar
+)
+{
+    if (!grammar->remote_info) {
+        return true;
+    }
+    size_t commas = 0u;
+    for (size_t i = ESP8266_RECVDATA_PREFIX_LENGTH; i < parser->line_length; ++i) {
+        if (line->data[i] == (uint8_t)',') {
+            ++commas;
+        }
+    }
+    return commas >= 2u;
+}
+
+/* Reject delimiter ambiguity; only quoted IP may contain additional colons. */
+static bool esp8266_recvdata_byte_valid(
+    const esp8266_parser_context_t *parser,
+    const esp8266_recvdata_grammar_t *grammar,
+    uint8_t byte
+)
+{
+    if (parser->line_length == ESP8266_RECVDATA_PREFIX_LENGTH) {
+        return byte == (uint8_t)':';
+    }
+    if (parser->header_quoted) {
+        return byte == (uint8_t)'"' || esp8266_header_address_byte(byte);
+    }
+    return (byte >= UINT8_C(0x30) && byte <= UINT8_C(0x39)) ||
+        byte == (uint8_t)',' || (grammar->remote_info && byte == (uint8_t)'"');
+}
+
+/* =========================================================================
+ * Internal P06: esp8266_parser_recvdata_step
+ * ========================================================================= */
+
+esp8266_ipd_result_t esp8266_parser_recvdata_step(
+    esp8266_parser_context_t *parser,
+    const esp8266_buffer_t *line,
+    const esp8266_recvdata_grammar_t *grammar,
+    uint8_t byte
+)
+{
+    if (!parser || !line || !line->data || !line->capacity || !grammar) {
+        return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_INVALID_ARG};
+    }
+    if (parser->state != ESP8266_PARSER_HEADER) {
+        return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_BLOCKED};
+    }
+    if (parser->line_length < ESP8266_RECVDATA_PREFIX_LENGTH ||
+        parser->line_length > line->capacity || parser->cr_pending ||
+        parser->frame_remaining || parser->line_length > ESP8266_RECVDATA_HEADER_MAX) {
+        return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_INVALID_ARG};
+    }
+    if (!esp8266_parser_prefix(line, ESP8266_RECVDATA_PREFIX_LENGTH, "+CIPRECVDATA",
+                               ESP8266_RECVDATA_PREFIX_LENGTH)) {
+        return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_BLOCKED};
+    }
+    if (!grammar->response_expected) {
+        return esp8266_ipd_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+    }
+    if (!grammar->max_actual_length || grammar->max_actual_length > INT32_MAX) {
+        return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_INVALID_ARG};
+    }
+    if (!esp8266_recvdata_byte_valid(parser, grammar, byte)) {
+        return esp8266_ipd_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+    }
+    if (byte == (uint8_t)',' && !parser->header_quoted &&
+        esp8266_recvdata_final_comma(parser, line, grammar)) {
+        return esp8266_recvdata_finish(parser, line, grammar);
+    }
+    if (parser->line_length == line->capacity ||
+        parser->line_length == ESP8266_RECVDATA_HEADER_MAX) {
+        return esp8266_ipd_lose(parser, ESP8266_PARSE_LINE_OVERFLOW);
+    }
+    if (byte == (uint8_t)'"') {
+        parser->header_quoted = !parser->header_quoted;
+    }
+    line->data[parser->line_length++] = byte;
+    return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_MORE};
+}
