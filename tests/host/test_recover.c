@@ -78,12 +78,12 @@ static esp8266_port_t test_port(test_backend_t *backend)
             .set_reset_asserted = test_control, .set_enabled = test_control,
             .set_powered = test_control, .query_tx_idle = test_idle,
             .request_abort = test_idle, .retire_rx = test_idle,
-            .qualify_boot = test_idle
+            .qualify_boot = test_idle, .prepare_software_reset = test_idle
         },
         .timing = {1u, 1u, 1u, 1u},
         .capabilities = ESP8266_HW_RESET | ESP8266_HW_ENABLE | ESP8266_HW_POWER |
                         ESP8266_HW_TX_QUIESCENCE | ESP8266_HW_ABORT | ESP8266_HW_RX_RETIREMENT |
-                        ESP8266_HW_BOOT_QUALIFICATION
+                        ESP8266_HW_BOOT_QUALIFICATION | ESP8266_HW_SOFTWARE_RESET_EPOCH
     };
 }
 
@@ -396,11 +396,13 @@ static void test_software_only(void)
 {
     uint8_t memory[3][32] = {{0}};
     const uint32_t caps = ESP8266_FW_BASE_AT | ESP8266_FW_NORMAL_MODE;
-    for (unsigned int mode = 0u; mode < 9u; ++mode) {
+    for (unsigned int mode = 0u; mode < 12u; ++mode) {
         test_backend_t backend = {0};
         esp8266_port_t port = test_port(&backend);
-        port.optional = (esp8266_optional_ops_t){0};
-        port.capabilities = 0u;
+        port.optional = (esp8266_optional_ops_t){.query_tx_idle = test_idle,
+            .qualify_boot = test_idle, .prepare_software_reset = test_idle};
+        port.capabilities = ESP8266_HW_TX_QUIESCENCE | ESP8266_HW_BOOT_QUALIFICATION |
+            ESP8266_HW_SOFTWARE_RESET_EPOCH;
         esp8266_config_t config = recovery_config(memory);
         config.recovery.method_count = 1u;
         esp8266_handle_t handle = {0};
@@ -433,6 +435,9 @@ static void test_software_only(void)
         case 6u: handle.firmware_caps.supported = ESP8266_FW_BASE_AT; break;
         case 7u: profile.limits.max_command_length = 7u; break;
         case 8u: profile.rule_count = (size_t)ESP8266_CMD_RST; break;
+        case 9u: port.capabilities &= ~ESP8266_HW_SOFTWARE_RESET_EPOCH; break;
+        case 10u: port.capabilities &= ~ESP8266_HW_TX_QUIESCENCE; break;
+        case 11u: port.capabilities &= ~ESP8266_HW_BOOT_QUALIFICATION; break;
         default: assert(false); break;
         }
         if (mode == 0u) {

@@ -81,8 +81,10 @@ typedef struct {
 #define ESP8266_HW_RX_RETIREMENT (UINT32_C(1) << 9)
 /** @brief Qualify the current physical boot and normal command boundary. */
 #define ESP8266_HW_BOOT_QUALIFICATION (UINT32_C(1) << 10)
+/** @brief Arm a fresh software-reset boot observation epoch. */
+#define ESP8266_HW_SOFTWARE_RESET_EPOCH (UINT32_C(1) << 11)
 /** @brief All defined hardware bits, including build-disabled operations. */
-#define ESP8266_HW_ALL UINT32_C(0x7ff)
+#define ESP8266_HW_ALL UINT32_C(0xfff)
 
 /* Sticky fault bits, reported atomically with the observed RX result. */
 /** @brief RX byte loss or unknown stream gap. */
@@ -233,7 +235,10 @@ typedef esp8266_io_status_t (*esp8266_port_retire_rx_t)(void *context);
  * @return OK only when firmware startup, normal AT command mode and a clean command
  *     RX boundary are established; BUSY while evidence is incomplete; ERROR on failure,
  *     an RX fault or ambiguous mode.
- * @pre Physical control released and supply guard complete; old TX/RX retired.
+ * @pre Physical control released and supply guard complete, old TX/RX retired; or
+ *     software-reset epoch armed, complete AT+RST accepted, and reset TX retired.
+ *     In the software case, consume only attributable reset response/boot traffic;
+ *     prove a new boot since epoch arming, not merely an old OK or ready.
  * @details Application/backend owns board-specific provisioning and boot observation.
  *     May consume bounded boot-only traffic until the boundary is established. Must
  *     preserve subsequent command-stream bytes/faults and never silently discard faults.
@@ -243,6 +248,20 @@ typedef esp8266_io_status_t (*esp8266_port_retire_rx_t)(void *context);
  *     Must qualify the current boot, never reuse evidence from an earlier epoch.
  */
 typedef esp8266_io_status_t (*esp8266_port_qualify_boot_t)(void *context);
+
+/**
+ * @brief Arm software-reset observation before the first AT+RST byte is offered.
+ * @return OK on a fresh epoch with old RX boundary proven; BUSY if not yet safe;
+ *     ERROR on fault, ambiguity or inability to qualify.
+ * @details Nonblocking, no TX, reset, actuator action, or destructive RX flush.
+ *     Do not consume command-stream data or hide UART faults. On OK retain new
+ *     reset/boot evidence until qualify_boot observes it, even if reboot occurs
+ *     before TX retirement. Normal read_rx remains usable through command TX;
+ *     after complete command acceptance qualify_boot owns reset/boot traffic.
+ *     No assumption that elapsed time or a stale ready token proves reboot.
+ *     Re-arming after a fault/physical recovery must invalidate abandoned epochs.
+ */
+typedef esp8266_io_status_t (*esp8266_port_prepare_software_reset_t)(void *context);
 
 /** @brief Optional operations; the capability mask authorizes their use. */
 typedef struct {
@@ -260,6 +279,7 @@ typedef struct {
     esp8266_port_has_rx_work_t has_rx_work; /**< Non-consuming service hint. */
     esp8266_port_retire_rx_t retire_rx; /**< Establish RX epoch boundary. */
     esp8266_port_qualify_boot_t qualify_boot; /**< Establish post-boot command boundary. */
+    esp8266_port_prepare_software_reset_t prepare_software_reset; /**< Arm new reset observation. */
 } esp8266_optional_ops_t;
 
 /**

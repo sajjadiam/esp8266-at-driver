@@ -1238,6 +1238,15 @@ typedef enum {
     ESP8266_BOOT_QUALIFIED, /**< Boundary proven; profile/session still unqualified. */
     ESP8266_BOOT_FAILED /**< Qualification failed; fault containment required. */
 } esp8266_boot_phase_t;
+/** @brief Software reset transport, independent of physical actuator ownership. */
+typedef enum {
+    ESP8266_SOFT_RESET_IDLE = 0,
+    ESP8266_SOFT_RESET_ARM,
+    ESP8266_SOFT_RESET_TX,
+    ESP8266_SOFT_RESET_RETIRE_TX,
+    ESP8266_SOFT_RESET_DONE,
+    ESP8266_SOFT_RESET_FAILED
+} esp8266_soft_reset_phase_t;
 /** @brief Internal AT bootstrap probe phases; not a public transaction. */
 typedef enum {
     ESP8266_AT_PROBE_IDLE = 0, /**< Await admission to the probe. */
@@ -1278,6 +1287,8 @@ typedef struct {
     esp8266_time_t physical_deadline_ms; /**< Mutually exclusive physical/boot/probe guard. */
     esp8266_physical_phase_t physical_phase; /**< Physical execution phase. */
     esp8266_boot_phase_t boot_phase; /**< Pre-probe qualification phase. */
+    esp8266_soft_reset_phase_t software_phase; /**< Software reset transport. */
+    uint8_t software_offset; /**< Definitely accepted reset prefix, 0..8. */
     esp8266_at_probe_phase_t at_probe_phase; /**< Internal AT probe phase. */
     uint8_t at_probe_offset; /**< Definitely accepted AT prefix, 0..4. */
     bool at_probe_echo_seen; /**< At most one canonical AT echo. */
@@ -1449,7 +1460,8 @@ esp8266_status_t esp8266_start(esp8266_handle_t *handle);
  * @details Admission only in READY, FAULT or UNSYNCHRONIZED. Reject active operations and
  *     unread terminal results. Select the first eligible method in the immutable policy.
  *     Software reset requires a previously synchronized READY command boundary, retired TX,
- *     a qualified AT+RST execute rule and exact stem; physical recovery requires its declared
+ *     a qualified AT+RST execute rule and exact stem, independent TX retirement,
+ *     software-reset epoch preparation and boot qualification callbacks. Physical recovery requires its declared
  *     actuator, TX quiescence, RX retirement and boot qualification capabilities.
  *     Require an available bootstrap and profile.
  *     A held or uncertain actuator after fault requires explicit board restoration before reinit;
@@ -2089,8 +2101,11 @@ esp8266_status_t esp8266_next_deadline(const esp8266_handle_t *handle, esp8266_t
  *     is supplied; overflow is fatal. Idle TX retirement requires independent port
  *     evidence; UART-only ports without this capability retain uncertainty and cannot
  *     admit another public command under the existing admission contract.
- *     Software reset, abort request, retries and auto recovery remain unintegrated.
- *     FAULT and UNSYNCHRONIZED are idle. A selected software reset fails closed.
+ *     Software reset uses a fresh backend epoch, bounded AT+RST TX and retirement,
+ *     then boot/AT/GMR qualification. Pre-completion RX traffic fails closed (echo
+ *     must be disabled for partial reset TX); no automatic reset retry or RX flush.
+ *     Abort request, retries and auto recovery remain unintegrated. FAULT and
+ *     UNSYNCHRONIZED are idle.
  *     Invalid arguments/lifecycle leave work unchanged. Backend clock/callbacks and
  *     configured profile/line/connection bounds must satisfy the service contract.
  * @param[in,out] handle Initialized owner instance unless specified.

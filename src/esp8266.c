@@ -101,7 +101,8 @@ static bool esp8266_port_valid(const esp8266_port_t *port)
         ((caps & ESP8266_HW_TX_QUIESCENCE) && !ops->query_tx_idle) ||
         ((caps & ESP8266_HW_RX_NOTIFICATION) && !ops->has_rx_work) ||
         ((caps & ESP8266_HW_RX_RETIREMENT) && !ops->retire_rx) ||
-        ((caps & ESP8266_HW_BOOT_QUALIFICATION) && !ops->qualify_boot)) {
+        ((caps & ESP8266_HW_BOOT_QUALIFICATION) && !ops->qualify_boot) ||
+        ((caps & ESP8266_HW_SOFTWARE_RESET_EPOCH) && !ops->prepare_software_reset)) {
         return false;
     }
 #if ESP8266_ENABLE_BOOT_MANAGEMENT
@@ -851,10 +852,19 @@ static bool esp8266_recovery_boundary_valid(const esp8266_handle_t *handle)
 }
 
 /* Do not infer reset support from a command name or mix sparse command tables. */
-static bool esp8266_recovery_software_valid(const esp8266_handle_t *handle)
+static bool esp8266_software_port_valid(const esp8266_port_t *port)
+{
+    const uint32_t required = ESP8266_HW_TX_QUIESCENCE |
+        ESP8266_HW_BOOT_QUALIFICATION | ESP8266_HW_SOFTWARE_RESET_EPOCH;
+    return (port->capabilities & required) == required &&
+        port->optional.query_tx_idle && port->optional.qualify_boot &&
+        port->optional.prepare_software_reset;
+}
+
+static bool esp8266_software_profile_valid(const esp8266_handle_t *handle)
 {
     const esp8266_profile_t *profile = handle->profile;
-    if (!esp8266_recovery_boundary_valid(handle) || !profile || !profile->rules ||
+    if (!profile || !profile->rules ||
         profile->rule_count <= (size_t)ESP8266_CMD_RST ||
         profile->limits.max_command_length < sizeof("AT+RST\r\n") - 1u) {
         return false;
@@ -879,6 +889,12 @@ static bool esp8266_recovery_software_valid(const esp8266_handle_t *handle)
     /* Until the built-in profile supplies a qualified table, fail closed. */
     return table->entries && table->count > (size_t)ESP8266_CMD_RST &&
         esp8266_bootstrap_stem_valid(table->entries[ESP8266_CMD_RST], "AT+RST");
+}
+
+static bool esp8266_recovery_software_valid(const esp8266_handle_t *handle)
+{
+    return esp8266_recovery_boundary_valid(handle) &&
+        esp8266_software_port_valid(handle->port) && esp8266_software_profile_valid(handle);
 }
 
 /* Select the first eligible policy entry; re-evaluate later attempts in process. */
@@ -2871,7 +2887,11 @@ static size_t esp8266_deadline_collect(
     if ((handle->state == ESP8266_STATE_RECOVERING &&
          (handle->recovery.physical_phase == ESP8266_PHYSICAL_HOLD ||
           handle->recovery.physical_phase == ESP8266_PHYSICAL_SETTLE ||
-          (handle->recovery.physical_phase == ESP8266_PHYSICAL_DONE &&
+          handle->recovery.software_phase == ESP8266_SOFT_RESET_ARM ||
+          handle->recovery.software_phase == ESP8266_SOFT_RESET_TX ||
+          handle->recovery.software_phase == ESP8266_SOFT_RESET_RETIRE_TX ||
+          ((handle->recovery.physical_phase == ESP8266_PHYSICAL_DONE ||
+            handle->recovery.software_phase == ESP8266_SOFT_RESET_DONE) &&
            handle->recovery.boot_phase == ESP8266_BOOT_WAIT))) ||
         ((handle->state == ESP8266_STATE_PROBING ||
           handle->state == ESP8266_STATE_RECOVERING) &&
@@ -3243,17 +3263,41 @@ esp8266_status_t esp8266_recovery_physical_step(
  * Internal T08C1: qualify current physical boot before probing
  * ========================================================================= */
 
+static bool esp8266_reset_boundary_done(const esp8266_recovery_context_t *r)
+{
+    return r->physical_phase == ESP8266_PHYSICAL_DONE ||
+        r->software_phase == ESP8266_SOFT_RESET_DONE;
+}
+
 esp8266_status_t esp8266_recovery_boot_step(
     esp8266_handle_t *h,
     esp8266_time_t now
 )
 {
-    const esp8266_status_t status = esp8266_recovery_tx_check(h, now);
+    const bool software = h && h->recovery.software_phase == ESP8266_SOFT_RESET_DONE;
+    esp8266_status_t status;
+    if (software) {
+        const esp8266_recovery_config_t *policy = &h->config.recovery;
+        if (!h->port || h->state != ESP8266_STATE_RECOVERING || h->synchronized ||
+            h->parser.state != ESP8266_PARSER_LOST ||
+            h->terminal.state != ESP8266_MAILBOX_EMPTY ||
+            h->transaction.state != ESP8266_TRANSACTION_IDLE ||
+            !h->recovery.deadline_valid || !policy->methods ||
+            h->recovery.method_index >= policy->method_count ||
+            policy->methods[h->recovery.method_index] != ESP8266_RECOVERY_SOFTWARE ||
+            !esp8266_software_port_valid(h->port) || h->recovery.software_offset != 8u) {
+            return ESP8266_ERROR_INVALID_STATE;
+        }
+        status = esp8266_pending_due(now, h->recovery.deadline_ms, true) ?
+            ESP8266_ERROR_TIMEOUT : ESP8266_OK;
+    } else {
+        status = esp8266_recovery_tx_check(h, now);
+    }
     if (status != ESP8266_OK) {
         return status;
     }
     esp8266_recovery_context_t *r = &h->recovery;
-    if (r->physical_phase != ESP8266_PHYSICAL_DONE || h->tx_quiescence_required ||
+    if (!esp8266_reset_boundary_done(r) || h->tx_quiescence_required ||
         (r->boot_phase != ESP8266_BOOT_IDLE && r->boot_phase != ESP8266_BOOT_WAIT)) {
         return ESP8266_ERROR_INVALID_STATE;
     }
@@ -3326,7 +3370,7 @@ static esp8266_status_t esp8266_probe_check(const esp8266_handle_t *h, bool gmr)
         }
     } else if (h->state == ESP8266_STATE_RECOVERING) {
         if ((!start && !r->deadline_valid) ||
-            r->physical_phase != ESP8266_PHYSICAL_DONE ||
+            !esp8266_reset_boundary_done(r) ||
             r->boot_phase != ESP8266_BOOT_QUALIFIED) {
             return ESP8266_ERROR_INVALID_STATE;
         }
@@ -3930,7 +3974,7 @@ esp8266_status_t esp8266_bootstrap_profile_match(
         }
     } else if (h->state == ESP8266_STATE_RECOVERING) {
         if ((!start && !r->deadline_valid) ||
-            r->physical_phase != ESP8266_PHYSICAL_DONE ||
+            !esp8266_reset_boundary_done(r) ||
             r->boot_phase != ESP8266_BOOT_QUALIFIED) {
             return ESP8266_ERROR_INVALID_STATE;
         }
@@ -4158,6 +4202,158 @@ static esp8266_status_t esp8266_bootstrap_fault(
     return contained == ESP8266_OK ? result.status : contained;
 }
 
+
+/* T08C6C: never transmit AT+RST without a current admitted command boundary. */
+static esp8266_at_probe_result_t esp8266_software_reset_step(
+    esp8266_handle_t *h, const esp8266_budget_t *budget, esp8266_time_t now
+)
+{
+    static const uint8_t command[] = {'A', 'T', '+', 'R', 'S', 'T', '\r', '\n'};
+    esp8266_at_probe_result_t out = {.status = ESP8266_PENDING};
+    esp8266_recovery_context_t *r = &h->recovery;
+    const esp8266_port_t *port = h->port;
+    if (!esp8266_software_port_valid(port) || !esp8266_software_profile_valid(h)) {
+        out.status = ESP8266_ERROR_UNSUPPORTED;
+        return out;
+    }
+    if (h->state != ESP8266_STATE_RECOVERING || h->synchronized ||
+        !h->session_id || h->fault.latched || !r->deadline_valid ||
+        h->start_phase != ESP8266_START_FINISHED ||
+        h->terminal.state != ESP8266_MAILBOX_EMPTY ||
+        h->transaction.state != ESP8266_TRANSACTION_IDLE ||
+        r->physical_phase != ESP8266_PHYSICAL_IDLE ||
+        r->boot_phase != ESP8266_BOOT_IDLE) {
+        out.status = ESP8266_ERROR_INVALID_STATE;
+        return out;
+    }
+    if (esp8266_pending_due(now, r->deadline_ms, true) ||
+        (r->software_phase != ESP8266_SOFT_RESET_IDLE &&
+         esp8266_pending_due(now, r->physical_deadline_ms, true))) {
+        out.status = ESP8266_ERROR_TIMEOUT;
+        goto failed;
+    }
+    if (r->software_phase == ESP8266_SOFT_RESET_RETIRE_TX) {
+        if (r->software_offset != sizeof(command) || h->parser.state != ESP8266_PARSER_LOST) {
+            out.status = ESP8266_ERROR_INVALID_STATE;
+            goto failed;
+        }
+        out.status = esp8266_io_tx_quiesce(h);
+        now = port->required.now_ms(port->context);
+        if (out.status == ESP8266_OK || out.status == ESP8266_ERROR_BUSY) {
+            if (esp8266_pending_due(now, r->deadline_ms, true) ||
+                esp8266_pending_due(now, r->physical_deadline_ms, true)) {
+                out.status = ESP8266_ERROR_TIMEOUT;
+                goto failed;
+            }
+            if (out.status == ESP8266_OK) {
+                r->software_phase = ESP8266_SOFT_RESET_DONE;
+                out.status = ESP8266_PENDING;
+            }
+            return out;
+        }
+        goto failed;
+    }
+    if (h->parser.state != ESP8266_PARSER_TEXT || h->parser.line_length ||
+        h->parser.cr_pending || h->parser.header_quoted ||
+        h->parser.chunk_offset != h->parser.chunk_length ||
+        h->parser.frame_remaining || h->parser.frame_deadline_valid ||
+        r->software_offset >= sizeof(command) ||
+        (r->software_phase != ESP8266_SOFT_RESET_TX && h->tx_quiescence_required)) {
+        out.status = ESP8266_ERROR_INVALID_STATE;
+        goto failed;
+    }
+    if (r->software_phase == ESP8266_SOFT_RESET_IDLE) {
+        if (!esp8266_interval_valid(h->config.timeouts.tx_ms, true)) {
+            out.status = ESP8266_ERROR_INVALID_CONFIG;
+            goto failed;
+        }
+        r->physical_deadline_ms = (esp8266_time_t)(now + h->config.timeouts.tx_ms);
+        r->software_phase = ESP8266_SOFT_RESET_ARM;
+        return out;
+    }
+    if (r->software_phase != ESP8266_SOFT_RESET_ARM &&
+        r->software_phase != ESP8266_SOFT_RESET_TX) {
+        out.status = ESP8266_ERROR_INVALID_STATE;
+        goto failed;
+    }
+
+    /* Any unowned traffic before complete reset TX invalidates command ownership.
+     * With partial acceptance this intentionally requires disabled command echo. */
+    const esp8266_io_rx_result_t rx = esp8266_io_rx(h, budget->max_rx_bytes ? 1u : 0u);
+    out.rx_copied = rx.count;
+    out.uart_faults = rx.faults;
+    if (rx.status != ESP8266_OK && rx.status != ESP8266_ERROR_BUSY) {
+        out.status = rx.status;
+        goto failed;
+    }
+    now = port->required.now_ms(port->context);
+    if (esp8266_pending_due(now, r->deadline_ms, true) ||
+        esp8266_pending_due(now, r->physical_deadline_ms, true)) {
+        out.status = ESP8266_ERROR_TIMEOUT;
+        goto failed;
+    }
+    if (rx.count) {
+        out.status = ESP8266_ERROR_PROTOCOL;
+        goto failed;
+    }
+    if (rx.status == ESP8266_ERROR_BUSY || !budget->max_rx_bytes) {
+        out.status = rx.status == ESP8266_ERROR_BUSY ? ESP8266_ERROR_BUSY : ESP8266_PENDING;
+        return out;
+    }
+    if (r->software_phase == ESP8266_SOFT_RESET_ARM) {
+        const esp8266_io_status_t armed = port->optional.prepare_software_reset(port->context);
+        now = port->required.now_ms(port->context);
+        if (armed != ESP8266_IO_OK && armed != ESP8266_IO_BUSY) {
+            out.status = ESP8266_ERROR_PORT;
+            goto failed;
+        }
+        if (esp8266_pending_due(now, r->deadline_ms, true) ||
+            esp8266_pending_due(now, r->physical_deadline_ms, true)) {
+            out.status = ESP8266_ERROR_TIMEOUT;
+            goto failed;
+        }
+        if (armed == ESP8266_IO_OK) {
+            r->software_phase = ESP8266_SOFT_RESET_TX;
+        } else {
+            out.status = ESP8266_ERROR_BUSY;
+        }
+        return out;
+    }
+    if (!budget->max_tx_bytes) {
+        return out;
+    }
+    const esp8266_const_buffer_t suffix = {
+        command + r->software_offset, sizeof(command) - r->software_offset
+    };
+    const esp8266_io_tx_result_t tx = esp8266_io_tx(h, &suffix, budget->max_tx_bytes, false);
+    out.tx_accepted = tx.accepted;
+    r->software_offset = (uint8_t)(r->software_offset + tx.accepted);
+    if (h->tx_quiescence_required) {
+        r->attempt = 1u;
+    }
+    if (tx.status != ESP8266_OK && tx.status != ESP8266_ERROR_BUSY) {
+        out.status = tx.status;
+        goto failed;
+    }
+    now = port->required.now_ms(port->context);
+    if (esp8266_pending_due(now, r->deadline_ms, true) ||
+        esp8266_pending_due(now, r->physical_deadline_ms, true)) {
+        out.status = ESP8266_ERROR_TIMEOUT;
+        goto failed;
+    }
+    if (r->software_offset == sizeof(command)) {
+        /* Do not flush RX: reset response and early boot may already be buffered. */
+        h->parser = (esp8266_parser_context_t){.state = ESP8266_PARSER_LOST};
+        r->software_phase = ESP8266_SOFT_RESET_RETIRE_TX;
+    }
+    out.status = tx.status == ESP8266_ERROR_BUSY ? ESP8266_ERROR_BUSY : ESP8266_PENDING;
+    return out;
+
+failed:
+    r->software_phase = ESP8266_SOFT_RESET_FAILED;
+    return out;
+}
+
 static esp8266_at_probe_result_t esp8266_bootstrap_execute(
     esp8266_handle_t *h, const esp8266_budget_t *budget, esp8266_time_t now
 )
@@ -4171,15 +4367,16 @@ static esp8266_at_probe_result_t esp8266_bootstrap_execute(
             result.status = ESP8266_ERROR_INVALID_STATE;
             return result;
         }
-        /* No speculative software reset or fallback before its executor exists. */
-        if (h->config.recovery.methods[r->method_index] == ESP8266_RECOVERY_SOFTWARE) {
-            result.status = ESP8266_ERROR_UNSUPPORTED;
-            return result;
+        const bool software = h->config.recovery.methods[r->method_index] == ESP8266_RECOVERY_SOFTWARE;
+        if (software && r->software_phase != ESP8266_SOFT_RESET_DONE) {
+            return esp8266_software_reset_step(h, budget, now);
         }
-        const bool boot_wait = r->physical_phase == ESP8266_PHYSICAL_DONE &&
+        const bool boot_wait = esp8266_reset_boundary_done(r) &&
             r->boot_phase == ESP8266_BOOT_WAIT;
         const esp8266_time_t boot_deadline = r->physical_deadline_ms;
-        if (r->physical_phase == ESP8266_PHYSICAL_IDLE && h->tx_quiescence_required) {
+        if (software) {
+            result.status = esp8266_recovery_boot_step(h, now);
+        } else if (r->physical_phase == ESP8266_PHYSICAL_IDLE && h->tx_quiescence_required) {
             /* Observe retirement only. Abort policy is not yet integrated. */
             result.status = esp8266_recovery_tx_step(h, now, false);
         } else if (r->physical_phase != ESP8266_PHYSICAL_DONE) {

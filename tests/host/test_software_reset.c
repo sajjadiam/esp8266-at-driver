@@ -1,0 +1,280 @@
+/** @file test_software_reset.c
+ * @brief Public clean attach -> qualified software reset -> fresh session.
+ * Synthetic backend, not a physical boot or UART qualification.
+ */
+#include "esp8266.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static const char *const stems[ESP8266_CMD_COUNT] = {
+    [ESP8266_CMD_AT] = "AT", [ESP8266_CMD_GMR] = "AT+GMR", [ESP8266_CMD_RST] = "AT+RST"
+};
+static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COUNT] = {
+    [ESP8266_CMD_RST][ESP8266_AT_EXECUTE] = {
+        .supported = true, .effects = ESP8266_AT_EFFECT_RESET,
+        .required_capabilities = ESP8266_FW_BASE_AT
+    }
+};
+static const char identity[] =
+    "AT version:2.3.0.0(test - ESP8266 - date)\r\n"
+    "SDK version:v3.4-22-gtest\r\n"
+    "compile time(test):Jul 11 2021 11:09:32\r\n"
+    "Bin version:2.2.0(ESP8266_1MB)\r\n";
+static const char wire[] = "AT\r\nAT+GMR\r\nAT+RST\r\nAT\r\nAT+GMR\r\n";
+static const char boot_bytes[] = "OK\r\nready\r\n";
+static const esp8266_recovery_method_t methods[] = {ESP8266_RECOVERY_SOFTWARE};
+
+typedef struct {
+    esp8266_handle_t h;
+    esp8266_port_t port;
+    esp8266_profile_t profile;
+    const esp8266_profile_t *registry[1];
+    uint8_t line[128], command[256], chunk[64], rx[512], sent[32];
+    size_t read_offset, read_length, written;
+    esp8266_time_t now;
+    uint32_t faults, tx_delay;
+    unsigned int arms, idles, boots, reads, writes;
+    esp8266_io_status_t arm_status, idle_status, boot_status, tx_status;
+    bool armed, booted, suppress_boot;
+} fixture_t;
+
+static void enqueue(fixture_t *f, const char *s)
+{
+    const size_t n = strlen(s);
+    assert(n <= sizeof(f->rx) - f->read_length);
+    memcpy(f->rx + f->read_length, s, n);
+    f->read_length += n;
+}
+
+static uint32_t clock_now(void *context)
+{
+    return ((fixture_t *)context)->now;
+}
+
+static esp8266_rx_result_t read_rx(void *context, uint8_t *data, size_t capacity)
+{
+    fixture_t *f = context;
+    ++f->reads;
+    /* During reset retirement and boot, only qualify_boot owns boot bytes. */
+    assert(f->written < 20u || f->booted);
+    const size_t available = f->read_length - f->read_offset;
+    const size_t n = capacity < available ? capacity : available;
+    if (n) {
+        memcpy(data, f->rx + f->read_offset, n);
+        f->read_offset += n;
+    }
+    return (esp8266_rx_result_t){n, f->faults, ESP8266_IO_OK};
+}
+
+static esp8266_tx_result_t write_tx(void *context, const uint8_t *data, size_t length)
+{
+    fixture_t *f = context;
+    ++f->writes;
+    if (f->tx_status == ESP8266_IO_BUSY) {
+        return (esp8266_tx_result_t){0u, ESP8266_IO_BUSY};
+    }
+    assert(length <= sizeof(f->sent) - f->written);
+    assert(memcmp(data, wire + f->written, length) == 0);
+    if (f->written >= 12u && f->written < 20u) {
+        assert(f->armed && !f->booted);
+    } else if (f->written >= 20u) {
+        assert(f->booted);
+    }
+    memcpy(f->sent + f->written, data, length);
+    f->written += length;
+    f->now += f->tx_delay;
+    if (f->written == 4u || f->written == 24u) {
+        enqueue(f, "\r\nOK\r\n");
+    } else if (f->written == 12u || f->written == 32u) {
+        enqueue(f, identity);
+        enqueue(f, "\r\nOK\r\n");
+    } else if (f->written == 20u && !f->suppress_boot) {
+        enqueue(f, boot_bytes);
+    }
+    return (esp8266_tx_result_t){length, f->tx_status};
+}
+
+static esp8266_io_status_t arm(void *context)
+{
+    fixture_t *f = context;
+    ++f->arms;
+    assert(f->written == 12u && f->read_offset == f->read_length && !f->armed);
+    if (f->arm_status == ESP8266_IO_OK) {
+        f->armed = true;
+    }
+    return f->arm_status;
+}
+
+static esp8266_io_status_t idle(void *context)
+{
+    fixture_t *f = context;
+    ++f->idles;
+    return f->idle_status;
+}
+
+static esp8266_io_status_t boot(void *context)
+{
+    fixture_t *f = context;
+    ++f->boots;
+    assert(f->armed && f->written == 20u && !f->h.tx_quiescence_required);
+    if (f->boot_status != ESP8266_IO_OK) {
+        return f->boot_status;
+    }
+    if (f->read_length - f->read_offset != sizeof(boot_bytes) - 1u) {
+        return ESP8266_IO_BUSY;
+    }
+    assert(memcmp(f->rx + f->read_offset, boot_bytes, sizeof(boot_bytes) - 1u) == 0);
+    f->read_offset += sizeof(boot_bytes) - 1u;
+    f->booted = true;
+    return ESP8266_IO_OK;
+}
+
+static esp8266_status_t step(fixture_t *f, size_t rx, size_t tx)
+{
+    const esp8266_budget_t budget = {rx, tx, 1u, 0u};
+    esp8266_work_t work = {0};
+    const size_t before = f->written;
+    const unsigned int reads = f->reads, writes = f->writes;
+    const unsigned int aux = f->arms + f->idles + f->boots;
+    const esp8266_status_t s = esp8266_process(&f->h, &budget, &work);
+    assert(work.rx_bytes <= rx && work.tx_bytes <= tx && work.events == 0u);
+    assert(work.tx_bytes == f->written - before && work.transitions == 1u);
+    assert(f->reads - reads <= 1u && f->writes - writes <= 1u);
+    assert(f->arms + f->idles + f->boots - aux <= 1u);
+    ++f->now;
+    return s;
+}
+
+static void setup(fixture_t *f, esp8266_time_t now)
+{
+    *f = (fixture_t){0};
+    f->now = now;
+    f->port = (esp8266_port_t){
+        .context = f, .required = {read_rx, write_tx, clock_now},
+        .optional = {.query_tx_idle = idle, .qualify_boot = boot, .prepare_software_reset = arm},
+        .capabilities = ESP8266_HW_TX_QUIESCENCE | ESP8266_HW_BOOT_QUALIFICATION |
+            ESP8266_HW_SOFTWARE_RESET_EPOCH
+    };
+    const uint32_t caps = ESP8266_FW_BASE_AT | ESP8266_FW_VERSION_QUERY | ESP8266_FW_NORMAL_MODE;
+    f->profile = (esp8266_profile_t){
+        .commands = {stems, sizeof(stems) / sizeof(stems[0])}, .rules = rules,
+        .rule_count = sizeof(rules) / sizeof(rules[0]),
+        .limits = {.max_command_length = 256u}, .version = {2u, 2u, 0u, 0u},
+        .identity = {(const uint8_t *)identity, sizeof(identity) - 1u},
+        .capabilities = {caps, caps}, .family = ESP8266_FIRMWARE_ESP_AT,
+        .grammar = ESP8266_GRAMMAR_ESP_AT_2_3
+    };
+    f->registry[0] = &f->profile;
+    const esp8266_config_t config = {
+        .uart = {.baud_rate = 115200u, .data_bits = 8u},
+        .workspace = {.line = {f->line, sizeof(f->line)},
+            .command = {f->command, sizeof(f->command)}, .rx_chunk = {f->chunk, sizeof(f->chunk)}},
+        .timeouts = {.tx_ms = 1000u, .command_ms = 1000u, .overall_ms = 2000u,
+            .frame_ms = 1000u, .boot_ms = 1000u, .recovery_ms = 3000u},
+        .command_table = {stems, sizeof(stems) / sizeof(stems[0])},
+        .attach_mode = ESP8266_ATTACH_CLEAN_SESSION,
+        .profile_registry = {f->registry, 1u},
+        .recovery = {.methods = methods, .method_count = 1u, .max_attempts = 1u}
+    };
+    assert(esp8266_init(&f->h, &config, &f->port) == ESP8266_OK);
+    assert(esp8266_start(&f->h) == ESP8266_PENDING);
+    for (size_t i = 0u; i < 400u && f->h.state != ESP8266_STATE_READY; ++i) {
+        const esp8266_status_t s = step(f, 16u, 8u);
+        assert(s == ESP8266_PENDING || s == ESP8266_OK);
+    }
+    assert(f->h.state == ESP8266_STATE_READY && f->h.session_id == 1u && f->written == 12u);
+    assert(step(f, 1u, 0u) == ESP8266_OK && !f->h.tx_quiescence_required);
+    assert(esp8266_recover(&f->h) == ESP8266_PENDING);
+}
+
+static void test_sequences(void)
+{
+    for (size_t tx = 1u; tx <= 8u; ++tx) {
+        for (size_t rx = 1u; rx <= 4u; ++rx) {
+            for (unsigned int wrap = 0u; wrap < 2u; ++wrap) {
+                fixture_t f;
+                setup(&f, wrap ? UINT32_MAX - 100u : 7u);
+                const esp8266_time_t deadline = f.h.recovery.deadline_ms;
+                assert(step(&f, 0u, 0u) == ESP8266_PENDING);
+                assert(step(&f, 0u, tx) == ESP8266_PENDING && !f.arms);
+                f.arm_status = ESP8266_IO_BUSY;
+                assert(step(&f, rx, tx) == ESP8266_PENDING && f.arms == 1u);
+                f.arm_status = ESP8266_IO_OK;
+                assert(step(&f, rx, tx) == ESP8266_PENDING && f.armed);
+                f.tx_status = ESP8266_IO_BUSY;
+                assert(step(&f, rx, tx) == ESP8266_PENDING && f.written == 12u);
+                f.tx_status = ESP8266_IO_OK;
+                for (size_t i = 0u; i < 600u && f.h.state != ESP8266_STATE_READY; ++i) {
+                    const esp8266_status_t s = step(&f, rx, tx);
+                    assert(s == ESP8266_PENDING || s == ESP8266_OK);
+                    if (f.h.state != ESP8266_STATE_READY) {
+                        assert(f.h.session_id == 1u && !f.h.synchronized);
+                        assert(f.h.recovery.deadline_ms == deadline);
+                    }
+                }
+                assert(f.h.state == ESP8266_STATE_READY && f.h.session_id == 2u);
+                assert(f.arms == 2u && f.boots == 1u && f.idles == 2u && f.written == 32u);
+                assert(!memcmp(f.sent, wire, sizeof(f.sent)) && f.h.profile == &f.profile);
+                assert(f.h.terminal.state == ESP8266_MAILBOX_EMPTY && f.h.next_transaction_id == 1u);
+            }
+        }
+    }
+}
+
+static void test_guards(void)
+{
+    fixture_t f;
+    setup(&f, 0u);
+    assert(step(&f, 1u, 8u) == ESP8266_PENDING);
+    f.faults = ESP8266_RX_OVERRUN;
+    assert(step(&f, 0u, 8u) == ESP8266_ERROR_DATA_LOSS && f.written == 12u);
+    assert(f.h.state == ESP8266_STATE_FAULT && !f.arms);
+    setup(&f, 0u);
+    assert(step(&f, 1u, 8u) == ESP8266_PENDING);
+    enqueue(&f, "ready\r\n");
+    assert(step(&f, 1u, 8u) == ESP8266_ERROR_PROTOCOL && f.written == 12u);
+    setup(&f, 0u);
+    assert(step(&f, 1u, 8u) == ESP8266_PENDING);
+    f.arm_status = ESP8266_IO_ERROR;
+    assert(step(&f, 1u, 8u) == ESP8266_ERROR_PORT && f.written == 12u);
+    setup(&f, 0u);
+    assert(step(&f, 1u, 8u) == ESP8266_PENDING);
+    assert(step(&f, 1u, 8u) == ESP8266_PENDING);
+    esp8266_time_t next = 0u;
+    assert(esp8266_next_deadline(&f.h, &next) == ESP8266_OK);
+    assert(next == f.h.recovery.physical_deadline_ms);
+    f.tx_delay = 1000u;
+    assert(step(&f, 1u, 2u) == ESP8266_ERROR_TIMEOUT && f.written == 14u);
+    assert(f.h.tx_quiescence_required && f.h.session_id == 1u);
+    setup(&f, 0u);
+    assert(step(&f, 1u, 8u) == ESP8266_PENDING);
+    assert(step(&f, 1u, 8u) == ESP8266_PENDING);
+    f.tx_status = ESP8266_IO_ERROR;
+    assert(step(&f, 1u, 2u) == ESP8266_ERROR_UART && f.written == 14u);
+    assert(f.h.tx_quiescence_required && f.h.recovery.attempt == 1u);
+    setup(&f, 0u);
+    f.suppress_boot = true;
+    assert(step(&f, 1u, 8u) == ESP8266_PENDING);
+    assert(step(&f, 1u, 8u) == ESP8266_PENDING);
+    assert(step(&f, 1u, 8u) == ESP8266_PENDING && f.written == 20u);
+    f.idle_status = ESP8266_IO_BUSY;
+    assert(step(&f, 0u, 0u) == ESP8266_PENDING && !f.boots);
+    f.idle_status = ESP8266_IO_OK;
+    assert(step(&f, 0u, 0u) == ESP8266_PENDING && !f.boots);
+    assert(step(&f, 0u, 0u) == ESP8266_PENDING);
+    assert(step(&f, 0u, 0u) == ESP8266_PENDING && f.boots == 1u);
+    f.now = f.h.recovery.physical_deadline_ms;
+    assert(step(&f, 0u, 0u) == ESP8266_ERROR_TIMEOUT);
+    assert(f.h.state == ESP8266_STATE_FAULT && f.h.session_id == 1u && f.written == 20u);
+}
+
+int main(void)
+{
+    if (ESP8266_ENABLE_PROFILE_ESP_AT_2_3) {
+        test_sequences();
+        test_guards();
+    }
+    puts("PASS T08C6C: 64 software reset sequences and fault guards (when enabled)");
+    return 0;
+}

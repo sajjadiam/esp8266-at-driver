@@ -78,6 +78,7 @@ static esp8266_port_t test_port(void)
             .set_powered = test_control, .request_abort = test_operation,
             .query_tx_idle = test_operation, .has_rx_work = test_hint,
             .retire_rx = test_operation, .qualify_boot = test_operation,
+            .prepare_software_reset = test_operation,
 #if ESP8266_ENABLE_BOOT_MANAGEMENT
             .set_bootloader = test_control,
 #endif
@@ -289,6 +290,7 @@ static void test_missing_optional(void)
     MISSING(ESP8266_HW_RX_NOTIFICATION, has_rx_work);
     MISSING(ESP8266_HW_RX_RETIREMENT, retire_rx);
     MISSING(ESP8266_HW_BOOT_QUALIFICATION, qualify_boot);
+    MISSING(ESP8266_HW_SOFTWARE_RESET_EPOCH, prepare_software_reset);
 #if ESP8266_ENABLE_BOOT_MANAGEMENT
     MISSING(ESP8266_HW_BOOT, set_bootloader);
 #endif
