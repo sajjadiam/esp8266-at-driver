@@ -67,7 +67,8 @@ static const char *const stems[] = {
     [ESP8266_CMD_CIPSTATE] = "AT+CIPSTATE",
     [ESP8266_CMD_CIPDINFO] = "AT+CIPDINFO",
     [ESP8266_CMD_CIPSTART] = "AT+CIPSTART",
-    [ESP8266_CMD_CIPCLOSE] = "AT+CIPCLOSE"
+    [ESP8266_CMD_CIPCLOSE] = "AT+CIPCLOSE",
+    [ESP8266_CMD_CIPRECVDATA] = "AT+CIPRECVDATA"
 #endif
 };
 static const uint8_t command[] = "AT\r\nAT+GMR\r\n";
@@ -92,6 +93,8 @@ static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COU
         .required_capabilities = ESP8266_FW_BASE_AT, .effects = ESP8266_AT_EFFECT_NETWORK},
     [ESP8266_CMD_CIPCLOSE][ESP8266_AT_SET] = {.supported = true,
         .required_capabilities = ESP8266_FW_BASE_AT, .effects = ESP8266_AT_EFFECT_NETWORK},
+    [ESP8266_CMD_CIPRECVDATA][ESP8266_AT_SET] = {.supported = true,
+        .required_capabilities = ESP8266_FW_PASSIVE_RX_TCP, .effects = ESP8266_AT_EFFECT_NETWORK},
     [ESP8266_CMD_CIPCLOSE][ESP8266_AT_EXECUTE] = {.supported = true,
         .required_capabilities = ESP8266_FW_BASE_AT, .effects = ESP8266_AT_EFFECT_NETWORK}
 #endif
@@ -278,6 +281,7 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
         f->profile.capabilities.supported |= optional;
         f->profile.limits.max_connections = 2u;
         f->profile.limits.max_frame_length = 32u;
+        f->profile.limits.max_receive_length = 6u;
     }
 #endif
 #endif
@@ -312,6 +316,9 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
         config.network.connections = (esp8266_connection_storage_t){f->links, 2u};
         config.network.max_rx_chunk_size = 8u;
         config.network.max_tx_chunk_size = 8u;
+#if ESP8266_ENABLE_TCP && ESP8266_ENABLE_PASSIVE_RX
+        config.features |= ESP8266_FEATURE_PASSIVE_RX;
+#endif
 #if ESP8266_ENABLE_TCP && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
 #if ESP8266_ENABLE_RX_RING_BUFFER
         config.features |= ESP8266_FEATURE_RX_RING;
@@ -1088,6 +1095,119 @@ static void test_typed_modes(void)
     assert(socket_result(&f, 4u, 4u, id).status == ESP8266_OK);
 }
 
+
+#if ESP8266_ENABLE_PASSIVE_RX
+static esp8266_connection_handle_t passive_setup(fixture_t *f, bool multi, size_t rx, size_t tx)
+{
+    setup_policy(f, 6u, ESP8266_RECOVERY_RESET, multi ? UINT32_MAX - 100u : 7u,
+                 false, NULL, 0u, 1u, 0u);
+    lifecycle_ready(f, rx, tx);
+    assert(net_command(f, "AT+CIPMUX?\r\n", multi ? "+CIPMUX:1\r\nOK\r\n" :
+        "+CIPMUX:0\r\nOK\r\n", 0u, rx, tx) == ESP8266_OK);
+    assert(net_command(f, "AT+CIPRECVMODE?\r\n", "+CIPRECVMODE:1\r\nOK\r\n",
+        0u, rx, tx) == ESP8266_OK);
+    assert(net_command(f, "AT+CIPSTATE?\r\n", "OK\r\n", 0u, rx, tx) == ESP8266_OK);
+    assert(net_command(f, "AT+CIPDINFO=0\r\n", "OK\r\n",
+        ESP8266_AT_EFFECT_PARSER, rx, tx) == ESP8266_OK);
+    const esp8266_connect_request_t request = {
+        .transport = ESP8266_TRANSPORT_TCP,
+        .remote = {.hostname = {(const uint8_t *)"example.org", 11u},
+                   .family = ESP8266_IP_V4, .port = 80u}
+    };
+    socket_wire(f, multi ? "AT+CIPSTART=0,\"TCP\",\"example.org\",80\r\n" :
+        "AT+CIPSTART=\"TCP\",\"example.org\",80\r\n", multi ? "0,CONNECT\r\nOK\r\n" :
+        "CONNECT\r\nOK\r\n");
+    esp8266_transaction_id_t id = 0u;
+    assert(esp8266_connect(&f->h, &request, &id) == ESP8266_PENDING);
+    const esp8266_transaction_result_t r = socket_result(f, rx, tx, id);
+    assert(r.status == ESP8266_OK && r.connection_valid);
+    return r.connection;
+}
+
+static void passive_notice(fixture_t *f, const char *line, size_t rx, uint32_t length)
+{
+    enqueue_text(f, line);
+    for (size_t i = 0u; i < 80u; ++i) {
+        const esp8266_status_t s = step(f, rx, 4u, 0u);
+        assert(s == ESP8266_PENDING || s == ESP8266_OK);
+        if (f->read_offset == f->read_length &&
+            f->h.parser.chunk_offset == f->h.parser.chunk_length &&
+            f->h.parser.state == ESP8266_PARSER_TEXT) {
+            break;
+        }
+    }
+    assert(f->links[0].pending_rx_valid && f->links[0].firmware_pending_rx_bytes == length);
+}
+
+static void test_passive_pull(void)
+{
+    for (size_t rx = 1u; rx <= 4u; ++rx) {
+        for (size_t tx = 1u; tx <= 4u; ++tx) {
+            for (unsigned int multi = 0u; multi < 2u; ++multi) {
+                fixture_t f;
+                const esp8266_connection_handle_t link = passive_setup(&f, multi != 0u, rx, tx);
+                esp8266_transaction_id_t id = 99u;
+                assert(esp8266_pull_rx(&f.h, &link, 8u, &id) == ESP8266_ERROR_NO_DATA && id == 99u);
+                passive_notice(&f, multi ? "+IPD,0,8\r\n" : "+IPD,8\r\n", rx, 8u);
+                assert(esp8266_disconnect(&f.h, &link, &id) == ESP8266_ERROR_BUSY);
+                socket_wire(&f, multi ? "AT+CIPRECVDATA=0,6\r\n" : "AT+CIPRECVDATA=6\r\n",
+                            "+CIPRECVDATA:6,OK\r\n>X\r\nOK\r\n");
+                assert(esp8266_pull_rx(&f.h, &link, 8u, &id) == ESP8266_PENDING);
+                uint8_t data[16] = {0};
+                esp8266_buffer_t dest = {data, sizeof(data)};
+                size_t received = 99u;
+                for (size_t i = 0u; i < 160u && f.h.terminal.state == ESP8266_MAILBOX_RESERVED; ++i) {
+                    assert(esp8266_read(&f.h, &link, &dest, &received) == ESP8266_ERROR_BUSY);
+                    assert(received == 99u && !f.links[0].buffered_rx_bytes);
+                    assert(f.h.transaction.pull_written <= 6u);
+                    const esp8266_status_t s = step(&f, rx, tx, 0u);
+                    assert(s == ESP8266_PENDING || s == ESP8266_OK);
+                }
+                esp8266_transaction_result_t r = socket_result(&f, rx, tx, id);
+                assert(r.status == ESP8266_OK && f.links[0].buffered_rx_bytes == 6u);
+                assert(f.links[0].firmware_pending_rx_bytes == 2u);
+                assert(esp8266_read(&f.h, &link, &dest, &received) == ESP8266_OK);
+                assert(received == 6u && !memcmp(data, "OK\r\n>X", 6u));
+                socket_wire(&f, multi ? "AT+CIPRECVDATA=0,2\r\n" : "AT+CIPRECVDATA=2\r\n",
+                            multi ? "+CIPRECVDATA:2,ZY\r\n0,CLOSED\r\nOK\r\n" :
+                            "+CIPRECVDATA:2,ZY\r\nCLOSED\r\nOK\r\n");
+                assert(esp8266_pull_rx(&f.h, &link, 8u, &id) == ESP8266_PENDING);
+                r = socket_result(&f, rx, tx, id);
+                assert(r.status == ESP8266_OK && f.links[0].state == ESP8266_CONNECTION_CLOSED);
+                assert(!f.links[0].firmware_pending_rx_bytes && !f.links[0].pending_rx_valid);
+                assert(esp8266_read(&f.h, &link, &dest, &received) == ESP8266_OK);
+                assert(received == 2u && !memcmp(data, "ZY", 2u));
+            }
+        }
+    }
+
+    static const char *const replies[] = {
+        "+CIPRECVDATA:0,\r\nOK\r\n", "+CIPRECVDATA:2,ab\r\nOK\r\n",
+        "ERROR\r\n", "OK\r\n", "+CIPRECVDATA:7,abcdefg\r\nOK\r\n",
+        "+CIPRECVDATA:1,a\r\nERROR\r\n", "+CIPRECVDATA:1,a\r\n+CIPRECVDATA:1,b\r\nOK\r\n"
+    };
+    for (size_t i = 0u; i < sizeof(replies) / sizeof(replies[0]); ++i) {
+        fixture_t f;
+        const esp8266_connection_handle_t link = passive_setup(&f, false, 4u, 4u);
+        passive_notice(&f, "+IPD,8\r\n", 4u, 8u);
+        socket_wire(&f, "AT+CIPRECVDATA=6\r\n", replies[i]);
+        esp8266_transaction_id_t id = 0u;
+        assert(esp8266_pull_rx(&f.h, &link, 8u, &id) == ESP8266_PENDING);
+        const esp8266_transaction_result_t r = socket_result(&f, 4u, 4u, id);
+        if (i < 2u) {
+            assert(r.status == ESP8266_OK && f.links[0].buffered_rx_bytes == (i ? 2u : 0u));
+            assert(!f.links[0].pending_rx_valid);
+        } else if (i == 2u) {
+            assert(r.status == ESP8266_ERROR_FIRMWARE && f.h.state == ESP8266_STATE_READY);
+            assert(f.links[0].firmware_pending_rx_bytes == 8u);
+        } else {
+            assert(r.status != ESP8266_OK && f.h.state == ESP8266_STATE_FAULT);
+            assert(!f.links[0].buffered_rx_bytes);
+        }
+    }
+}
+#endif
+
 static void test_socket_lifecycle(void)
 {
     const esp8266_connect_request_t request = {
@@ -1177,6 +1297,9 @@ int main(void)
 #if ESP8266_ENABLE_TCP && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
         test_socket_lifecycle();
         test_typed_modes();
+#if ESP8266_ENABLE_PASSIVE_RX
+        test_passive_pull();
+#endif
 #endif
 #endif
 #if ESP8266_ENABLE_AUTO_RECOVERY

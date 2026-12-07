@@ -1193,6 +1193,12 @@ typedef struct {
     bool network_conflict; /**< Unsolicited report or nonempty socket census. */
 #if ESP8266_ENABLE_TCP
     size_t network_slot; /**< Reserved TCP link slot, for typed lifecycle operation. */
+#if ESP8266_ENABLE_PASSIVE_RX && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
+    uint32_t pull_requested; /**< Maximum bytes reserved for passive pull. */
+    uint32_t pull_actual; /**< Parsed exact binary response length. */
+    uint32_t pull_written; /**< Staged bytes, not yet published to reader. */
+    bool pull_pending_refresh; /**< New absolute IPD observation after header. */
+#endif
 #endif
 #endif
     bool cancel_requested; /**< Cancellation pending. */
@@ -1869,7 +1875,8 @@ esp8266_status_t esp8266_wifi_scan(
  *     qualified empty table. Requires matching profile
  *     rules. CONNECT then OK required; data before terminal qualification fails closed.
  *     Closed slots may be reused only after all buffered bytes are drained; generation
- *     increments without wrap. TLS/UDP and passive opening remain unsupported.
+ *     increments without wrap. TCP passive opening is supported with qualified pull
+ *     capability and storage. TLS/UDP opening remain unsupported.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] request Connection request.
  * @param[out] transaction_id Accepted ID; unchanged on rejection.
@@ -2039,6 +2046,18 @@ esp8266_status_t esp8266_read(
 );
 
 #endif
+#if ESP8266_ENABLE_TCP && ESP8266_ENABLE_PASSIVE_RX && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
+/** @brief Admit one bounded TCP passive pull into prebound host RX storage.
+ * @details Clamp to available storage, last pending count and profile limit.
+ *     No UART I/O at admission. New bytes become readable only after terminal OK.
+ *     Reading the target returns BUSY while the pull is reserved. A zero or short
+ *     response is allowed; pending counts are observations, not exact live totals.
+ *     Serialized owner only; consume terminal result before the next operation.
+ */
+esp8266_status_t esp8266_pull_rx(esp8266_handle_t *handle,
+    const esp8266_connection_handle_t *connection, uint32_t maximum,
+    esp8266_transaction_id_t *transaction_id);
+#endif
 #if ESP8266_ENABLE_UDP
 /**
  * @brief Requests one UDP datagram.
@@ -2151,7 +2170,7 @@ esp8266_status_t esp8266_next_deadline(const esp8266_handle_t *handle, esp8266_t
  *     T08C6B services READY text responses, qualified URCs, command/prompt/payload
  *     TX and terminal publication; at most one token per step. Qualified TCP/TLS active
  *     RX and passive notifications are routed; unknown grammar, UDP, remote endpoint
- *     headers, application sinks and passive pull fail closed. Any stream overflow
+ *     headers and application sinks fail closed; owned TCP passive pull is supported. Any stream overflow
  *     invalidates the link and session in this increment, irrespective of requested
  *     overflow policy. Canonical full-command echo after complete
  *     acceptance is supported; echo during partial acceptance can stall until timeout.
