@@ -1381,7 +1381,8 @@ enum {
     ESP8266_NET_OBS_CLOSE,
     ESP8266_NET_OBS_MUX_SET,
     ESP8266_NET_OBS_RX_SET,
-    ESP8266_NET_OBS_PULL
+    ESP8266_NET_OBS_PULL,
+    ESP8266_NET_OBS_DINFO_ON
 };
 
 static bool esp8266_net_pristine(const esp8266_handle_t *h)
@@ -1416,7 +1417,11 @@ static uint8_t esp8266_net_form(const esp8266_handle_t *h, const esp8266_command
         {"AT+CIPSTATE?", "AT+CIPSTATE", ESP8266_CMD_CIPSTATE, ESP8266_AT_QUERY,
             ESP8266_AT_EFFECT_NONE, ESP8266_NET_OBS_CENSUS},
         {"AT+CIPDINFO=0", "AT+CIPDINFO", ESP8266_CMD_CIPDINFO, ESP8266_AT_SET,
-            ESP8266_AT_EFFECT_PARSER, ESP8266_NET_OBS_DINFO}
+            ESP8266_AT_EFFECT_PARSER, ESP8266_NET_OBS_DINFO},
+#if ESP8266_ENABLE_UDP
+        {"AT+CIPDINFO=1", "AT+CIPDINFO", ESP8266_CMD_CIPDINFO, ESP8266_AT_SET,
+            ESP8266_AT_EFFECT_PARSER, ESP8266_NET_OBS_DINFO_ON}
+#endif
     };
     if (!(h->config.features & (ESP8266_FEATURE_TCP | ESP8266_FEATURE_TLS |
                                 ESP8266_FEATURE_UDP)) ||
@@ -1432,7 +1437,13 @@ static uint8_t esp8266_net_form(const esp8266_handle_t *h, const esp8266_command
                 !esp8266_submit_rule_valid(h, cmd, &request, forms[i].stem)) {
                 return ESP8266_NET_OBS_NONE;
             }
-            if (forms[i].observation == ESP8266_NET_OBS_DINFO &&
+            if (forms[i].observation == ESP8266_NET_OBS_DINFO_ON &&
+                (!(h->config.features & ESP8266_FEATURE_UDP) ||
+                 h->network.rx_mode != ESP8266_RX_MODE_ACTIVE)) {
+                return ESP8266_NET_OBS_NONE;
+            }
+            if ((forms[i].observation == ESP8266_NET_OBS_DINFO ||
+                 forms[i].observation == ESP8266_NET_OBS_DINFO_ON) &&
                 (!h->network.table_valid || !esp8266_net_pristine(h))) {
                 return ESP8266_NET_OBS_NONE;
             }
@@ -1989,7 +2000,7 @@ esp8266_status_t esp8266_configure_rx(
     return ESP8266_OK;
 }
 
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
 /* Build bounded ASCII command text in a temporary span. No stdio or allocation. */
 static size_t esp8266_net_decimal(uint8_t *dst, uint32_t value)
 {
@@ -2007,7 +2018,7 @@ static size_t esp8266_net_decimal(uint8_t *dst, uint32_t value)
 
 #endif
 
-#if ESP8266_ENABLE_TCP
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
 static bool esp8266_net_host(const esp8266_remote_host_t *r)
 {
     if (!r->hostname.data || !r->hostname.length || r->hostname.length > 253u ||
@@ -2027,7 +2038,7 @@ static bool esp8266_net_host(const esp8266_remote_host_t *r)
 
 static esp8266_status_t esp8266_net_admit(
     esp8266_handle_t *h, const esp8266_command_t *cmd, size_t slot,
-    bool opening, esp8266_transaction_id_t *id)
+    bool opening, esp8266_transport_t transport, esp8266_transaction_id_t *id)
 {
     esp8266_status_t status = esp8266_submit_validate(h, cmd, id, false);
     if (status != ESP8266_OK) {
@@ -2048,7 +2059,7 @@ static esp8266_status_t esp8266_net_admit(
         return status;
     }
     esp8266_transaction_context_t next = {
-        .command = *cmd, .network_slot = slot,
+        .command = *cmd, .network_slot = slot, .network_value = (uint8_t)transport,
         .network_observation = opening ? ESP8266_NET_OBS_CONNECT : ESP8266_NET_OBS_CLOSE
     };
     if (!esp8266_submit_timeouts(h, &next.command)) {
@@ -2064,7 +2075,7 @@ esp8266_status_t esp8266_connect(
     if (!h || !request || !id) {
         return ESP8266_ERROR_INVALID_ARG;
     }
-#if ESP8266_ENABLE_TCP
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
     const esp8266_status_t status = esp8266_net_access(h);
     if (status != ESP8266_OK) {
         return status;
@@ -2072,21 +2083,31 @@ esp8266_status_t esp8266_connect(
     if (esp8266_operation_busy(h)) {
         return ESP8266_ERROR_BUSY;
     }
-    if (request->transport != ESP8266_TRANSPORT_TCP || request->local_port ||
-        !(h->config.features & ESP8266_FEATURE_TCP) || !h->profile ||
-        !(h->profile->capabilities.known & h->profile->capabilities.supported & ESP8266_FW_TCP_CLIENT) ||
-        !h->network.remote_info_known || h->network.remote_info ||
-        !((h->network.rx_mode == ESP8266_RX_MODE_ACTIVE &&
-           (h->firmware_caps.known & h->firmware_caps.supported & ESP8266_FW_ACTIVE_RX))
+    const bool tcp = ESP8266_ENABLE_TCP && request->transport == ESP8266_TRANSPORT_TCP;
+    const bool udp = ESP8266_ENABLE_UDP && request->transport == ESP8266_TRANSPORT_UDP;
+    if ((!tcp && !udp) || !h->profile || !h->network.remote_info_known ||
+        (h->network.mode != ESP8266_CONNECTION_MODE_SINGLE &&
+         h->network.mode != ESP8266_CONNECTION_MODE_MULTIPLE)) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    const uint32_t caps = h->firmware_caps.known & h->firmware_caps.supported;
+    const uint32_t profile = h->profile->capabilities.known & h->profile->capabilities.supported;
+    if (tcp && (request->local_port || !(h->config.features & ESP8266_FEATURE_TCP) ||
+        !(profile & ESP8266_FW_TCP_CLIENT) || h->network.remote_info ||
+        !((h->network.rx_mode == ESP8266_RX_MODE_ACTIVE && (caps & ESP8266_FW_ACTIVE_RX))
 #if ESP8266_ENABLE_TCP && ESP8266_ENABLE_PASSIVE_RX && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
           || (h->network.rx_mode == ESP8266_RX_MODE_PASSIVE &&
               (h->config.features & ESP8266_FEATURE_PASSIVE_RX) &&
-              (h->firmware_caps.known & h->firmware_caps.supported & ESP8266_FW_PASSIVE_RX_TCP) &&
-              h->profile->limits.max_receive_length)
+              (caps & ESP8266_FW_PASSIVE_RX_TCP) && h->profile->limits.max_receive_length)
 #endif
-        ) ||
-        (h->network.mode != ESP8266_CONNECTION_MODE_SINGLE &&
-         h->network.mode != ESP8266_CONNECTION_MODE_MULTIPLE)) {
+        ))) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    /* Packet preservation is a profile attestation, not inferred from CONNECT. */
+    const uint32_t udp_caps = ESP8266_FW_UDP | ESP8266_FW_UDP_DATAGRAM | ESP8266_FW_ACTIVE_RX;
+    if (udp && (!(h->config.features & ESP8266_FEATURE_UDP) ||
+        (profile & udp_caps) != udp_caps || !(caps & ESP8266_FW_ACTIVE_RX) ||
+        h->network.rx_mode != ESP8266_RX_MODE_ACTIVE || !h->profile->limits.max_frame_length)) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
     if (!esp8266_net_host(&request->remote)) {
@@ -2110,7 +2131,11 @@ esp8266_status_t esp8266_connect(
             !c->buffered_rx_bytes && !c->firmware_pending_rx_bytes && !c->rx_data_lost &&
             c->handle.generation != UINT32_MAX &&
             (!c->handle.generation || c->handle.link_id == slot) &&
-            (c->rx.mode == ESP8266_RX_STORAGE_LINEAR || c->rx.mode == ESP8266_RX_STORAGE_RING) &&
+#if ESP8266_ENABLE_UDP
+            !c->datagram_count &&
+#endif
+            ((tcp && (c->rx.mode == ESP8266_RX_STORAGE_LINEAR || c->rx.mode == ESP8266_RX_STORAGE_RING)) ||
+             (udp && c->rx.mode == ESP8266_RX_STORAGE_DATAGRAM)) &&
             esp8266_rx_storage_valid(&c->rx, h->config.features)) {
             break;
         }
@@ -2119,22 +2144,29 @@ esp8266_status_t esp8266_connect(
         return ESP8266_ERROR_BUSY;
     }
     /* 253-byte host + fixed punctuation/decimal fields fits this bound. */
-    uint8_t text[288];
+    uint8_t text[296];
     size_t n = sizeof("AT+CIPSTART=") - 1u;
     esp8266_build_copy(text, (const uint8_t *)"AT+CIPSTART=", n);
     if (multiple) {
         n += esp8266_net_decimal(text + n, (uint32_t)slot);
         text[n++] = ',';
     }
-    esp8266_build_copy(text + n, (const uint8_t *)"\"TCP\",\"", 7u);
+    esp8266_build_copy(text + n, (const uint8_t *)(udp ? "\"UDP\",\"" : "\"TCP\",\""), 7u);
     n += 7u;
     esp8266_build_copy(text + n, request->remote.hostname.data, request->remote.hostname.length);
     n += request->remote.hostname.length;
     text[n++] = '"';
     text[n++] = ',';
     n += esp8266_net_decimal(text + n, request->remote.port);
+    if (udp && request->local_port) {
+        text[n++] = ',';
+        n += esp8266_net_decimal(text + n, request->local_port);
+        text[n++] = ',';
+        text[n++] = '0';
+    }
+    /* Omitted UDP mode is documented as fixed peer (mode 0). */
     const esp8266_command_t cmd = {.command = {text, n}, .effects = ESP8266_AT_EFFECT_NETWORK};
-    return esp8266_net_admit(h, &cmd, slot, true, id);
+    return esp8266_net_admit(h, &cmd, slot, true, request->transport, id);
 #else
     return ESP8266_ERROR_UNSUPPORTED;
 #endif
@@ -2146,7 +2178,7 @@ esp8266_status_t esp8266_disconnect(
     if (!h || !connection || !id) {
         return ESP8266_ERROR_INVALID_ARG;
     }
-#if ESP8266_ENABLE_TCP
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
     const esp8266_status_t status = esp8266_net_access(h);
     if (status != ESP8266_OK) {
         return status;
@@ -2158,7 +2190,9 @@ esp8266_status_t esp8266_disconnect(
     if (h->network.rx_mode == ESP8266_RX_MODE_PASSIVE && c->firmware_pending_rx_bytes) {
         return ESP8266_ERROR_BUSY;
     }
-    if (c->transport != ESP8266_TRANSPORT_TCP ||
+    if (!((ESP8266_ENABLE_TCP && c->transport == ESP8266_TRANSPORT_TCP) ||
+          (ESP8266_ENABLE_UDP && c->transport == ESP8266_TRANSPORT_UDP &&
+           c->role == ESP8266_ROLE_DATAGRAM)) ||
         (h->network.mode != ESP8266_CONNECTION_MODE_SINGLE &&
          h->network.mode != ESP8266_CONNECTION_MODE_MULTIPLE)) {
         return ESP8266_ERROR_UNSUPPORTED;
@@ -2171,7 +2205,7 @@ esp8266_status_t esp8266_disconnect(
         n += esp8266_net_decimal(text + n, connection->link_id);
     }
     const esp8266_command_t cmd = {.command = {text, n}, .effects = ESP8266_AT_EFFECT_NETWORK};
-    return esp8266_net_admit(h, &cmd, (size_t)(c - h->config.network.connections.data), false, id);
+    return esp8266_net_admit(h, &cmd, (size_t)(c - h->config.network.connections.data), false, c->transport, id);
 #else
     return ESP8266_ERROR_UNSUPPORTED;
 #endif
@@ -2193,6 +2227,10 @@ esp8266_status_t esp8266_qualify_network(
     case ESP8266_NETWORK_PROBE_EMPTY_TABLE: text = "AT+CIPSTATE?"; break;
     case ESP8266_NETWORK_PROBE_DINFO_OFF:
         text = "AT+CIPDINFO=0";
+        effects = ESP8266_AT_EFFECT_PARSER;
+        break;
+    case ESP8266_NETWORK_PROBE_DINFO_ON:
+        text = "AT+CIPDINFO=1";
         effects = ESP8266_AT_EFFECT_PARSER;
         break;
     default: return ESP8266_ERROR_INVALID_ARG;
@@ -2925,17 +2963,20 @@ static void esp8266_net_publish(esp8266_handle_t *h, const esp8266_transaction_c
             h->network.table_valid = true;
         }
         break;
-#if ESP8266_ENABLE_TCP
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
     case ESP8266_NET_OBS_CONNECT: {
         esp8266_connection_t *c = &h->config.network.connections.data[t->network_slot];
         const esp8266_generation_t generation = c->handle.generation + 1u;
         const esp8266_rx_config_t rx = c->rx;
+        const esp8266_transport_t transport = (esp8266_transport_t)t->network_value;
+        const bool udp = transport == ESP8266_TRANSPORT_UDP;
         *c = (esp8266_connection_t){
             .handle = {h->session_id, generation, (esp8266_link_id_t)t->network_slot},
             .rx = rx, .state = ESP8266_CONNECTION_OPEN,
-            .transport = ESP8266_TRANSPORT_TCP, .role = ESP8266_ROLE_CLIENT
+            .transport = transport, .role = udp ? ESP8266_ROLE_DATAGRAM : ESP8266_ROLE_CLIENT
         };
-        esp8266_net_cap(h, ESP8266_FW_TCP_CLIENT);
+        /* UDP_DATAGRAM was explicitly authorized by the exact matched profile at admission. */
+        esp8266_net_cap(h, udp ? ESP8266_FW_UDP | ESP8266_FW_UDP_DATAGRAM : ESP8266_FW_TCP_CLIENT);
         h->terminal.result.connection = c->handle;
         h->terminal.result.connection_valid = true;
 #if ESP8266_ENABLE_EVENT_QUEUE
@@ -2970,8 +3011,9 @@ static void esp8266_net_publish(esp8266_handle_t *h, const esp8266_transaction_c
         esp8266_net_cap(h, t->network_value ? ESP8266_FW_PASSIVE_RX_TCP : ESP8266_FW_ACTIVE_RX);
         break;
     case ESP8266_NET_OBS_DINFO:
+    case ESP8266_NET_OBS_DINFO_ON:
         h->network.remote_info_known = true;
-        h->network.remote_info = false;
+        h->network.remote_info = t->network_observation == ESP8266_NET_OBS_DINFO_ON;
         break;
     default:
         break;
@@ -5401,6 +5443,7 @@ static esp8266_status_t esp8266_net_line(esp8266_transaction_context_t *t,
         t->network_conflict = true;
         return ESP8266_PENDING;
     case ESP8266_NET_OBS_DINFO:
+    case ESP8266_NET_OBS_DINFO_ON:
     case ESP8266_NET_OBS_CONNECT:
     case ESP8266_NET_OBS_CLOSE:
     case ESP8266_NET_OBS_MUX_SET:
@@ -5429,7 +5472,7 @@ static esp8266_status_t esp8266_ready_line(
     if (response.status != ESP8266_OK) {
         return response.status;
     }
-#if ESP8266_ENABLE_TCP
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
     esp8266_transaction_context_t *owned = &h->transaction;
     if (h->terminal.state == ESP8266_MAILBOX_RESERVED &&
         (owned->network_observation == ESP8266_NET_OBS_CONNECT ||
@@ -5517,7 +5560,7 @@ static esp8266_status_t esp8266_ready_line(
         return ESP8266_ERROR_PROTOCOL;
     }
 #endif
-#if ESP8266_ENABLE_TCP
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
     if (t->network_observation == ESP8266_NET_OBS_CONNECT ||
         t->network_observation == ESP8266_NET_OBS_CLOSE) {
         if (t->network_conflict || !h->network.table_valid ||
@@ -5529,7 +5572,9 @@ static esp8266_status_t esp8266_ready_line(
 #endif
 #if ESP8266_ENABLE_NETWORK
     if ((t->network_observation == ESP8266_NET_OBS_MUX_SET ||
-         t->network_observation == ESP8266_NET_OBS_RX_SET) &&
+         t->network_observation == ESP8266_NET_OBS_RX_SET ||
+         t->network_observation == ESP8266_NET_OBS_DINFO ||
+         t->network_observation == ESP8266_NET_OBS_DINFO_ON) &&
         (t->network_conflict || !h->network.table_valid)) {
         return ESP8266_ERROR_PROTOCOL;
     }
@@ -6338,7 +6383,7 @@ static esp8266_status_t esp8266_ready_execute(
         }
         return ESP8266_OK;
     }
-#if ESP8266_ENABLE_TCP
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
     if ((h->transaction.network_observation == ESP8266_NET_OBS_CONNECT ||
          h->transaction.network_observation == ESP8266_NET_OBS_CLOSE) &&
         (!h->network.table_valid || h->transaction.network_conflict)) {

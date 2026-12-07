@@ -1192,9 +1192,9 @@ typedef struct {
     uint8_t network_value; /**< Candidate wire value; published only after qualified OK. */
     bool network_seen; /**< Exactly one expected mode response observed. */
     bool network_conflict; /**< Unsolicited report or nonempty socket census. */
-#if ESP8266_ENABLE_TCP
-    size_t network_slot; /**< Reserved TCP link slot, for typed lifecycle operation. */
-#if ESP8266_ENABLE_PASSIVE_RX && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
+    size_t network_slot; /**< Reserved link slot, for typed lifecycle operation. */
+#if ESP8266_ENABLE_TCP && ESP8266_ENABLE_PASSIVE_RX && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
     uint32_t pull_requested; /**< Maximum bytes reserved for passive pull. */
     uint32_t pull_actual; /**< Parsed exact binary response length. */
     uint32_t pull_written; /**< Staged bytes, not yet published to reader. */
@@ -1881,7 +1881,8 @@ esp8266_status_t esp8266_wifi_scan(
  *     rules. CONNECT then OK required; data before terminal qualification fails closed.
  *     Closed slots may be reused only after all buffered bytes are drained; generation
  *     increments without wrap. TCP passive opening is supported with qualified pull
- *     capability and storage. TLS/UDP opening remain unsupported.
+ *     capability and storage. UDP requires an explicitly qualified datagram profile,
+ *     active RX, prebound DATAGRAM storage and fixed peer (mode 0). TLS remains unsupported.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] request Connection request.
  * @param[out] transaction_id Accepted ID; unchanged on rejection.
@@ -1898,7 +1899,7 @@ esp8266_status_t esp8266_connect(
  * @brief Requests socket close.
  *
  * @details Reject stale identities; closed data disposition must be explicit.
- *     TCP close requires matching CLOSED then OK. Host-buffered data remains readable.
+ *     TCP/UDP close requires matching CLOSED then OK. Host-buffered data remains readable.
  *     Socket lifecycle operations do not infer remote IP/local port from the request.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] connection Current identity from the same instance and initialization.
@@ -1965,10 +1966,12 @@ typedef enum {
     ESP8266_NETWORK_PROBE_MUX = 0,
     ESP8266_NETWORK_PROBE_RX_MODE,
     ESP8266_NETWORK_PROBE_EMPTY_TABLE,
-    ESP8266_NETWORK_PROBE_DINFO_OFF
+    ESP8266_NETWORK_PROBE_DINFO_OFF,
+    ESP8266_NETWORK_PROBE_DINFO_ON
 } esp8266_network_probe_t;
 
-/** @brief Probe one network setting or establish an empty table/CIPDINFO=0.
+/** @brief Probe one network setting or establish an empty table/CIPDINFO mode.
+ * @details DINFO_ON requires UDP, active RX and a pristine empty table.
  * @details Requires matching profile rule; no raw CUSTOM_AT feature required.
  *     Consume each terminal result and retire TX before the next request.
  */

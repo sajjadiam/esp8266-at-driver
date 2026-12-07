@@ -34,6 +34,11 @@ typedef struct {
 #if ESP8266_ENABLE_NETWORK
     const char *net_wire, *net_reply;
     esp8266_connection_t links[2];
+#if ESP8266_ENABLE_UDP
+    uint8_t udp_rx[2][16];
+    esp8266_datagram_t udp_descriptors[2][3];
+    esp8266_rx_config_t udp_initial_rx[2];
+#endif
 #if ESP8266_ENABLE_TCP && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
     uint8_t socket_rx[2][16];
     esp8266_rx_config_t initial_rx[2];
@@ -269,7 +274,7 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
     };
     f->registry[0] = &f->profile;
 #if ESP8266_ENABLE_CUSTOM_AT || ESP8266_ENABLE_NETWORK
-    if (owner == 4u || owner == 5u || owner == 6u) {
+    if (owner == 4u || owner == 5u || owner == 6u || owner == 7u) {
         f->profile.rules = rules;
         f->profile.rule_count = ESP8266_CMD_COUNT;
     }
@@ -283,6 +288,16 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
         f->profile.limits.max_frame_length = 32u;
         f->profile.limits.max_receive_length = 6u;
     }
+#if ESP8266_ENABLE_UDP
+    if (owner == 7u) {
+        const uint32_t optional = ESP8266_FW_MULTI_CONNECTION | ESP8266_FW_ACTIVE_RX |
+            ESP8266_FW_UDP | ESP8266_FW_UDP_DATAGRAM;
+        f->profile.capabilities.known |= optional;
+        f->profile.capabilities.supported |= optional;
+        f->profile.limits.max_connections = 2u;
+        f->profile.limits.max_frame_length = 32u;
+    }
+#endif
 #endif
 #endif
     esp8266_config_t config = {
@@ -336,6 +351,22 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
         config.network.initial_rx_count = 2u;
 #endif
     }
+#if ESP8266_ENABLE_UDP
+    if (owner == 7u) {
+        config.features |= ESP8266_FEATURE_UDP;
+        config.network.connections = (esp8266_connection_storage_t){f->links, 2u};
+        config.network.max_rx_chunk_size = 8u;
+        config.network.max_tx_chunk_size = 8u;
+        for (size_t i = 0u; i < 2u; ++i) {
+            f->udp_initial_rx[i] = (esp8266_rx_config_t){
+                .mode = ESP8266_RX_STORAGE_DATAGRAM,
+                .datagrams = {{f->udp_rx[i], sizeof(f->udp_rx[i])}, f->udp_descriptors[i], 3u}
+            };
+        }
+        config.network.initial_rx = f->udp_initial_rx;
+        config.network.initial_rx_count = 2u;
+    }
+#endif
 #endif
 #if ESP8266_ENABLE_AUTO_RECOVERY
     if (owner == 3u) {
@@ -932,6 +963,8 @@ static esp8266_status_t net_command(fixture_t *f, const char *wire, const char *
             admitted = esp8266_qualify_network(&f->h, ESP8266_NETWORK_PROBE_RX_MODE, &id);
         } else if (!strcmp(wire, "AT+CIPSTATE?\r\n")) {
             admitted = esp8266_qualify_network(&f->h, ESP8266_NETWORK_PROBE_EMPTY_TABLE, &id);
+        } else if (!strcmp(wire, "AT+CIPDINFO=1\r\n")) {
+            admitted = esp8266_qualify_network(&f->h, ESP8266_NETWORK_PROBE_DINFO_ON, &id);
         } else {
             assert(!strcmp(wire, "AT+CIPDINFO=0\r\n"));
             admitted = esp8266_qualify_network(&f->h, ESP8266_NETWORK_PROBE_DINFO_OFF, &id);
@@ -951,6 +984,7 @@ static esp8266_status_t net_command(fixture_t *f, const char *wire, const char *
         if (f->h.terminal.state == ESP8266_MAILBOX_RESERVED) {
             assert(f->h.network.mode == before.mode && f->h.network.rx_mode == before.rx_mode);
             assert(f->h.network.remote_info_known == before.remote_info_known);
+            assert(f->h.network.remote_info == before.remote_info);
             assert(f->h.firmware_caps.known == prior_caps);
         }
     }
@@ -1029,6 +1063,8 @@ static void net_socket_setup(fixture_t *f, bool multi, size_t rx, size_t tx, uin
         ESP8266_AT_EFFECT_PARSER, rx, tx) == ESP8266_OK);
 }
 
+#endif
+#if (ESP8266_ENABLE_TCP && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)) || ESP8266_ENABLE_UDP
 static void socket_wire(fixture_t *f, const char *wire, const char *reply)
 {
     f->net_wire = wire;
@@ -1055,6 +1091,81 @@ static esp8266_transaction_result_t socket_result(fixture_t *f, size_t rx, size_
 }
 
 
+#endif
+#if ESP8266_ENABLE_UDP
+static void test_udp_lifecycle(void)
+{
+    const esp8266_connect_request_t request = {
+        .transport = ESP8266_TRANSPORT_UDP, .local_port = 1234u,
+        .remote = {.hostname = {(const uint8_t *)"192.0.2.9", 9u},
+                   .family = ESP8266_IP_V4, .port = 9000u}
+    };
+    for (size_t rx = 1u; rx <= 4u; ++rx) {
+        for (size_t tx = 1u; tx <= 4u; ++tx) {
+            for (unsigned int multi = 0u; multi < 2u; ++multi) {
+                fixture_t f;
+                setup_policy(&f, 7u, ESP8266_RECOVERY_RESET, multi ? UINT32_MAX - 100u : 7u,
+                             false, NULL, 0u, 1u, 0u);
+                lifecycle_ready(&f, rx, tx);
+                assert(net_command(&f, "AT+CIPDINFO=1\r\n", "OK\r\n",
+                    ESP8266_AT_EFFECT_PARSER, rx, tx) == ESP8266_ERROR_UNSUPPORTED);
+                assert(net_command(&f, "AT+CIPMUX?\r\n", multi ? "+CIPMUX:1\r\nOK\r\n" :
+                    "+CIPMUX:0\r\nOK\r\n", 0u, rx, tx) == ESP8266_OK);
+                assert(net_command(&f, "AT+CIPRECVMODE?\r\n", "+CIPRECVMODE:0\r\nOK\r\n",
+                    0u, rx, tx) == ESP8266_OK);
+                assert(net_command(&f, "AT+CIPSTATE?\r\n", "OK\r\n", 0u, rx, tx) == ESP8266_OK);
+                assert(net_command(&f, "AT+CIPDINFO=1\r\n", "ERROR\r\n",
+                    ESP8266_AT_EFFECT_PARSER, rx, tx) == ESP8266_ERROR_FIRMWARE);
+                assert(!f.h.network.remote_info_known);
+                assert(net_command(&f, "AT+CIPDINFO=1\r\n", "OK\r\n",
+                    ESP8266_AT_EFFECT_PARSER, rx, tx) == ESP8266_OK);
+                assert(f.h.network.remote_info_known && f.h.network.remote_info);
+                esp8266_transaction_id_t id = 99u;
+                const uint32_t known = f.profile.capabilities.known;
+                f.profile.capabilities.known &= ~ESP8266_FW_UDP_DATAGRAM;
+                assert(esp8266_connect(&f.h, &request, &id) == ESP8266_ERROR_UNSUPPORTED && id == 99u);
+                f.profile.capabilities.known = known;
+                const char *open = multi ? "AT+CIPSTART=0,\"UDP\",\"192.0.2.9\",9000,1234,0\r\n" :
+                    "AT+CIPSTART=\"UDP\",\"192.0.2.9\",9000,1234,0\r\n";
+                const char *connected = multi ? "0,CONNECT\r\nOK\r\n" : "CONNECT\r\nOK\r\n";
+                socket_wire(&f, open, connected);
+                assert(esp8266_connect(&f.h, &request, &id) == ESP8266_PENDING);
+                assert(!f.links[0].handle.generation);
+                esp8266_transaction_result_t r = socket_result(&f, rx, tx, id);
+                assert(r.status == ESP8266_OK && r.connection_valid);
+                const esp8266_connection_handle_t first = r.connection;
+                assert(f.links[0].transport == ESP8266_TRANSPORT_UDP &&
+                       f.links[0].role == ESP8266_ROLE_DATAGRAM);
+                assert(f.h.firmware_caps.supported & ESP8266_FW_UDP_DATAGRAM);
+                enqueue_text(&f, multi ? "+IPD,0,0,\"192.0.2.9\",9000:" :
+                    "+IPD,0,\"192.0.2.9\",9000:");
+                for (size_t i = 0u; i < 100u && !f.links[0].datagram_count; ++i) {
+                    assert(step(&f, rx, tx, 0u) == ESP8266_PENDING);
+                }
+                assert(f.links[0].datagram_count == 1u && !f.links[0].buffered_rx_bytes);
+                socket_wire(&f, multi ? "AT+CIPCLOSE=0\r\n" : "AT+CIPCLOSE\r\n",
+                    multi ? "0,CLOSED\r\nOK\r\n" : "CLOSED\r\nOK\r\n");
+                assert(esp8266_disconnect(&f.h, &first, &id) == ESP8266_PENDING);
+                r = socket_result(&f, rx, tx, id);
+                assert(r.status == ESP8266_OK && f.links[0].state == ESP8266_CONNECTION_CLOSED);
+                if (!multi) {
+                    assert(esp8266_connect(&f.h, &request, &id) == ESP8266_ERROR_BUSY);
+                }
+                esp8266_datagram_read_t out = {0};
+                assert(esp8266_receive_datagram(&f.h, &first, &out) == ESP8266_OK);
+                assert(!out.info.length && out.info.remote_valid && out.info.remote.port == 9000u);
+                socket_wire(&f, open, connected);
+                assert(esp8266_connect(&f.h, &request, &id) == ESP8266_PENDING);
+                r = socket_result(&f, rx, tx, id);
+                assert(r.status == ESP8266_OK && r.connection.generation == 2u);
+                assert(esp8266_receive_datagram(&f.h, &first, &out) == ESP8266_ERROR_CONNECTION_LOST);
+            }
+        }
+    }
+}
+#endif
+
+#if ESP8266_ENABLE_TCP && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
 static void test_typed_modes(void)
 {
     fixture_t f;
@@ -1294,6 +1405,9 @@ int main(void)
 #endif
 #if ESP8266_ENABLE_NETWORK
         test_network_qualification();
+#if ESP8266_ENABLE_UDP
+        test_udp_lifecycle();
+#endif
 #if ESP8266_ENABLE_TCP && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
         test_socket_lifecycle();
         test_typed_modes();
