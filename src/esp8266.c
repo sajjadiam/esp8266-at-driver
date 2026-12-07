@@ -3958,3 +3958,133 @@ esp8266_status_t esp8266_bootstrap_profile_match(
     };
     return ESP8266_OK;
 }
+
+/* =========================================================================
+ * Internal T08C5: final RX evidence and session publication
+ * ========================================================================= */
+
+static bool esp8266_commit_due(const esp8266_handle_t *h, esp8266_time_t now)
+{
+    return esp8266_pending_due(now, esp8266_probe_start_owner(h) ?
+        h->start_deadline_ms : h->recovery.deadline_ms, true);
+}
+
+/* No fallible operation between the final admission sample and publication. */
+static void esp8266_commit_publish(
+    esp8266_handle_t *h, const esp8266_profile_candidate_t *candidate,
+    esp8266_time_t now
+)
+{
+    const esp8266_state_t previous = h->state;
+#if ESP8266_ENABLE_NETWORK
+    const esp8266_network_config_t *n = &h->config.network;
+    for (size_t i = 0u; i < n->connections.capacity; ++i) {
+        n->connections.data[i] = (esp8266_connection_t){0};
+        if (n->initial_rx_count) {
+            n->connections.data[i].rx = n->initial_rx[i];
+        }
+    }
+    h->network = (esp8266_network_context_t){0};
+#endif
+#if ESP8266_ENABLE_WIFI
+    h->wifi = (esp8266_wifi_context_t){0};
+#endif
+    h->profile = candidate->profile;
+    h->firmware = h->recovery.gmr.info;
+    h->firmware_caps = candidate->observed;
+    ++h->session_id;
+    h->recovery = (esp8266_recovery_context_t){0};
+    h->parser = (esp8266_parser_context_t){.state = ESP8266_PARSER_TEXT};
+    h->start_phase = ESP8266_START_FINISHED;
+    h->start_deadline_ms = 0u;
+#if ESP8266_ENABLE_AUTO_RECOVERY
+    h->auto_recovery_due_valid = false;
+    h->auto_recovery_due_ms = 0u;
+#endif
+    h->fault.latched = false;
+    h->last_error = ESP8266_OK;
+    h->last_process_ms = now;
+    h->synchronized = true;
+    h->state = ESP8266_STATE_READY;
+    esp8266_state_notify(h, previous, now);
+}
+
+esp8266_at_probe_result_t esp8266_bootstrap_commit_step(
+    esp8266_handle_t *h, size_t max_rx
+)
+{
+    esp8266_at_probe_result_t out = {.status = ESP8266_ERROR_INVALID_ARG};
+    if (!h) {
+        return out;
+    }
+    if (h->state == ESP8266_STATE_UNINITIALIZED) {
+        out.status = ESP8266_ERROR_NOT_INITIALIZED;
+        return out;
+    }
+    if (!h->port || (h->state != ESP8266_STATE_PROBING &&
+        h->state != ESP8266_STATE_RECOVERING)) {
+        out.status = ESP8266_ERROR_INVALID_STATE;
+        return out;
+    }
+    if (h->session_id == UINT32_MAX) {
+        out.status = ESP8266_ERROR_ID_EXHAUSTED;
+        return out;
+    }
+    if (!h->port->required.now_ms || !h->port->required.read_rx) {
+        out.status = ESP8266_ERROR_PORT;
+        return out;
+    }
+    if (!h->config.workspace.rx_chunk.data || !h->config.workspace.rx_chunk.capacity) {
+        out.status = ESP8266_ERROR_INVALID_CONFIG;
+        return out;
+    }
+#if ESP8266_ENABLE_NETWORK
+    if (!esp8266_network_valid(&h->config)) {
+        out.status = ESP8266_ERROR_INVALID_CONFIG;
+        return out;
+    }
+#endif
+    const esp8266_port_t *port = h->port;
+    esp8266_time_t now = port->required.now_ms(port->context);
+    esp8266_profile_candidate_t candidate = {0};
+    out.status = esp8266_bootstrap_profile_match(h, now, &candidate);
+    if (out.status != ESP8266_OK) {
+        return out;
+    }
+    now = port->required.now_ms(port->context);
+    if (esp8266_commit_due(h, now)) {
+        out.status = ESP8266_ERROR_TIMEOUT;
+        return out;
+    }
+
+    /* Even with a retained tail, observe sticky RX faults before rejecting it. */
+    const bool retained = h->parser.chunk_offset != h->parser.chunk_length;
+    const esp8266_io_rx_result_t rx = esp8266_io_rx(h, max_rx ? 1u : 0u);
+    out.rx_copied = rx.count;
+    out.uart_faults = rx.faults;
+    out.status = rx.status;
+    if (rx.status != ESP8266_OK && rx.status != ESP8266_ERROR_BUSY) {
+        return out;
+    }
+    now = port->required.now_ms(port->context);
+    if (esp8266_commit_due(h, now)) {
+        out.status = ESP8266_ERROR_TIMEOUT;
+        return out;
+    }
+    if (retained || rx.count) {
+        out.status = ESP8266_ERROR_PROTOCOL;
+        return out;
+    }
+    if (rx.status == ESP8266_ERROR_BUSY) {
+        return out;
+    }
+    if (!max_rx) {
+        out.status = ESP8266_PENDING;
+        return out;
+    }
+
+    /* Logical commit point: complete evidence, sampled before bounded publication. */
+    esp8266_commit_publish(h, &candidate, now);
+    out.status = ESP8266_OK;
+    return out;
+}

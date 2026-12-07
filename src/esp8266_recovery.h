@@ -156,4 +156,29 @@ esp8266_status_t esp8266_bootstrap_profile_match(
     esp8266_profile_candidate_t *candidate
 );
 
+/**
+ * @brief Final RX evidence gate and owner-serialized session publication.
+ * @param[in,out] handle Current completed AT/GMR bootstrap, empty public mailbox.
+ * @param[in] max_rx Available RX copy budget; at most one byte is offered.
+ * @return OK once READY, PENDING on zero budget, ERROR_BUSY on backend BUSY,
+ *     or a fatal/rejection status. Returns RX count and sticky faults for containment.
+ * @details Recompute exact match; do not trust a cached/caller-supplied candidate.
+ *     Check generation, overall deadline and configuration; take a fresh clock
+ *     after matching and after RX. Require no retained tail and a successful
+ *     positive-capacity empty RX read; never drop unexplained data to get READY.
+ *     A zero-budget status-only observation cannot certify emptiness. No TX.
+ *     Once all checks pass, publish profile/identity/observed caps, increment
+ *     generation once, retire old connection records (restore initial RX policies
+ *     without erasing payload memory), release bootstrap ownership, clear active
+ *     fault latch but retain historical record, and notify READY after publication.
+ *     Preserve TX uncertainty, public transaction ID/result history, event history
+ *     and statistics. Failure never publishes a session; RX pump may update framing
+ *     or retained bytes. Caller contains fatal errors before more work.
+ * @note Logical atomicity in serialized owner context, not an ISR/thread lock.
+ *     Work bounded by registry, line/identity and connection capacities; no heap.
+ */
+esp8266_at_probe_result_t esp8266_bootstrap_commit_step(
+    esp8266_handle_t *handle, size_t max_rx
+);
+
 #endif /* ESP8266_RECOVERY_H */
