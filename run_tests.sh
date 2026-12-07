@@ -196,7 +196,14 @@ for cc in gcc clang; do
         printf '%s %s bootstrap_process: ' "$cc" "$mode"
         "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_bootstrap_process.c -o "$build/test"
         "$build/test"
-        nm "$build/esp8266.o" | grep -Eq '[[:space:]]T[[:space:]]esp8266_send_datagram
+        nm "$build/esp8266.o" | grep -Eq '[[:space:]]T[[:space:]]esp8266_send_datagram$'
+        if nm "$build/esp8266.o" | grep -Eq '[[:space:]]T[[:space:]]esp8266_(send|submit)$'; then
+            echo "Unexpected stream/raw send symbol in UDP-only typed build" >&2
+            exit 1
+        fi
+    done
+done
+# Exercise the queue independently of other optional capabilities and verify removal.
 for cc in gcc clang; do
     for mode in event_only event_default; do
         case "$mode" in
