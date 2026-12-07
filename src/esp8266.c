@@ -3369,18 +3369,8 @@ static void esp8266_terminal_invalidate(esp8266_handle_t *handle, esp8266_time_t
 {
     handle->synchronized = false;
 #if ESP8266_ENABLE_WIFI
-    handle->wifi.volatile_config = false;
-#if ESP8266_ENABLE_WIFI_AP
-    handle->wifi.ap_ipv4_known = false;
-    handle->wifi.ap_dhcp_known = false;
-    handle->wifi.ap_lease_known = false;
-#endif
-#if ESP8266_ENABLE_WIFI_SCAN
-    handle->wifi.scan_prepared = false;
-#endif
-#if ESP8266_ENABLE_WIFI_STA
-    handle->wifi.ip_mode = ESP8266_IP_MODE_UNKNOWN;
-#endif
+    /* All Wi-Fi observations belong to the lost synchronization boundary. */
+    handle->wifi = (esp8266_wifi_context_t){0};
 #endif
     if (handle->state == ESP8266_STATE_READY) {
         handle->state = ESP8266_STATE_UNSYNCHRONIZED;

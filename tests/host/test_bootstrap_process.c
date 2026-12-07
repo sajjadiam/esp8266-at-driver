@@ -1449,6 +1449,194 @@ static void wifi_ap_case(fixture_t *f, size_t rx, size_t tx)
 }
 #endif
 
+#if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
+/* Rebootstrap for every negative wire case; never reuse an uncertain session. */
+static void wifi_regression_setup(fixture_t *f, esp8266_wifi_mode_t mode,
+                                  size_t rx, size_t tx)
+{
+    setup_policy(f, 8u, ESP8266_RECOVERY_RESET, UINT32_MAX - 100u,
+                 false, NULL, 0u, 1u, 0u);
+    lifecycle_ready(f, rx, tx);
+    esp8266_transaction_id_t id = 0u;
+    wifi_wire(f, "AT+SYSSTORE=0\r\n", "OK\r\n");
+    assert(esp8266_wifi_prepare_volatile(&f->h, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK);
+    wifi_wire(f, mode == ESP8266_WIFI_MODE_STATION ? "AT+CWMODE=1,0\r\n" :
+        "AT+CWMODE=2\r\n", "OK\r\n");
+    assert(esp8266_wifi_set_mode(&f->h, mode, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK);
+}
+
+static void wifi_failure_result(fixture_t *f, size_t rx, size_t tx,
+                                esp8266_transaction_id_t id, esp8266_status_t expected)
+{
+    for (size_t i = 0u; i < 200u && f->h.terminal.state != ESP8266_MAILBOX_PENDING; ++i) {
+        const esp8266_status_t status = step(f, rx, tx, 0u);
+        assert(status == ESP8266_PENDING || status == ESP8266_OK || status == expected);
+    }
+    esp8266_transaction_result_t result;
+    assert(esp8266_take_result(&f->h, &result) == ESP8266_OK && result.transaction_id == id);
+    assert(result.status == expected && result.outcome == ESP8266_OUTCOME_UNKNOWN);
+    assert(!result.interface_ipv4_valid && !result.interface_mac_valid);
+#if ESP8266_ENABLE_WIFI_STA
+    assert(!result.hostname_valid && f->h.wifi.ip_mode == ESP8266_IP_MODE_UNKNOWN);
+#if ESP8266_ENABLE_DNS
+    assert(!result.dns_valid);
+#endif
+#endif
+#if ESP8266_ENABLE_WIFI_SCAN
+    assert(!f->h.wifi.scan_prepared);
+#endif
+#if ESP8266_ENABLE_WIFI_AP
+    assert(!f->h.wifi.ap_ipv4_known && !f->h.wifi.ap_dhcp_known && !f->h.wifi.ap_lease_known);
+#endif
+    assert(!f->h.synchronized && !f->h.wifi.volatile_config);
+    esp8266_snapshot_t snapshot;
+    assert(esp8266_get_snapshot(&f->h, &snapshot) == ESP8266_OK);
+    assert(!snapshot.network.configuration_valid &&
+        snapshot.network.wifi_mode == ESP8266_WIFI_MODE_UNKNOWN &&
+        snapshot.network.station_state == ESP8266_WIFI_STATE_UNKNOWN &&
+        snapshot.network.ap_state == ESP8266_AP_STATE_UNKNOWN);
+    id = 99u;
+    assert(esp8266_wifi_prepare_volatile(&f->h, &id) != ESP8266_PENDING && id == 99u);
+}
+
+static void test_wifi_query_failures(void)
+{
+    static const struct {
+        esp8266_wifi_mode_t mode;
+        esp8266_status_t (*query)(esp8266_handle_t *, esp8266_transaction_id_t *);
+        const char *wire;
+        const char *reply;
+    } cases[] = {
+#if ESP8266_ENABLE_WIFI_STA
+        {ESP8266_WIFI_MODE_STATION, esp8266_wifi_qualify_sta_ipv4, "AT+CIPSTA?\r\n", "OK\r\n"},
+        {ESP8266_WIFI_MODE_STATION, esp8266_wifi_qualify_sta_ipv4, "AT+CIPSTA?\r\n",
+            "+CIPSTA:ip:\"192.168.9.200\"\r\n+CIPSTA:ip:\"192.168.9.201\"\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_STATION, esp8266_wifi_qualify_sta_ipv4, "AT+CIPSTA?\r\n",
+            "+CIPSTA:ip:\"192.168.9.256\"\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_STATION, esp8266_wifi_qualify_sta_ipv4, "AT+CIPSTA?\r\n",
+            "+CIPSTA:ip:\"192.168.9.200\"\r\nWIFI DISCONNECT\r\n"
+            "+CIPSTA:gateway:\"192.168.9.1\"\r\n+CIPSTA:netmask:\"255.255.255.0\"\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_STATION, esp8266_wifi_query_sta_mac, "AT+CIPSTAMAC?\r\n",
+            "+CIPSTAMAC:\"01:02:03:04:05:06\"\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_STATION, esp8266_wifi_query_sta_mac, "AT+CIPSTAMAC?\r\n",
+            "+CIPSTAMAC:\"02:01:02:03:04:05\"\r\n+CIPSTAMAC:\"02:01:02:03:04:06\"\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_STATION, esp8266_wifi_query_hostname, "AT+CWHOSTNAME?\r\n", "OK\r\n"},
+        {ESP8266_WIFI_MODE_STATION, esp8266_wifi_query_hostname, "AT+CWHOSTNAME?\r\n",
+            "+CWHOSTNAME:node-1\r\n+CWHOSTNAME:node-2\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_STATION, esp8266_wifi_query_hostname, "AT+CWHOSTNAME?\r\n",
+            "+CWHOSTNAME:\"node,1\"\r\nOK\r\n"},
+#if ESP8266_ENABLE_DNS
+        {ESP8266_WIFI_MODE_STATION, esp8266_wifi_query_dns, "AT+CIPDNS?\r\n", "OK\r\n"},
+        {ESP8266_WIFI_MODE_STATION, esp8266_wifi_query_dns, "AT+CIPDNS?\r\n",
+            "+CIPDNS:2,\"192.0.2.1\"\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_STATION, esp8266_wifi_query_dns, "AT+CIPDNS?\r\n",
+            "+CIPDNS:1,\"192.0.2.1\"\r\n+CIPDNS:0\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_STATION, esp8266_wifi_query_dns, "AT+CIPDNS?\r\n",
+            "+CIPDNS:1,\"192.0.2.1\",\"192.0.2.2\",\"192.0.2.3\",\"192.0.2.4\"\r\nOK\r\n"},
+#endif
+#endif
+#if ESP8266_ENABLE_WIFI_AP
+        {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_qualify_ap_ipv4, "AT+CIPAP?\r\n",
+            "+CIPAP:ip:\"192.168.9.1\"\r\n+CIPAP:gateway:\"192.168.9.1\"\r\n"
+            "+CIPAP:netmask:\"255.0.255.0\"\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_qualify_ap_ipv4, "AT+CIPAP?\r\n",
+            "+CIPSTA:ip:\"192.168.9.1\"\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_query_ap_mac, "AT+CIPAPMAC?\r\n",
+            "+CIPAPMAC:\"00:00:00:00:00:00\"\r\nOK\r\n"},
+#endif
+    };
+    for (size_t rx = 1u; rx <= 4u; rx += 3u) {
+        for (size_t tx = 1u; tx <= 4u; tx += 3u) {
+            for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+                fixture_t f;
+                wifi_regression_setup(&f, cases[i].mode, rx, tx);
+                wifi_wire(&f, cases[i].wire, cases[i].reply);
+                esp8266_transaction_id_t id = 0u;
+                assert(cases[i].query(&f.h, &id) == ESP8266_PENDING);
+                wifi_failure_result(&f, rx, tx, id, ESP8266_ERROR_PROTOCOL);
+            }
+        }
+    }
+}
+
+#if ESP8266_ENABLE_WIFI_STA
+static void test_wifi_join_failures(void)
+{
+    const esp8266_station_config_t config = {
+        .ssid = {(const uint8_t *)"test", 4u},
+        .password = {(const uint8_t *)"12345678", 8u}
+    };
+    static const char *const replies[] = {
+        "OK\r\n", "WIFI GOT IP\r\nOK\r\n",
+        "WIFI CONNECTED\r\nWIFI GOT IP\r\nWIFI DISCONNECT\r\nOK\r\n",
+        "+CWJAP:2\r\nWIFI CONNECTED\r\nWIFI GOT IP\r\nOK\r\n",
+        "", ""
+    };
+    for (size_t rx = 1u; rx <= 4u; rx += 3u) {
+        for (size_t tx = 1u; tx <= 4u; tx += 3u) {
+            for (size_t i = 0u; i < sizeof(replies) / sizeof(replies[0]); ++i) {
+                fixture_t f;
+                wifi_regression_setup(&f, ESP8266_WIFI_MODE_STATION, rx, tx);
+                wifi_wire(&f, "AT+CWJAP=\"test\",\"12345678\"\r\n", replies[i]);
+                esp8266_transaction_id_t id = 0u;
+                assert(esp8266_wifi_join(&f.h, &config, &id) == ESP8266_PENDING);
+                esp8266_status_t expected = ESP8266_ERROR_PROTOCOL;
+                if (i == 4u) {
+                    for (size_t n = 0u; n < 100u &&
+                         f.h.transaction.state != ESP8266_TRANSACTION_WAIT_RESPONSE; ++n) {
+                        assert(step(&f, rx, tx, 0u) == ESP8266_PENDING);
+                    }
+                    assert(f.h.transaction.state == ESP8266_TRANSACTION_WAIT_RESPONSE);
+                    f.now = f.h.transaction.phase_deadline_ms;
+                    expected = ESP8266_ERROR_TIMEOUT;
+                } else if (i == 5u) {
+                    for (size_t n = 0u; n < 100u && !f.written; ++n) {
+                        assert(step(&f, rx, 1u, 0u) == ESP8266_PENDING);
+                    }
+                    assert(f.written == 1u);
+                    assert(esp8266_cancel(&f.h, id) == ESP8266_PENDING);
+                    expected = ESP8266_ERROR_CANCELED;
+                }
+                wifi_failure_result(&f, rx, tx, id, expected);
+                for (size_t n = 0u; n < sizeof(f.identity); ++n) {
+                    assert(!f.identity[n]);
+                }
+                if (i == 5u) {
+                    assert(f.written == 1u);
+                }
+            }
+        }
+    }
+}
+#endif
+
+#if ESP8266_ENABLE_WIFI_STA && ESP8266_ENABLE_WIFI_SCAN
+static void test_wifi_scan_failure_after_overflow(void)
+{
+    for (size_t rx = 1u; rx <= 4u; rx += 3u) {
+        for (size_t tx = 1u; tx <= 4u; tx += 3u) {
+            fixture_t f;
+            wifi_regression_setup(&f, ESP8266_WIFI_MODE_STATION, rx, tx);
+            esp8266_transaction_id_t id = 0u;
+            wifi_wire(&f, "AT+CWLAPOPT=1,31,-100,65535\r\n", "OK\r\n");
+            assert(esp8266_wifi_prepare_scan(&f.h, &id) == ESP8266_PENDING);
+            assert(wifi_result(&f, rx, tx, id).status == ESP8266_OK);
+            uint8_t byte = 0xa5u;
+            esp8266_buffer_t response = {&byte, 1u};
+            wifi_wire(&f, "AT+CWLAP\r\n",
+                "+CWLAP:(0,\"test\",-40,\"02:01:02:03:04:05\",1)\r\n"
+                "+CWLAP:(0,\"bad\",-40,\"02:01:02:03:04:05\",15)\r\nOK\r\n");
+            assert(esp8266_wifi_scan(&f.h, &response, &id) == ESP8266_PENDING);
+            wifi_failure_result(&f, rx, tx, id, ESP8266_ERROR_PROTOCOL);
+            assert(byte == 0xa5u);
+        }
+    }
+}
+#endif
+#endif
+
 static void test_wifi_mode(void)
 {
     for (size_t rx = 1u; rx <= 4u; ++rx) {
@@ -2167,6 +2355,15 @@ int main(void)
         test_retry_policy();
 #if ESP8266_ENABLE_WIFI
         test_wifi_mode();
+#if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
+        test_wifi_query_failures();
+#endif
+#if ESP8266_ENABLE_WIFI_STA
+        test_wifi_join_failures();
+#if ESP8266_ENABLE_WIFI_SCAN
+        test_wifi_scan_failure_after_overflow();
+#endif
+#endif
 #endif
 #if ESP8266_ENABLE_CUSTOM_AT
         test_full_lifecycle();
