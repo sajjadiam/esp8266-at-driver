@@ -4745,6 +4745,224 @@ static esp8266_status_t esp8266_ready_line(
         esp8266_transaction_publish(h, &decision, now) : stop;
 }
 
+
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+/* ESP-04A: never infer a wire grammar from requested configuration. */
+static bool esp8266_stream_grammar(const esp8266_handle_t *h, esp8266_dispatch_input_t *in)
+{
+    const esp8266_network_context_t *n = &h->network;
+    const uint32_t caps = h->firmware_caps.known & h->firmware_caps.supported;
+    if (!h->profile || !n->table_valid || !n->remote_info_known || n->remote_info ||
+        (h->profile->grammar != ESP8266_GRAMMAR_ESP_AT_2_3 &&
+         h->profile->grammar != ESP8266_GRAMMAR_ESP_AT_2_2) ||
+        !h->profile->limits.max_connections ||
+        (n->mode != ESP8266_CONNECTION_MODE_SINGLE &&
+         n->mode != ESP8266_CONNECTION_MODE_MULTIPLE) ||
+        (n->mode == ESP8266_CONNECTION_MODE_MULTIPLE && !(caps & ESP8266_FW_MULTI_CONNECTION)) ||
+        !h->config.network.max_rx_chunk_size ||
+        !(h->config.features & (ESP8266_FEATURE_TCP | ESP8266_FEATURE_TLS))) {
+        return false;
+    }
+    const bool multiple = n->mode == ESP8266_CONNECTION_MODE_MULTIPLE;
+    const esp8266_link_id_t max_id = (esp8266_link_id_t)(h->profile->limits.max_connections - 1u);
+    if (n->rx_mode == ESP8266_RX_MODE_ACTIVE && (caps & ESP8266_FW_ACTIVE_RX) &&
+        h->profile->limits.max_frame_length) {
+        in->ipd_mode = ESP8266_DISPATCH_IPD_ACTIVE;
+        in->active = (esp8266_ipd_grammar_t){
+            .max_frame_length = h->profile->limits.max_frame_length,
+            .max_link_id = max_id, .multiple = multiple
+        };
+        return true;
+    }
+#if ESP8266_ENABLE_PASSIVE_RX
+    if (n->rx_mode == ESP8266_RX_MODE_PASSIVE && (caps & ESP8266_FW_PASSIVE_RX_TCP) &&
+        (h->config.features & ESP8266_FEATURE_PASSIVE_RX)) {
+        in->ipd_mode = ESP8266_DISPATCH_IPD_PASSIVE;
+        in->passive = (esp8266_pending_grammar_t){
+            .max_pending_length = INT32_MAX, .max_link_id = max_id, .multiple = multiple
+        };
+        return true;
+    }
+#endif
+    return false;
+}
+
+static bool esp8266_stream_identity_equal(const esp8266_connection_handle_t *a,
+                                          const esp8266_connection_handle_t *b)
+{
+    return a->session_id == b->session_id && a->generation == b->generation &&
+        a->link_id == b->link_id;
+}
+
+static bool esp8266_stream_transport(const esp8266_handle_t *h, const esp8266_connection_t *c)
+{
+#if ESP8266_ENABLE_TCP
+    if (c->transport == ESP8266_TRANSPORT_TCP) {
+        return (h->config.features & ESP8266_FEATURE_TCP) != 0u;
+    }
+#endif
+#if ESP8266_ENABLE_TLS
+    if (c->transport == ESP8266_TRANSPORT_TLS) {
+        return (h->config.features & ESP8266_FEATURE_TLS) != 0u;
+    }
+#endif
+    return false;
+}
+
+#if ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER
+/* Check queue invariants without overflowing read + count. */
+static bool esp8266_stream_storage(const esp8266_handle_t *h, const esp8266_connection_t *c)
+{
+    const size_t cap = c->rx.buffer.capacity;
+    const size_t rd = c->rx_read_offset, wr = c->rx_write_offset, count = c->buffered_rx_bytes;
+    if (!cap || !esp8266_rx_storage_valid(&c->rx, h->config.features) || count > cap) {
+        return false;
+    }
+#if ESP8266_ENABLE_RX_LINEAR_BUFFER
+    if (c->rx.mode == ESP8266_RX_STORAGE_LINEAR) {
+        return rd <= wr && wr <= cap && count == wr - rd;
+    }
+#endif
+#if ESP8266_ENABLE_RX_RING_BUFFER
+    if (c->rx.mode == ESP8266_RX_STORAGE_RING && rd < cap && wr < cap) {
+        const size_t tail = cap - rd;
+        return wr == (count >= tail ? count - tail : rd + count);
+    }
+#endif
+    return false;
+}
+
+static size_t esp8266_stream_free(const esp8266_connection_t *c)
+{
+    return c->rx.mode == ESP8266_RX_STORAGE_LINEAR ?
+        c->rx.buffer.capacity - c->rx_write_offset :
+        c->rx.buffer.capacity - c->buffered_rx_bytes;
+}
+
+static size_t esp8266_stream_advance(const esp8266_connection_t *c, size_t offset)
+{
+    ++offset;
+    return c->rx.mode == ESP8266_RX_STORAGE_RING && offset == c->rx.buffer.capacity ?
+        0u : offset;
+}
+#endif
+
+esp8266_status_t esp8266_read(
+    esp8266_handle_t *h, const esp8266_connection_handle_t *connection,
+    esp8266_buffer_t *destination, size_t *received
+)
+{
+    if (!h || !connection || !destination || !received ||
+        !destination->data || !destination->capacity) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (h->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!h->port || h->state != ESP8266_STATE_READY || !h->synchronized ||
+        h->fault.latched || !h->network.table_valid) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    esp8266_connection_t *c = esp8266_urc_find_link(h, connection->link_id);
+    if (!c || !esp8266_stream_identity_equal(connection, &c->handle) ||
+        c->rx_data_lost || (c->state != ESP8266_CONNECTION_OPEN &&
+                           c->state != ESP8266_CONNECTION_CLOSED)) {
+        return ESP8266_ERROR_CONNECTION_LOST;
+    }
+    if (!esp8266_stream_transport(h, c)) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+#if ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER
+    if (!esp8266_stream_storage(h, c)) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    const size_t count = destination->capacity < c->buffered_rx_bytes ?
+        destination->capacity : c->buffered_rx_bytes;
+    if (!count) {
+        return ESP8266_ERROR_NO_DATA;
+    }
+    for (size_t i = 0u; i < count; ++i) {
+        destination->data[i] = c->rx.buffer.data[c->rx_read_offset];
+        c->rx_read_offset = esp8266_stream_advance(c, c->rx_read_offset);
+    }
+    c->buffered_rx_bytes -= count;
+    if (!c->buffered_rx_bytes) {
+        c->rx_read_offset = c->rx_write_offset = 0u;
+    }
+    *received = count;
+    return ESP8266_OK;
+#else
+    return ESP8266_ERROR_UNSUPPORTED;
+#endif
+}
+
+static esp8266_status_t esp8266_stream_header(esp8266_handle_t *h,
+                                             const esp8266_dispatch_result_t *token)
+{
+    esp8266_connection_t *c = esp8266_urc_find_link(h, token->header.link_id);
+    if (!c || c->state != ESP8266_CONNECTION_OPEN || c->rx_data_lost ||
+        !esp8266_stream_transport(h, c)) {
+        return ESP8266_ERROR_CONNECTION_LOST;
+    }
+    if (token->kind == ESP8266_PARSE_PENDING_DATA) {
+        /* Notification is an absolute firmware observation, not an increment. */
+        c->firmware_pending_rx_bytes = token->header.length;
+        c->pending_rx_valid = true;
+        return ESP8266_PENDING;
+    }
+#if ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER
+    if (!esp8266_stream_storage(h, c)) {
+        c->rx_data_lost = true;
+        c->state = ESP8266_CONNECTION_FAULT;
+        return ESP8266_ERROR_DATA_LOSS;
+    }
+    h->network.rx_target = token->header.length ? c->handle : (esp8266_connection_handle_t){0};
+    return ESP8266_PENDING;
+#else
+    c->rx_data_lost = true;
+    c->state = ESP8266_CONNECTION_FAULT;
+    return ESP8266_ERROR_DATA_LOSS;
+#endif
+}
+
+static esp8266_status_t esp8266_stream_payload(esp8266_handle_t *h,
+                                              const esp8266_dispatch_result_t *offer)
+{
+    const esp8266_connection_handle_t *target = &h->network.rx_target;
+    esp8266_connection_t *c = esp8266_urc_find_link(h, target->link_id);
+    if (!c || !esp8266_stream_identity_equal(target, &c->handle) ||
+        c->state != ESP8266_CONNECTION_OPEN || c->rx_data_lost ||
+        !esp8266_stream_transport(h, c)) {
+        return ESP8266_ERROR_CONNECTION_LOST;
+    }
+#if ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER
+    if (esp8266_stream_storage(h, c) && offer->bytes.length <= esp8266_stream_free(c)) {
+        const size_t count = offer->bytes.length;
+        for (size_t i = 0u; i < count; ++i) {
+            c->rx.buffer.data[c->rx_write_offset] = offer->bytes.data[i];
+            c->rx_write_offset = esp8266_stream_advance(c, c->rx_write_offset);
+        }
+        c->buffered_rx_bytes += count;
+        const esp8266_binary_result_t done = esp8266_parser_dispatch_commit(&h->parser, offer, count);
+        if (done.consumed != count) {
+            return ESP8266_ERROR_PARSER;
+        }
+        if (done.kind == ESP8266_PARSE_FRAME_END) {
+            h->network.rx_target = (esp8266_connection_handle_t){0};
+        }
+        return ESP8266_PENDING;
+    }
+#else
+    (void)offer;
+#endif
+    /* Conservative policy: no silent stream truncation, no unproved backpressure.
+     * Existing delivered bytes cannot be revoked; invalidate all future reads. */
+    c->rx_data_lost = true;
+    c->state = ESP8266_CONNECTION_FAULT;
+    return ESP8266_ERROR_DATA_LOSS;
+}
+#endif
+
 static esp8266_status_t esp8266_ready_execute(
     esp8266_handle_t *h, const esp8266_budget_t *budget, esp8266_work_t *work
 )
@@ -4773,8 +4991,14 @@ static esp8266_status_t esp8266_ready_execute(
     if (rx.status == ESP8266_ERROR_BUSY) {
         return ESP8266_PENDING;
     }
-    /* No data header/payload routing until actual network grammar is qualified. */
-    if (h->parser.state != ESP8266_PARSER_TEXT) {
+    esp8266_dispatch_input_t input = {
+        .now = now, .frame_ms = h->config.timeouts.frame_ms, .max_bytes = 1u
+    };
+    bool stream = false;
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+    stream = esp8266_stream_grammar(h, &input);
+#endif
+    if (h->parser.state != ESP8266_PARSER_TEXT && !stream) {
         return esp8266_ready_fault(h, ESP8266_ERROR_PROTOCOL, 0u,
                                    ESP8266_ERROR_SOURCE_PARSER, now);
     }
@@ -4785,21 +5009,37 @@ static esp8266_status_t esp8266_ready_execute(
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
         prompt = esp8266_transaction_prompt_expected(h, now);
 #endif
-        const esp8266_dispatch_input_t input = {
-            .now = now, .frame_ms = h->config.timeouts.frame_ms, .max_bytes = 1u,
-            .prompt_expected = prompt
-        };
+        input.prompt_expected = prompt;
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+        if (h->parser.state == ESP8266_PARSER_BINARY) {
+            const size_t left = budget->max_rx_bytes - parsed;
+            const size_t limit = h->config.network.max_rx_chunk_size;
+            input.max_bytes = left < limit ? left : limit;
+        }
+#endif
         const esp8266_dispatch_result_t token = esp8266_parser_dispatch(
             &h->parser, &h->config.workspace, &input);
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+        if (token.status == ESP8266_OK && token.kind == ESP8266_PARSE_PAYLOAD && stream) {
+            status = esp8266_stream_payload(h, &token);
+            return status == ESP8266_PENDING ? status :
+                esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_NETWORK, now);
+        }
+#endif
         if (token.status != ESP8266_OK || !token.consumed) {
             return esp8266_ready_fault(h, token.status == ESP8266_OK ?
                 ESP8266_ERROR_PARSER : token.status, 0u, ESP8266_ERROR_SOURCE_PARSER, now);
         }
         parsed += token.consumed;
-        /* The dispatcher translates a newly recognized HEADER to MORE.
-         * Do not interpret even one header/body byte before network routing
-         * has been qualified. Check state after every dispatched octet. */
-        if (h->parser.state != ESP8266_PARSER_TEXT) {
+        /* Reject unsupported data prefixes at HEADER handoff, before parsing
+         * any header fields; +CIPRECVDATA needs separate pull ownership. */
+        if (h->parser.state != ESP8266_PARSER_TEXT &&
+            (!stream || (h->parser.state == ESP8266_PARSER_HEADER &&
+             (h->parser.line_length < 4u ||
+              h->config.workspace.line.data[0] != (uint8_t)'+' ||
+              h->config.workspace.line.data[1] != (uint8_t)'I' ||
+              h->config.workspace.line.data[2] != (uint8_t)'P' ||
+              h->config.workspace.line.data[3] != (uint8_t)'D')))) {
             now = port->required.now_ms(port->context);
             return esp8266_ready_fault(h, ESP8266_ERROR_PROTOCOL, 0u,
                                        ESP8266_ERROR_SOURCE_PARSER, now);
@@ -4808,6 +5048,20 @@ static esp8266_status_t esp8266_ready_execute(
             continue;
         }
         now = port->required.now_ms(port->context);
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+        /* Bind the binary owner before a local stop can publish a result while
+         * leaving READY synchronized. The next step checks transaction deadline. */
+        if (stream && (token.kind == ESP8266_PARSE_FRAME_START ||
+                       token.kind == ESP8266_PARSE_PENDING_DATA)) {
+            status = esp8266_parser_guard(&h->parser, now, false);
+            if (status != ESP8266_OK) {
+                return esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_PARSER, now);
+            }
+            status = esp8266_stream_header(h, &token);
+            return status == ESP8266_PENDING ? status :
+                esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_NETWORK, now);
+        }
+#endif
         status = esp8266_ready_stop(h, now);
         if (status != ESP8266_PENDING) {
             return status == ESP8266_OK ? status :
@@ -4832,7 +5086,8 @@ static esp8266_status_t esp8266_ready_execute(
     }
     /* A nonempty read (even fully framed) never authorizes TX in the same pass. */
     if (parsed || rx.count || h->parser.chunk_offset != h->parser.chunk_length ||
-        h->parser.line_length || h->parser.cr_pending || !budget->max_rx_bytes) {
+        h->parser.state != ESP8266_PARSER_TEXT || h->parser.line_length ||
+        h->parser.cr_pending || !budget->max_rx_bytes) {
         return ESP8266_PENDING;
     }
     if (h->terminal.state != ESP8266_MAILBOX_RESERVED) {

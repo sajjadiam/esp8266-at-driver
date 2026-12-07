@@ -155,6 +155,9 @@ for cc in gcc clang; do
         printf '%s %s software_reset: ' "$cc" "$mode"
         "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_software_reset.c -o "$build/test"
         "$build/test"
+        printf '%s %s stream_rx: ' "$cc" "$mode"
+        "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_stream_rx.c -o "$build/test"
+        "$build/test"
     done
 done
 # Independently exercise optional TX modes and CUSTOM_AT without any network transport.

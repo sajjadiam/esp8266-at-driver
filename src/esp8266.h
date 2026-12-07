@@ -1218,6 +1218,9 @@ typedef struct {
     esp8266_connection_mode_t mode; /**< Observed multiplexing. */
     esp8266_rx_mode_t rx_mode; /**< Observed RX mode. */
     bool table_valid; /**< Connection table valid. */
+    bool remote_info_known; /**< Observed CIPDINFO setting, not a requested default. */
+    bool remote_info; /**< Observed CIPDINFO=1. */
+    esp8266_connection_handle_t rx_target; /**< Current binary stream frame owner. */
 } esp8266_network_context_t;
 /** @brief Private physical recovery progress. */
 typedef enum {
@@ -1977,7 +1980,11 @@ esp8266_status_t esp8266_send(
 /**
  * @brief Consumes buffered stream bytes.
  *
- * @details Reject invalidated streams; no hidden UART I/O.
+ * @details Reject invalidated streams; no hidden UART I/O. Linear and ring storage
+ *     supported when compiled and enabled. A clean closed stream may be drained.
+ *     Linear storage reuses its prefix only when fully drained; ring reuses consumed
+ *     space immediately. Destination and output count must not alias driver storage.
+ *     On failure the output count and destination are unchanged.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] connection Current identity from the same instance and initialization.
  * @param[in,out] destination Writable destination.
@@ -2103,8 +2110,11 @@ esp8266_status_t esp8266_next_deadline(const esp8266_handle_t *handle, esp8266_t
  *     bytes. Zero byte budgets still service deadlines and eligible status observations.
  *     Optional state events beyond max_events are dropped with loss accounting.
  *     T08C6B services READY text responses, qualified URCs, command/prompt/payload
- *     TX and terminal publication; at most one token per step. Binary/header routing
- *     is not integrated and fails closed. Canonical full-command echo after complete
+ *     TX and terminal publication; at most one token per step. Qualified TCP/TLS active
+ *     RX and passive notifications are routed; unknown grammar, UDP, remote endpoint
+ *     headers, application sinks and passive pull fail closed. Any stream overflow
+ *     invalidates the link and session in this increment, irrespective of requested
+ *     overflow policy. Canonical full-command echo after complete
  *     acceptance is supported; echo during partial acceptance can stall until timeout.
  *     For partial TX use firmware with echo disabled. Information lines of a waiting
  *     standard command are stored as exact bytes plus CR/LF when a response buffer
