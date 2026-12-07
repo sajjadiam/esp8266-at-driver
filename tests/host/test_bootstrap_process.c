@@ -1163,6 +1163,127 @@ static void udp_send_case(fixture_t *f, const esp8266_connection_handle_t *conne
         result.bytes_confirmed_valid && result.bytes_confirmed == 3u);
 }
 
+/* Each negative case starts with a new qualified session and a typed UDP socket. */
+static void udp_failure_setup(fixture_t *f, bool multi, uint32_t now,
+                              esp8266_connection_handle_t *connection)
+{
+    setup_policy(f, 7u, ESP8266_RECOVERY_RESET, now, false, NULL, 0u, 1u, 0u);
+    lifecycle_ready(f, 4u, 4u);
+    assert(net_command(f, "AT+CIPMUX?\r\n", multi ? "+CIPMUX:1\r\nOK\r\n" :
+        "+CIPMUX:0\r\nOK\r\n", 0u, 4u, 4u) == ESP8266_OK);
+    assert(net_command(f, "AT+CIPRECVMODE?\r\n", "+CIPRECVMODE:0\r\nOK\r\n",
+        0u, 4u, 4u) == ESP8266_OK);
+    assert(net_command(f, "AT+CIPSTATE?\r\n", "OK\r\n", 0u, 4u, 4u) == ESP8266_OK);
+    assert(net_command(f, "AT+CIPDINFO=0\r\n", "OK\r\n",
+        ESP8266_AT_EFFECT_PARSER, 4u, 4u) == ESP8266_OK);
+    const esp8266_connect_request_t request = {
+        .transport = ESP8266_TRANSPORT_UDP,
+        .remote = {.hostname = {(const uint8_t *)"192.0.2.9", 9u},
+                   .family = ESP8266_IP_V4, .port = 9000u}
+    };
+    socket_wire(f, multi ? "AT+CIPSTART=0,\"UDP\",\"192.0.2.9\",9000\r\n" :
+        "AT+CIPSTART=\"UDP\",\"192.0.2.9\",9000\r\n",
+        multi ? "0,CONNECT\r\nOK\r\n" : "CONNECT\r\nOK\r\n");
+    esp8266_transaction_id_t id = 0u;
+    assert(esp8266_connect(&f->h, &request, &id) == ESP8266_PENDING);
+    const esp8266_transaction_result_t r = socket_result(f, 4u, 4u, id);
+    assert(r.status == ESP8266_OK && r.connection_valid);
+    *connection = r.connection;
+}
+
+/* Advance to a phase without allowing an unbounded loop or extra TX. */
+static void udp_wait_phase(fixture_t *f, esp8266_transaction_state_t phase)
+{
+    for (size_t i = 0u; i < 100u && f->h.transaction.state != phase; ++i) {
+        assert(step(f, 4u, 1u, 0u) == ESP8266_PENDING);
+    }
+    assert(f->h.transaction.state == phase);
+}
+
+static void test_udp_send_failures(void)
+{
+    static const struct {
+        esp8266_status_t status;
+        esp8266_outcome_t outcome;
+        uint32_t accepted;
+        bool synchronized;
+    } cases[] = {
+        {ESP8266_ERROR_CANCELED, ESP8266_OUTCOME_NOT_EXECUTED, 0u, true},
+        {ESP8266_ERROR_CANCELED, ESP8266_OUTCOME_UNKNOWN, 1u, false},
+        {ESP8266_ERROR_TIMEOUT, ESP8266_OUTCOME_UNKNOWN, 0u, false},
+        {ESP8266_ERROR_TIMEOUT, ESP8266_OUTCOME_UNKNOWN, 3u, false},
+        {ESP8266_ERROR_FIRMWARE, ESP8266_OUTCOME_FAILED, 0u, true},
+        {ESP8266_ERROR_SEND_FAILED, ESP8266_OUTCOME_FAILED, 3u, false},
+        {ESP8266_ERROR_CONNECTION_LOST, ESP8266_OUTCOME_UNKNOWN, 0u, false},
+        {ESP8266_ERROR_PROTOCOL, ESP8266_OUTCOME_UNKNOWN, 0u, false}
+    };
+    const esp8266_datagram_send_t request = {
+        .send = {.payload = {(const uint8_t *)"abc", 3u}}
+    };
+    for (unsigned int multi = 0u; multi < 2u; ++multi) {
+        for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+            fixture_t f;
+            esp8266_connection_handle_t connection;
+            udp_failure_setup(&f, multi != 0u, multi ? UINT32_MAX - 100u : 7u, &connection);
+            const char *wire = multi ? "AT+CIPSEND=0,3\r\n" : "AT+CIPSEND=3\r\n";
+            esp8266_transaction_id_t id = 99u;
+            const uint32_t caps = f.h.firmware_caps.known;
+            f.h.firmware_caps.known &= ~ESP8266_FW_UDP_DATAGRAM;
+            assert(esp8266_send_datagram(&f.h, &connection, &request, &id) ==
+                ESP8266_ERROR_UNSUPPORTED && id == 99u);
+            f.h.firmware_caps.known = caps;
+            esp8266_datagram_send_t invalid = {0};
+            assert(esp8266_send_datagram(&f.h, &connection, &invalid, &id) ==
+                ESP8266_ERROR_INVALID_ARG && id == 99u);
+            invalid.send.payload = (esp8266_const_buffer_t){(const uint8_t *)"123456789", 9u};
+            assert(esp8266_send_datagram(&f.h, &connection, &invalid, &id) ==
+                ESP8266_ERROR_BUFFER_OVERFLOW && id == 99u);
+            const char *reply = i == 4u ? "ERROR\r\n" : i == 7u ? "SEND OK\r\n" :
+                (i == 2u || i == 6u) ? "OK\r\n" : "OK\r\n>";
+            socket_wire(&f, wire, reply);
+            const unsigned int before = f.tx_calls;
+            assert(esp8266_send_datagram(&f.h, &connection, &request, &id) == ESP8266_PENDING);
+            if (i == 0u) {
+                assert(esp8266_cancel(&f.h, id) == ESP8266_PENDING);
+                assert(f.tx_calls == before && !f.written);
+            } else if (i == 2u || i == 6u) {
+                udp_wait_phase(&f, ESP8266_TRANSACTION_WAIT_PROMPT);
+                if (i == 2u) {
+                    f.now = f.h.transaction.phase_deadline_ms;
+                } else {
+                    enqueue_text(&f, multi ? "0,CLOSED\r\n" : "CLOSED\r\n");
+                }
+            } else if (i == 1u || i == 3u || i == 5u) {
+                udp_wait_phase(&f, ESP8266_TRANSACTION_PAYLOAD_TX);
+                socket_wire(&f, "abc", i == 5u ? "SEND FAIL\r\n" : "");
+                if (i == 1u) {
+                    assert(step(&f, 4u, 1u, 0u) == ESP8266_PENDING);
+                    assert(f.h.transaction.payload_offset == 1u);
+                    assert(esp8266_cancel(&f.h, id) == ESP8266_PENDING);
+                } else {
+                    udp_wait_phase(&f, ESP8266_TRANSACTION_WAIT_SEND_RESULT);
+                    if (i == 3u) {
+                        f.now = f.h.transaction.phase_deadline_ms;
+                    }
+                }
+            }
+            const esp8266_transaction_result_t result = socket_result(&f, 4u, 1u, id);
+            assert(result.status == cases[i].status && result.outcome == cases[i].outcome);
+            assert(result.bytes_accepted == cases[i].accepted &&
+                !result.bytes_confirmed_valid && !result.bytes_confirmed);
+            assert(f.h.synchronized == cases[i].synchronized &&
+                f.h.network.table_valid == cases[i].synchronized);
+            if (i == 1u) {
+                assert(f.written == 1u);
+            }
+            if (!cases[i].synchronized) {
+                assert(esp8266_send_datagram(&f.h, &connection, &request, &id) ==
+                    ESP8266_ERROR_INVALID_STATE);
+            }
+        }
+    }
+}
+
 static void test_udp_lifecycle(void)
 {
     const esp8266_connect_request_t request = {
@@ -1488,6 +1609,7 @@ int main(void)
         test_network_qualification();
 #if ESP8266_ENABLE_UDP
         test_udp_lifecycle();
+        test_udp_send_failures();
 #endif
 #if ESP8266_ENABLE_TCP && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
         test_socket_lifecycle();
