@@ -75,7 +75,9 @@ static const char *const stems[] = {
     , [ESP8266_CMD_SYSSTORE] = "AT+SYSSTORE",
     [ESP8266_CMD_CWMODE] = "AT+CWMODE",
     [ESP8266_CMD_CWJAP] = "AT+CWJAP",
-    [ESP8266_CMD_CWQAP] = "AT+CWQAP"
+    [ESP8266_CMD_CWQAP] = "AT+CWQAP",
+    [ESP8266_CMD_CWDHCP] = "AT+CWDHCP",
+    [ESP8266_CMD_CIPSTA] = "AT+CIPSTA"
 #endif
 #if ESP8266_ENABLE_NETWORK
     , [ESP8266_CMD_CIPMUX] = "AT+CIPMUX",
@@ -103,6 +105,12 @@ static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COU
         .required_capabilities = ESP8266_FW_WIFI_STA,
         .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK},
     [ESP8266_CMD_CWQAP][ESP8266_AT_EXECUTE] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_STA,
+        .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK},
+    [ESP8266_CMD_CWDHCP][ESP8266_AT_SET] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_STA,
+        .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK},
+    [ESP8266_CMD_CIPSTA][ESP8266_AT_SET] = {.supported = true,
         .required_capabilities = ESP8266_FW_WIFI_STA,
         .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK}
 #endif
@@ -1004,6 +1012,59 @@ static void wifi_wire(fixture_t *f, const char *wire, const char *reply)
 }
 
 #if ESP8266_ENABLE_WIFI_STA
+static void wifi_ipv4_case(fixture_t *f, size_t rx, size_t tx)
+{
+    const esp8266_station_ipv4_config_t dhcp = {.mode = ESP8266_IP_MODE_DHCP};
+    const esp8266_station_ipv4_config_t fixed = {
+        .mode = ESP8266_IP_MODE_STATIC,
+        .static_ip = {.address = {{192u, 168u, 6u, 100u}},
+            .gateway = {{192u, 168u, 6u, 1u}}, .netmask = {{255u, 255u, 255u, 0u}}}
+    };
+    esp8266_transaction_id_t id = 99u;
+    const unsigned int before = f->tx_calls;
+    const esp8266_station_ipv4_config_t unknown = {0};
+    assert(esp8266_wifi_configure_ipv4(&f->h, &unknown, &id) ==
+        ESP8266_ERROR_INVALID_ARG && id == 99u);
+    for (unsigned int i = 0u; i < 9u; ++i) {
+        esp8266_station_ipv4_config_t bad = fixed;
+        switch (i) {
+        case 0u: bad.static_ip.netmask = (esp8266_ipv4_t){{255u, 0u, 255u, 0u}}; break;
+        case 1u: bad.static_ip.netmask = (esp8266_ipv4_t){{0u, 0u, 0u, 0u}}; break;
+        case 2u: bad.static_ip.netmask.bytes[3] = 254u; break;
+        case 3u: bad.static_ip.address.bytes[3] = 0u; break;
+        case 4u: bad.static_ip.address.bytes[3] = 255u; break;
+        case 5u: bad.static_ip.gateway.bytes[2] = 7u; break;
+        case 6u: bad.static_ip.gateway = bad.static_ip.address; break;
+        case 7u: bad.static_ip.address.bytes[0] = 224u; break;
+        default: bad.static_ip.gateway.bytes[3] = 0u; break;
+        }
+        assert(esp8266_wifi_configure_ipv4(&f->h, &bad, &id) ==
+            ESP8266_ERROR_INVALID_ARG && id == 99u);
+    }
+    assert(f->tx_calls == before);
+    const char *wire = "AT+CIPSTA=\"192.168.6.100\",\"192.168.6.1\",\"255.255.255.0\"\r\n";
+    wifi_wire(f, wire, "OK\r\n");
+    assert(esp8266_wifi_configure_ipv4(&f->h, &fixed, &id) == ESP8266_PENDING);
+    assert(f->h.wifi.ip_mode == ESP8266_IP_MODE_UNKNOWN);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK);
+    assert(f->h.wifi.ip_mode == ESP8266_IP_MODE_STATIC &&
+        f->h.wifi.station == ESP8266_WIFI_STATE_UNKNOWN);
+    wifi_wire(f, "AT+CWDHCP=1,1\r\n", "OK\r\n");
+    assert(esp8266_wifi_configure_ipv4(&f->h, &dhcp, &id) == ESP8266_PENDING);
+    assert(esp8266_cancel(&f->h, id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).outcome == ESP8266_OUTCOME_NOT_EXECUTED);
+    assert(f->h.wifi.ip_mode == ESP8266_IP_MODE_STATIC && !f->written);
+    wifi_wire(f, "AT+CWDHCP=1,1\r\n", "ERROR\r\n");
+    assert(esp8266_wifi_configure_ipv4(&f->h, &dhcp, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_ERROR_FIRMWARE);
+    assert(f->h.wifi.ip_mode == ESP8266_IP_MODE_UNKNOWN);
+    wifi_wire(f, "AT+CWDHCP=1,1\r\n", "OK\r\n");
+    assert(esp8266_wifi_configure_ipv4(&f->h, &dhcp, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK);
+    assert(f->h.wifi.ip_mode == ESP8266_IP_MODE_DHCP &&
+        f->h.wifi.station == ESP8266_WIFI_STATE_UNKNOWN);
+}
+
 static void wifi_join_case(fixture_t *f, size_t rx, size_t tx)
 {
     uint8_t ssid[] = {'a', ',', '"', '\\'};
@@ -1068,6 +1129,7 @@ static void test_wifi_mode(void)
             assert(f.h.wifi.mode == ESP8266_WIFI_MODE_STATION);
             assert(f.h.firmware_caps.supported & ESP8266_FW_WIFI_STA);
             wifi_join_case(&f, rx, tx);
+            wifi_ipv4_case(&f, rx, tx);
 #endif
             wifi_wire(&f, "AT+CWMODE=0\r\n", "OK\r\n");
             assert(esp8266_wifi_set_mode(&f.h, ESP8266_WIFI_MODE_DISABLED, &id) == ESP8266_PENDING);

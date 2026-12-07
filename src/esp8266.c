@@ -1758,7 +1758,9 @@ enum {
     ESP8266_WIFI_OBS_VOLATILE,
     ESP8266_WIFI_OBS_MODE,
     ESP8266_WIFI_OBS_JOIN,
-    ESP8266_WIFI_OBS_LEAVE
+    ESP8266_WIFI_OBS_LEAVE,
+    ESP8266_WIFI_OBS_DHCP,
+    ESP8266_WIFI_OBS_STATIC_IP
 };
 #endif
 
@@ -1964,7 +1966,8 @@ static esp8266_status_t esp8266_wifi_admit(
             return ESP8266_ERROR_BUSY;
         }
 #endif
-        if (observation == ESP8266_WIFI_OBS_JOIN || observation == ESP8266_WIFI_OBS_LEAVE) {
+        if (observation == ESP8266_WIFI_OBS_JOIN || observation == ESP8266_WIFI_OBS_LEAVE ||
+            observation == ESP8266_WIFI_OBS_DHCP || observation == ESP8266_WIFI_OBS_STATIC_IP) {
             if (!(h->config.features & ESP8266_FEATURE_WIFI_STA)) {
                 return ESP8266_ERROR_UNSUPPORTED;
             }
@@ -1986,7 +1989,9 @@ static esp8266_status_t esp8266_wifi_admit(
     };
     const char *stem = command == ESP8266_CMD_SYSSTORE ? "AT+SYSSTORE" :
         command == ESP8266_CMD_CWJAP ? "AT+CWJAP" :
-        command == ESP8266_CMD_CWQAP ? "AT+CWQAP" : "AT+CWMODE";
+        command == ESP8266_CMD_CWQAP ? "AT+CWQAP" :
+        command == ESP8266_CMD_CWDHCP ? "AT+CWDHCP" :
+        command == ESP8266_CMD_CIPSTA ? "AT+CIPSTA" : "AT+CWMODE";
     if (!esp8266_submit_rule_valid(h, &cmd, &rule, stem)) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
@@ -2127,6 +2132,93 @@ esp8266_status_t esp8266_wifi_leave(
     return esp8266_wifi_admit(h, "AT+CWQAP", ESP8266_CMD_CWQAP,
         ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
         ESP8266_WIFI_OBS_LEAVE, ESP8266_WIFI_MODE_STATION, id);
+}
+
+/* Interpret octets in network order independently of host endian and int width. */
+static uint32_t esp8266_wifi_ipv4_word(const esp8266_ipv4_t *address)
+{
+    uint32_t value = 0u;
+    for (size_t i = 0u; i < sizeof(address->bytes); ++i) {
+        value = (value << 8) | (uint32_t)address->bytes[i];
+    }
+    return value;
+}
+
+static bool esp8266_wifi_ipv4_unicast(const esp8266_ipv4_t *address)
+{
+    return address->bytes[0] != 0u && address->bytes[0] != 127u &&
+        address->bytes[0] < 224u;
+}
+
+/* Conventional station LAN: contiguous /1..30 and two distinct on-link hosts. */
+static bool esp8266_wifi_ipv4_valid(const esp8266_static_ipv4_config_t *ip)
+{
+    const uint32_t address = esp8266_wifi_ipv4_word(&ip->address);
+    const uint32_t gateway = esp8266_wifi_ipv4_word(&ip->gateway);
+    const uint32_t mask = esp8266_wifi_ipv4_word(&ip->netmask);
+    const uint32_t host = UINT32_MAX ^ mask;
+    if (!mask || host < UINT32_C(3) || (host & (host + UINT32_C(1))) ||
+        !esp8266_wifi_ipv4_unicast(&ip->address) ||
+        !esp8266_wifi_ipv4_unicast(&ip->gateway) ||
+        address == gateway || (address & mask) != (gateway & mask)) {
+        return false;
+    }
+    const uint32_t a = address & host;
+    const uint32_t g = gateway & host;
+    return a && a != host && g && g != host;
+}
+
+/* Each quoted IPv4 address occupies at most 17 bytes. No libc formatting. */
+static size_t esp8266_wifi_ipv4_text(uint8_t *text, const esp8266_ipv4_t *address)
+{
+    size_t n = 0u;
+    text[n++] = '"';
+    for (size_t i = 0u; i < sizeof(address->bytes); ++i) {
+        const unsigned int value = address->bytes[i];
+        if (i) {
+            text[n++] = '.';
+        }
+        if (value >= 100u) {
+            text[n++] = (uint8_t)('0' + value / 100u);
+        }
+        if (value >= 10u) {
+            text[n++] = (uint8_t)('0' + (value / 10u) % 10u);
+        }
+        text[n++] = (uint8_t)('0' + value % 10u);
+    }
+    text[n++] = '"';
+    return n;
+}
+
+esp8266_status_t esp8266_wifi_configure_ipv4(
+    esp8266_handle_t *h, const esp8266_station_ipv4_config_t *config,
+    esp8266_transaction_id_t *id)
+{
+    if (!h || !config || !id) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    const uint32_t effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK;
+    if (config->mode == ESP8266_IP_MODE_DHCP) {
+        /* Bit 0 selects only station DHCP; SoftAP DHCP is untouched. */
+        return esp8266_wifi_admit(h, "AT+CWDHCP=1,1", ESP8266_CMD_CWDHCP, effects,
+            ESP8266_WIFI_OBS_DHCP, ESP8266_WIFI_MODE_STATION, id);
+    }
+    if (config->mode != ESP8266_IP_MODE_STATIC ||
+        !esp8266_wifi_ipv4_valid(&config->static_ip)) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    /* CIPSTA itself disables DHCP on the qualified ESP-AT grammar. */
+    uint8_t text[sizeof("AT+CIPSTA=") + 3u * 17u + 2u];
+    size_t n = sizeof("AT+CIPSTA=") - 1u;
+    esp8266_build_copy(text, (const uint8_t *)"AT+CIPSTA=", n);
+    n += esp8266_wifi_ipv4_text(text + n, &config->static_ip.address);
+    text[n++] = ',';
+    n += esp8266_wifi_ipv4_text(text + n, &config->static_ip.gateway);
+    text[n++] = ',';
+    n += esp8266_wifi_ipv4_text(text + n, &config->static_ip.netmask);
+    text[n] = 0u;
+    return esp8266_wifi_admit(h, (const char *)text, ESP8266_CMD_CIPSTA, effects,
+        ESP8266_WIFI_OBS_STATIC_IP, ESP8266_WIFI_MODE_STATION, id);
 }
 #endif
 #endif
@@ -2909,6 +3001,9 @@ static void esp8266_terminal_invalidate(esp8266_handle_t *handle, esp8266_time_t
     handle->synchronized = false;
 #if ESP8266_ENABLE_WIFI
     handle->wifi.volatile_config = false;
+#if ESP8266_ENABLE_WIFI_STA
+    handle->wifi.ip_mode = ESP8266_IP_MODE_UNKNOWN;
+#endif
 #endif
     if (handle->state == ESP8266_STATE_READY) {
         handle->state = ESP8266_STATE_UNSYNCHRONIZED;
@@ -3309,6 +3404,9 @@ static void esp8266_wifi_publish(esp8266_handle_t *h, const esp8266_transaction_
             h->firmware_caps.supported |= ESP8266_FW_PERSISTENCE;
         }
     } else if (t->wifi_observation == ESP8266_WIFI_OBS_MODE) {
+#if ESP8266_ENABLE_WIFI_STA
+        h->wifi.ip_mode = ESP8266_IP_MODE_UNKNOWN;
+#endif
         if (outcome != ESP8266_OUTCOME_SUCCEEDED) {
             h->wifi.mode = ESP8266_WIFI_MODE_UNKNOWN;
             h->wifi.station = ESP8266_WIFI_STATE_UNKNOWN;
@@ -3343,6 +3441,19 @@ static void esp8266_wifi_publish(esp8266_handle_t *h, const esp8266_transaction_
         h->network.table_valid = false;
 #endif
     }
+#if ESP8266_ENABLE_WIFI_STA
+    if (t->wifi_observation == ESP8266_WIFI_OBS_DHCP ||
+        t->wifi_observation == ESP8266_WIFI_OBS_STATIC_IP) {
+        h->wifi.ip_mode = outcome != ESP8266_OUTCOME_SUCCEEDED ? ESP8266_IP_MODE_UNKNOWN :
+            t->wifi_observation == ESP8266_WIFI_OBS_DHCP ? ESP8266_IP_MODE_DHCP :
+            ESP8266_IP_MODE_STATIC;
+        /* A set-command ACK does not prove a usable IPv4 address or lease. */
+        h->wifi.station = ESP8266_WIFI_STATE_UNKNOWN;
+#if ESP8266_ENABLE_NETWORK
+        h->network.table_valid = false;
+#endif
+    }
+#endif
     if (outcome == ESP8266_OUTCOME_UNKNOWN) {
         h->wifi.volatile_config = false;
     }

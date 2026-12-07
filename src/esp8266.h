@@ -1237,6 +1237,9 @@ typedef struct {
     esp8266_wifi_state_t station; /**< Station state. */
     esp8266_ap_state_t ap; /**< AP state. */
     bool volatile_config; /**< SYSSTORE=0 acknowledged in the current session. */
+#if ESP8266_ENABLE_WIFI_STA
+    esp8266_ip_mode_t ip_mode; /**< Acknowledged address policy, not a live lease. */
+#endif
 } esp8266_wifi_context_t;
 /** @brief Private network state. */
 typedef struct {
@@ -1828,8 +1831,13 @@ esp8266_status_t esp8266_wifi_leave(
 /**
  * @brief Requests station IPv4 configuration.
  *
- * @details Multi-command changes may have partial effects; no implicit persistence.
- *     One public operation owns the single terminal mailbox across all internal commands.
+ * @details Requires acknowledged SYSSTORE=0 and known station-capable mode.
+ *     DHCP uses station-only CWDHCP; static uses one CIPSTA (disables DHCP).
+ *     DHCP ignores static_ip. Static requires a contiguous /1..30 netmask,
+ *     distinct on-link unicast address and gateway, neither network nor broadcast.
+ *     No implicit persistence. OK confirms policy, not address availability.
+ *     Executed commands invalidate the socket census and association evidence.
+ *     Previously used socket slots reject admission.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] config Requested IP policy.
  * @param[out] transaction_id Accepted ID; unchanged on rejection.

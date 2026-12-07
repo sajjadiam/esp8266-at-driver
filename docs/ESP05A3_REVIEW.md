@@ -1,0 +1,9 @@
+# ESP-05A3 — Station IPv4 policy
+
+Baseline 7f7f4cc332a98306e75d9798ae874757d8835b15 (all three CI jobs passed). Implement existing esp8266_wifi_configure_ipv4 using the single typed transaction mailbox. ESP-AT 2.2/2.3 documents reciprocal replacement of DHCP/static configuration: CWDHCP=1,1 affects station only; CIPSTA with all three IPv4 arguments disables DHCP. No composite executor or redundant disable command. Existing SYSSTORE=0, station role, profile per-form rule, pristine socket slot and session admission guards apply.
+
+Static validation is deliberately conservative for conventional LANs: contiguous /1..30, distinct unicast station/gateway in same subnet, neither subnet network nor directed broadcast. Reject 0/8, loopback and multicast/reserved first octets. No gateway-less, off-link gateway, /31 or /32 policy in this API implementation. DHCP ignores static fields. Explicit network-order uint32_t assembly (no host-endian dependency), bounded decimal serialization (64 byte stack buffer), no stdio or allocation. Publish acknowledged ip_mode only on terminal success; not a lease, address query or reachability assertion. Executed failure sets policy unknown, and any executed IPv4 change invalidates socket census and association evidence. Unexposed cancel preserves previous evidence. Mode change/unsynchronization revokes policy.
+
+Extend the 16 bootstrap RX/TX budget cases with nine invalid static configurations, unknown mode, exact static and DHCP command serialization, terminal OK/ERROR, unexposed cancel and policy checks. Existing isolated Wi-Fi-only typed CI covers these tests too. ABI changes only for STA-enabled context, no new API or macros. CI and HIL of new changes not yet confirmed.
+
+Reference: https://docs.espressif.com/projects/esp-at/en/release-v2.2.0.0_esp8266/AT_Command_Set/Wi-Fi_AT_Commands.html
