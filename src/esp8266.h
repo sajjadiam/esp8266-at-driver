@@ -2044,7 +2044,8 @@ esp8266_status_t esp8266_server_stop(
  * @brief Reports immediate service needs.
  *
  * @details Reports retained RX, queued TX/cancellation, due deadlines and authorized RX hint.
- *     Active probe/recovery conservatively require service until their executor is implemented.
+ *     Active probe/recovery conservatively require service. READY with outstanding TX
+ *     retirement and a declared idle-query callback requires service even without RX.
  *     Unread results/events alone do not require process. May sample clock once and call the
  *     non-consuming RX hint once; never reads RX or writes TX. A false result does not permit
  *     indefinite sleep. Periodic service and race-safe wake scheduling remain required.

@@ -2818,7 +2818,12 @@ static bool esp8266_pending_local(const esp8266_handle_t *handle)
         return true;
     }
     if (handle->terminal.state != ESP8266_MAILBOX_RESERVED) {
-        return false;
+        /* After bootstrap or a completed operation, the next admission may
+         * depend on an independent TX-idle observation even with no RX work. */
+        return handle->state == ESP8266_STATE_READY && handle->synchronized &&
+            !handle->fault.latched && handle->tx_quiescence_required &&
+            (handle->port->capabilities & ESP8266_HW_TX_QUIESCENCE) &&
+            handle->port->optional.query_tx_idle;
     }
 
     return transaction->cancel_requested ||
@@ -4393,6 +4398,14 @@ static esp8266_status_t esp8266_ready_execute(
                 ESP8266_ERROR_PARSER : token.status, 0u, ESP8266_ERROR_SOURCE_PARSER, now);
         }
         parsed += token.consumed;
+        /* The dispatcher translates a newly recognized HEADER to MORE.
+         * Do not interpret even one header/body byte before network routing
+         * has been qualified. Check state after every dispatched octet. */
+        if (h->parser.state != ESP8266_PARSER_TEXT) {
+            now = port->required.now_ms(port->context);
+            return esp8266_ready_fault(h, ESP8266_ERROR_PROTOCOL, 0u,
+                                       ESP8266_ERROR_SOURCE_PARSER, now);
+        }
         if (token.kind == ESP8266_PARSE_MORE) {
             continue;
         }

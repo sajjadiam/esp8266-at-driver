@@ -169,7 +169,9 @@ static void test_sequences(void)
                     assert(result.outcome == (error ? ESP8266_OUTCOME_FAILED : ESP8266_OUTCOME_SUCCEEDED));
                     assert(result.response_length == sizeof("version:example\r\n") - 1u);
                     assert(!memcmp(f.response, "version:example\r\n", result.response_length));
+                    assert(esp8266_has_pending(&f.h));
                     assert(step(&f, rx, tx, 0u) == ESP8266_OK && f.idle_calls == 1u);
+                    assert(!esp8266_has_pending(&f.h));
                     assert(!f.h.tx_quiescence_required && submit(&f, 0u) == id + 1u);
 #if ESP8266_ENABLE_EVENT_QUEUE
                     assert(f.h.event_loss && f.h.dropped_events != 0u);
@@ -233,6 +235,42 @@ static void test_failures(void)
     assert(!f.written && f.h.terminal.result.outcome == ESP8266_OUTCOME_UNKNOWN);
 }
 
+/* No header byte may be interpreted after the exact data prefix, regardless
+ * of chunk partition, transaction ownership or optional event budget. */
+static void test_header_partitions(void)
+{
+    const char *const frames[] = {"+IPD,1:X", "+CIPRECVDATA:1,X"};
+    const size_t prefixes[] = {4u, sizeof("+CIPRECVDATA") - 1u};
+    for (size_t type = 0u; type < 2u; ++type) {
+        for (size_t rx = 1u; rx <= 16u; ++rx) {
+            for (unsigned int active = 0u; active < 2u; ++active) {
+                fixture_t f;
+                setup(&f, 0u);
+                if (active) {
+                    (void)submit(&f, 0u);
+                }
+                enqueue(&f, frames[type]);
+                esp8266_status_t status = ESP8266_PENDING;
+                for (size_t i = 0u; i < 32u && status == ESP8266_PENDING; ++i) {
+                    status = step(&f, rx, 8u, 0u);
+                }
+                assert(status == ESP8266_ERROR_PROTOCOL);
+                assert(f.h.state == ESP8266_STATE_FAULT && !f.written);
+                assert(f.h.fault.source == ESP8266_ERROR_SOURCE_PARSER);
+                assert(f.h.parser.state == ESP8266_PARSER_LOST);
+                assert(!f.h.parser.frame_deadline_valid);
+                assert(f.h.parser.line_length == prefixes[type]);
+                if (active) {
+                    assert(f.h.terminal.state == ESP8266_MAILBOX_PENDING);
+                    assert(f.h.terminal.result.outcome == ESP8266_OUTCOME_UNKNOWN);
+                } else {
+                    assert(f.h.terminal.state == ESP8266_MAILBOX_EMPTY);
+                }
+            }
+        }
+    }
+}
+
 static void test_pending_result(void)
 {
     fixture_t f;
@@ -259,6 +297,7 @@ int main(void)
     test_sequences();
     test_failures();
     test_pending_result();
+    test_header_partitions();
 #endif
     puts("PASS T08C6B: READY text executor, stop and containment");
     return 0;
