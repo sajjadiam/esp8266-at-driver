@@ -758,17 +758,26 @@ static void esp8266_state_event(
 #endif
 
 /* Report admission after committing the lifecycle; optional callbacks cannot veto it. */
-static void esp8266_state_notify(
+static void esp8266_state_notify_budgeted(
     esp8266_handle_t *handle,
     esp8266_state_t previous,
-    esp8266_time_t now
+    esp8266_time_t now,
+    bool allow_event
 )
 {
     (void)handle;
     (void)previous;
     (void)now;
+    (void)allow_event;
 #if ESP8266_ENABLE_EVENT_QUEUE
-    esp8266_state_event(handle, previous, now);
+    if (allow_event) {
+        esp8266_state_event(handle, previous, now);
+    } else if (handle->config.features & ESP8266_FEATURE_EVENT_QUEUE) {
+        handle->event_loss = true;
+        if (handle->dropped_events != UINT32_MAX) {
+            ++handle->dropped_events;
+        }
+    }
 #endif
 #if ESP8266_ENABLE_LOGGING
     const esp8266_log_config_t *log = &handle->config.logging;
@@ -785,6 +794,13 @@ static void esp8266_state_notify(
         log->callback(log->user_context, &record);
     }
 #endif
+}
+
+static void esp8266_state_notify(
+    esp8266_handle_t *handle, esp8266_state_t previous, esp8266_time_t now
+)
+{
+    esp8266_state_notify_budgeted(handle, previous, now, true);
 }
 
 esp8266_status_t esp8266_start(esp8266_handle_t *handle)
@@ -2988,10 +3004,11 @@ static void esp8266_fault_contain(esp8266_handle_t *h, esp8266_time_t now)
 #endif
 }
 
-esp8266_status_t esp8266_fault_latch(
+static esp8266_status_t esp8266_fault_latch_impl(
     esp8266_handle_t *h,
     const esp8266_fault_observation_t *observation,
-    esp8266_time_t now
+    esp8266_time_t now,
+    bool allow_event
 )
 {
     if (!h || !esp8266_fault_observation_valid(observation)) {
@@ -3014,9 +3031,17 @@ esp8266_status_t esp8266_fault_latch(
         status = esp8266_transaction_publish(h, &d, now);
     }
     if (previous != h->state) {
-        esp8266_state_notify(h, previous, now);
+        esp8266_state_notify_budgeted(h, previous, now, allow_event);
     }
     return status;
+}
+
+esp8266_status_t esp8266_fault_latch(
+    esp8266_handle_t *h, const esp8266_fault_observation_t *observation,
+    esp8266_time_t now
+)
+{
+    return esp8266_fault_latch_impl(h, observation, now, true);
 }
 
 /* Only a physical recovery admission owns retirement of an uncertain old stream. */
@@ -3972,7 +3997,7 @@ static bool esp8266_commit_due(const esp8266_handle_t *h, esp8266_time_t now)
 /* No fallible operation between the final admission sample and publication. */
 static void esp8266_commit_publish(
     esp8266_handle_t *h, const esp8266_profile_candidate_t *candidate,
-    esp8266_time_t now
+    esp8266_time_t now, bool allow_event
 )
 {
     const esp8266_state_t previous = h->state;
@@ -4006,11 +4031,11 @@ static void esp8266_commit_publish(
     h->last_process_ms = now;
     h->synchronized = true;
     h->state = ESP8266_STATE_READY;
-    esp8266_state_notify(h, previous, now);
+    esp8266_state_notify_budgeted(h, previous, now, allow_event);
 }
 
-esp8266_at_probe_result_t esp8266_bootstrap_commit_step(
-    esp8266_handle_t *h, size_t max_rx
+static esp8266_at_probe_result_t esp8266_bootstrap_commit_step_impl(
+    esp8266_handle_t *h, size_t max_rx, bool allow_event
 )
 {
     esp8266_at_probe_result_t out = {.status = ESP8266_ERROR_INVALID_ARG};
@@ -4084,7 +4109,147 @@ esp8266_at_probe_result_t esp8266_bootstrap_commit_step(
     }
 
     /* Logical commit point: complete evidence, sampled before bounded publication. */
-    esp8266_commit_publish(h, &candidate, now);
+    esp8266_commit_publish(h, &candidate, now, allow_event);
     out.status = ESP8266_OK;
     return out;
+}
+
+esp8266_at_probe_result_t esp8266_bootstrap_commit_step(
+    esp8266_handle_t *h, size_t max_rx
+)
+{
+    return esp8266_bootstrap_commit_step_impl(h, max_rx, true);
+}
+
+/* =========================================================================
+ * T08C6A: cooperative bootstrap executor (one bounded stage per pass)
+ * ========================================================================= */
+
+static esp8266_status_t esp8266_bootstrap_fault(
+    esp8266_handle_t *h, esp8266_at_probe_result_t result,
+    esp8266_time_t now, bool allow_event
+)
+{
+    esp8266_fault_observation_t observation = {
+        .uart_faults = result.uart_faults,
+        .status = result.status,
+        .source = ESP8266_ERROR_SOURCE_RECOVERY
+    };
+    if (result.uart_faults || result.status == ESP8266_ERROR_UART) {
+        observation.source = ESP8266_ERROR_SOURCE_UART;
+    } else if (result.status == ESP8266_ERROR_PARSER) {
+        observation.source = ESP8266_ERROR_SOURCE_PARSER;
+    }
+    /* Admission/identity errors are not valid operational fault enum values. */
+    if (!esp8266_fault_observation_valid(&observation)) {
+        observation.status = ESP8266_ERROR_RECOVERY_FAILED;
+    }
+    const esp8266_status_t contained = esp8266_fault_latch_impl(
+        h, &observation, now, allow_event);
+    return contained == ESP8266_OK ? result.status : contained;
+}
+
+static esp8266_at_probe_result_t esp8266_bootstrap_execute(
+    esp8266_handle_t *h, const esp8266_budget_t *budget, esp8266_time_t now
+)
+{
+    esp8266_at_probe_result_t result = {.status = ESP8266_PENDING};
+    esp8266_recovery_context_t *r = &h->recovery;
+    if (h->state == ESP8266_STATE_RECOVERING &&
+        r->boot_phase != ESP8266_BOOT_QUALIFIED) {
+        if (!h->config.recovery.methods ||
+            r->method_index >= h->config.recovery.method_count) {
+            result.status = ESP8266_ERROR_INVALID_STATE;
+            return result;
+        }
+        /* No speculative software reset or fallback before its executor exists. */
+        if (h->config.recovery.methods[r->method_index] == ESP8266_RECOVERY_SOFTWARE) {
+            result.status = ESP8266_ERROR_UNSUPPORTED;
+            return result;
+        }
+        const bool boot_wait = r->physical_phase == ESP8266_PHYSICAL_DONE &&
+            r->boot_phase == ESP8266_BOOT_WAIT;
+        const esp8266_time_t boot_deadline = r->physical_deadline_ms;
+        if (r->physical_phase == ESP8266_PHYSICAL_IDLE && h->tx_quiescence_required) {
+            /* Observe retirement only. Abort policy is not yet integrated. */
+            result.status = esp8266_recovery_tx_step(h, now, false);
+        } else if (r->physical_phase != ESP8266_PHYSICAL_DONE) {
+            result.status = esp8266_recovery_physical_step(h, now);
+        } else {
+            result.status = esp8266_recovery_boot_step(h, now);
+        }
+        if (result.status == ESP8266_OK || result.status == ESP8266_PENDING ||
+            result.status == ESP8266_ERROR_BUSY) {
+            /* A callback that crosses a deadline cannot authorize another stage. */
+            const esp8266_time_t after = h->port->required.now_ms(h->port->context);
+            if (esp8266_commit_due(h, after) ||
+                (boot_wait && esp8266_pending_due(after, boot_deadline, true))) {
+                if (boot_wait) {
+                    r->boot_phase = ESP8266_BOOT_FAILED;
+                }
+                result.status = ESP8266_ERROR_TIMEOUT;
+            }
+        }
+        return result;
+    }
+    if (r->at_probe_phase != ESP8266_AT_PROBE_DONE) {
+        return esp8266_bootstrap_at_step(h, budget->max_rx_bytes, budget->max_tx_bytes);
+    }
+    if (r->gmr_probe_phase != ESP8266_AT_PROBE_DONE) {
+        return esp8266_bootstrap_gmr_step(h, budget->max_rx_bytes, budget->max_tx_bytes);
+    }
+    return esp8266_bootstrap_commit_step_impl(h, budget->max_rx_bytes,
+                                               budget->max_events != 0u);
+}
+
+esp8266_status_t esp8266_process(
+    esp8266_handle_t *h, const esp8266_budget_t *budget, esp8266_work_t *work
+)
+{
+    if (!h || !budget || !work || !budget->max_transitions) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (h->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!h->port || !h->port->required.now_ms) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    /* Explicitly reject the not-yet-integrated READY executor, never pretend service. */
+    if (h->state == ESP8266_STATE_READY) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    if (h->state != ESP8266_STATE_PROBING && h->state != ESP8266_STATE_RECOVERING) {
+        if (h->state != ESP8266_STATE_UNSYNCHRONIZED && h->state != ESP8266_STATE_FAULT) {
+            return ESP8266_ERROR_INVALID_STATE;
+        }
+        *work = (esp8266_work_t){0};
+        return ESP8266_OK;
+    }
+    if (h->terminal.state != ESP8266_MAILBOX_EMPTY ||
+        h->transaction.state != ESP8266_TRANSACTION_IDLE || h->synchronized) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    const esp8266_time_t now = h->port->required.now_ms(h->port->context);
+#if ESP8266_ENABLE_EVENT_QUEUE
+    const size_t events_before = h->event_queue.count;
+#endif
+    const esp8266_at_probe_result_t result = esp8266_bootstrap_execute(h, budget, now);
+    esp8266_status_t status = result.status;
+    if (status != ESP8266_OK && status != ESP8266_PENDING && status != ESP8266_ERROR_BUSY) {
+        const esp8266_time_t after = h->port->required.now_ms(h->port->context);
+        h->last_process_ms = after;
+        status = esp8266_bootstrap_fault(h, result, after, budget->max_events != 0u);
+    } else if (h->state != ESP8266_STATE_READY) {
+        h->last_process_ms = h->port->required.now_ms(h->port->context);
+        status = ESP8266_PENDING;
+    }
+    *work = (esp8266_work_t){
+        .rx_bytes = result.rx_copied, .tx_bytes = result.tx_accepted,
+        .transitions = 1u
+#if ESP8266_ENABLE_EVENT_QUEUE
+        , .events = h->event_queue.count - events_before
+#endif
+    };
+    return status;
 }

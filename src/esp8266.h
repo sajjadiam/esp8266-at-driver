@@ -113,14 +113,14 @@ typedef struct {
 typedef struct {
     size_t max_rx_bytes; /**< Maximum RX bytes. */
     size_t max_tx_bytes; /**< Maximum TX bytes accepted. */
-    size_t max_transitions; /**< Maximum state transitions. */
+    size_t max_transitions; /**< Maximum executor steps (each includes mandatory containment). */
     size_t max_events; /**< Maximum optional event publications. */
 } esp8266_budget_t;
 /** @brief Work completed in one pass. */
 typedef struct {
     size_t rx_bytes; /**< Actual RX bytes removed. */
     size_t tx_bytes; /**< Actual TX bytes accepted. */
-    size_t transitions; /**< Actual state transitions. */
+    size_t transitions; /**< Executor steps serviced, including wait observations. */
     size_t events; /**< Actual optional events published. */
 } esp8266_work_t;
 /* Firmware and command definitions */
@@ -2071,10 +2071,16 @@ esp8266_status_t esp8266_next_deadline(const esp8266_handle_t *handle, esp8266_t
 /**
  * @brief Advances bounded cooperative processing.
  *
- * @details Check faults and deadlines before RX, after bounded RX and before TX. Zero byte
- *     budgets still
- *     service deadlines. Optional events/logs cannot block parser or mandatory terminal
- *     publication.
+ * @details T08C6A services admitted clean attach and physical recovery only, at most
+ *     one executor step per pass, including mandatory fault containment. RX copy and
+ *     framing each independently bounded by max_rx_bytes; work.rx_bytes counts copied
+ *     bytes. Zero byte budgets still service deadlines and eligible status observations.
+ *     Optional state events beyond max_events are dropped with loss accounting.
+ *     READY processing, software reset, abort request, retries and auto recovery are not
+ *     integrated yet. READY returns ERROR_UNSUPPORTED without I/O; FAULT and
+ *     UNSYNCHRONIZED are idle in this increment. A selected software reset fails closed.
+ *     Invalid arguments/lifecycle leave work unchanged. Backend clock/callbacks and
+ *     configured profile/line/connection bounds must satisfy the service contract.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] budget Maximum bounded work; transitions positive.
  * @param[out] work Actual performed work.

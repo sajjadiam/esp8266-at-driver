@@ -137,6 +137,9 @@ for cc in gcc clang; do
         printf '%s %s session_commit: ' "$cc" "$mode"
         "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c src/esp8266_parser.c src/esp8266_io.c src/esp8266_response.c src/esp8266_transaction.c tests/host/test_session_commit.c -o "$build/test"
         "$build/test"
+        printf '%s %s bootstrap_process: ' "$cc" "$mode"
+        "$cc" $flags $defs -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Isrc src/esp8266.c src/esp8266_parser.c src/esp8266_io.c src/esp8266_response.c src/esp8266_transaction.c tests/host/test_bootstrap_process.c -o "$build/test"
+        "$build/test"
     done
 done
 # Independently exercise optional TX modes and CUSTOM_AT without any network transport.
