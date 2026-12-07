@@ -82,6 +82,8 @@ static const char *const stems[] = {
     [ESP8266_CMD_CWLAP] = "AT+CWLAP",
     [ESP8266_CMD_CWSAP] = "AT+CWSAP",
     [ESP8266_CMD_CIPAP] = "AT+CIPAP",
+    [ESP8266_CMD_CIPSTAMAC] = "AT+CIPSTAMAC",
+    [ESP8266_CMD_CIPAPMAC] = "AT+CIPAPMAC",
     [ESP8266_CMD_CWDHCPS] = "AT+CWDHCPS"
 #endif
 #if ESP8266_ENABLE_NETWORK
@@ -126,6 +128,12 @@ static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COU
         .required_capabilities = ESP8266_FW_WIFI_AP,
         .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK},
     [ESP8266_CMD_CIPAP][ESP8266_AT_QUERY] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_AP},
+    [ESP8266_CMD_CIPSTA][ESP8266_AT_QUERY] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_STA},
+    [ESP8266_CMD_CIPSTAMAC][ESP8266_AT_QUERY] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_STA},
+    [ESP8266_CMD_CIPAPMAC][ESP8266_AT_QUERY] = {.supported = true,
         .required_capabilities = ESP8266_FW_WIFI_AP},
     [ESP8266_CMD_CWDHCPS][ESP8266_AT_SET] = {.supported = true,
         .required_capabilities = ESP8266_FW_WIFI_AP,
@@ -1036,6 +1044,34 @@ static void wifi_wire(fixture_t *f, const char *wire, const char *reply)
 }
 
 #if ESP8266_ENABLE_WIFI_STA
+static void wifi_sta_query_case(fixture_t *f, size_t rx, size_t tx)
+{
+    esp8266_transaction_id_t id = 99u;
+    wifi_wire(f, "AT+CIPSTA?\r\n", "+CIPSTA:netmask:\"255.255.255.0\"\r\n"
+        "+CIPSTA:ip:\"192.168.9.200\"\r\n+CIPSTA:gateway:\"192.168.9.1\"\r\nOK\r\n");
+    assert(esp8266_wifi_qualify_sta_ipv4(&f->h, &id) == ESP8266_PENDING);
+    esp8266_transaction_result_t r = wifi_result(f, rx, tx, id);
+    assert(r.status == ESP8266_OK && r.interface_ipv4_valid && !r.interface_mac_valid &&
+        r.interface_mode == ESP8266_WIFI_MODE_STATION &&
+        r.interface_ipv4.address.bytes[3] == 200u && r.interface_ipv4.gateway.bytes[3] == 1u &&
+        r.interface_ipv4.netmask.bytes[3] == 0u);
+    wifi_wire(f, "AT+CIPSTAMAC?\r\n", "+CIPSTAMAC:\"02:01:ab:CD:ef:99\"\r\nOK\r\n");
+    assert(esp8266_wifi_query_sta_mac(&f->h, &id) == ESP8266_PENDING);
+    r = wifi_result(f, rx, tx, id);
+    assert(r.status == ESP8266_OK && r.interface_mac_valid && !r.interface_ipv4_valid &&
+        r.interface_mode == ESP8266_WIFI_MODE_STATION &&
+        r.interface_mac.bytes[2] == 0xabu && r.interface_mac.bytes[3] == 0xcdu);
+    wifi_wire(f, "AT+CIPSTA?\r\n", "+CIPSTA:ip:\"192.168.9.200\"\r\nERROR\r\n");
+    assert(esp8266_wifi_qualify_sta_ipv4(&f->h, &id) == ESP8266_PENDING);
+    r = wifi_result(f, rx, tx, id);
+    assert(r.status == ESP8266_ERROR_FIRMWARE && !r.interface_ipv4_valid && !r.interface_mac_valid);
+    wifi_wire(f, "AT+CIPSTAMAC?\r\n", "OK\r\n");
+    assert(esp8266_wifi_query_sta_mac(&f->h, &id) == ESP8266_PENDING);
+    assert(esp8266_cancel(&f->h, id) == ESP8266_PENDING);
+    r = wifi_result(f, rx, tx, id);
+    assert(r.outcome == ESP8266_OUTCOME_NOT_EXECUTED && !r.interface_mac_valid && !f->written);
+}
+
 static void wifi_ipv4_case(fixture_t *f, size_t rx, size_t tx)
 {
     const esp8266_station_ipv4_config_t dhcp = {.mode = ESP8266_IP_MODE_DHCP};
@@ -1215,7 +1251,15 @@ static void wifi_dhcp_server_case(fixture_t *f, size_t rx, size_t tx)
     wifi_wire(f, "AT+CIPAP?\r\n", "+CIPAP:ip:\"192.168.9.1\"\r\n"
         "+CIPAP:gateway:\"192.168.9.1\"\r\n+CIPAP:netmask:\"255.255.255.0\"\r\nOK\r\n");
     assert(esp8266_wifi_qualify_ap_ipv4(&f->h, &id) == ESP8266_PENDING);
-    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK && f->h.wifi.ap_ipv4_known);
+    esp8266_transaction_result_t result = wifi_result(f, rx, tx, id);
+    assert(result.status == ESP8266_OK && f->h.wifi.ap_ipv4_known &&
+        result.interface_ipv4_valid && result.interface_mode == ESP8266_WIFI_MODE_SOFTAP &&
+        result.interface_ipv4.address.bytes[2] == 9u);
+    wifi_wire(f, "AT+CIPAPMAC?\r\n", "+CIPAPMAC:\"02:01:02:03:04:05\"\r\nOK\r\n");
+    assert(esp8266_wifi_query_ap_mac(&f->h, &id) == ESP8266_PENDING);
+    result = wifi_result(f, rx, tx, id);
+    assert(result.status == ESP8266_OK && result.interface_mac_valid && !result.interface_ipv4_valid &&
+        result.interface_mode == ESP8266_WIFI_MODE_SOFTAP && result.interface_mac.bytes[5] == 5u);
     id = 99u;
     for (unsigned int i = 0u; i < 8u; ++i) {
         esp8266_dhcp_server_config_t bad = config;
@@ -1347,6 +1391,7 @@ static void test_wifi_mode(void)
             assert(f.h.firmware_caps.supported & ESP8266_FW_WIFI_STA);
             wifi_join_case(&f, rx, tx);
             wifi_ipv4_case(&f, rx, tx);
+            wifi_sta_query_case(&f, rx, tx);
 #if ESP8266_ENABLE_WIFI_SCAN
             wifi_scan_case(&f, rx, tx);
 #endif

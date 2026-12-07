@@ -800,6 +800,13 @@ typedef struct {
     uint32_t bytes_accepted; /**< Payload bytes accepted by UART backend. */
     uint32_t bytes_confirmed; /**< Firmware-confirmed bytes if valid. */
     size_t response_length; /**< Response bytes stored. */
+#if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
+    esp8266_static_ipv4_config_t interface_ipv4; /**< Qualified IPv4 query result. */
+    esp8266_mac_t interface_mac; /**< Qualified MAC query result. */
+    esp8266_wifi_mode_t interface_mode; /**< STATION or SOFTAP for valid query data. */
+    bool interface_ipv4_valid; /**< IPv4 result belongs to this completed query. */
+    bool interface_mac_valid; /**< MAC result belongs to this completed query. */
+#endif
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
     esp8266_connection_handle_t connection; /**< New socket identity if valid. */
 #endif
@@ -1198,9 +1205,12 @@ typedef struct {
 #if ESP8266_ENABLE_WIFI
     uint8_t wifi_observation; /**< Typed Wi-Fi command kind, zero if none. */
     esp8266_wifi_mode_t wifi_mode; /**< Candidate mode; publish only after terminal OK. */
-#if ESP8266_ENABLE_WIFI_AP
-    esp8266_static_ipv4_config_t ap_ipv4_candidate; /**< Staged CIPAP query. */
-    uint8_t ap_ipv4_seen; /**< Three distinct IPv4 fields. */
+#if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
+    esp8266_static_ipv4_config_t ipv4_candidate; /**< Staged interface query. */
+    esp8266_mac_t mac_candidate; /**< Staged MAC query. */
+    uint8_t ipv4_seen; /**< Three distinct IPv4 fields. */
+    bool ipv4_conflict; /**< Concurrent station association/address observation. */
+    bool mac_seen; /**< Exactly one MAC response. */
 #endif
 #if ESP8266_ENABLE_WIFI_SCAN
     bool scan_truncated; /**< Whole-row prefix storage exhausted. */
@@ -1875,6 +1885,18 @@ esp8266_status_t esp8266_wifi_configure_ipv4(
     esp8266_transaction_id_t *transaction_id
 );
 
+/** @brief Query station IPv4 using CIPSTA?.
+ * @details Requires qualified station mode and the existing Wi-Fi admission guards.
+ *     Returns a historical observation in terminal interface_ipv4 when valid;
+ *     no IPv6, lease/reachability inference or implicit policy change.
+ */
+esp8266_status_t esp8266_wifi_qualify_sta_ipv4(
+    esp8266_handle_t *handle, esp8266_transaction_id_t *transaction_id);
+
+/** @brief Query station MAC; terminal interface_mac_valid qualifies the result. */
+esp8266_status_t esp8266_wifi_query_sta_mac(
+    esp8266_handle_t *handle, esp8266_transaction_id_t *transaction_id);
+
 #endif
 #if ESP8266_ENABLE_WIFI_AP
 /**
@@ -1909,8 +1931,13 @@ esp8266_status_t esp8266_wifi_set_dhcp_server_enabled(
 
 /** @brief Qualify actual SoftAP subnet via CIPAP? and terminal OK.
  * @details Supports IPv4-only response grammar; no default address assumption.
+ *     Returns qualified terminal interface_ipv4 as well as internal subnet evidence.
  */
 esp8266_status_t esp8266_wifi_qualify_ap_ipv4(
+    esp8266_handle_t *handle, esp8266_transaction_id_t *transaction_id);
+
+/** @brief Query SoftAP MAC; terminal interface_mac_valid qualifies the result. */
+esp8266_status_t esp8266_wifi_query_ap_mac(
     esp8266_handle_t *handle, esp8266_transaction_id_t *transaction_id);
 
 /**

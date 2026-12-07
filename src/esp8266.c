@@ -1767,7 +1767,10 @@ enum {
     ESP8266_WIFI_OBS_AP_DHCP_ON,
     ESP8266_WIFI_OBS_AP_DHCP_OFF,
     ESP8266_WIFI_OBS_AP_IPV4,
-    ESP8266_WIFI_OBS_AP_LEASE
+    ESP8266_WIFI_OBS_AP_LEASE,
+    ESP8266_WIFI_OBS_STA_IPV4,
+    ESP8266_WIFI_OBS_STA_MAC,
+    ESP8266_WIFI_OBS_AP_MAC
 };
 #endif
 
@@ -1974,7 +1977,8 @@ static esp8266_status_t esp8266_wifi_admit(
         }
 #endif
         if (observation == ESP8266_WIFI_OBS_JOIN || observation == ESP8266_WIFI_OBS_LEAVE ||
-            observation == ESP8266_WIFI_OBS_DHCP || observation == ESP8266_WIFI_OBS_STATIC_IP) {
+            observation == ESP8266_WIFI_OBS_DHCP || observation == ESP8266_WIFI_OBS_STATIC_IP ||
+            observation == ESP8266_WIFI_OBS_STA_IPV4 || observation == ESP8266_WIFI_OBS_STA_MAC) {
             if (!(h->config.features & ESP8266_FEATURE_WIFI_STA)) {
                 return ESP8266_ERROR_UNSUPPORTED;
             }
@@ -1983,7 +1987,8 @@ static esp8266_status_t esp8266_wifi_admit(
                 return ESP8266_ERROR_INVALID_STATE;
             }
         }
-        if (observation >= ESP8266_WIFI_OBS_AP && observation <= ESP8266_WIFI_OBS_AP_LEASE) {
+        if ((observation >= ESP8266_WIFI_OBS_AP && observation <= ESP8266_WIFI_OBS_AP_LEASE) ||
+            observation == ESP8266_WIFI_OBS_AP_MAC) {
             if (!(h->config.features & ESP8266_FEATURE_WIFI_AP)) {
                 return ESP8266_ERROR_UNSUPPORTED;
             }
@@ -2002,7 +2007,7 @@ static esp8266_status_t esp8266_wifi_admit(
     }
     const esp8266_command_request_t rule = {
         .id = command, .type = command == ESP8266_CMD_CWQAP ? ESP8266_AT_EXECUTE :
-            command == ESP8266_CMD_CIPAP ? ESP8266_AT_QUERY : ESP8266_AT_SET
+            effects == ESP8266_AT_EFFECT_NONE ? ESP8266_AT_QUERY : ESP8266_AT_SET
     };
     const char *stem = command == ESP8266_CMD_SYSSTORE ? "AT+SYSSTORE" :
         command == ESP8266_CMD_CWJAP ? "AT+CWJAP" :
@@ -2011,7 +2016,9 @@ static esp8266_status_t esp8266_wifi_admit(
         command == ESP8266_CMD_CIPSTA ? "AT+CIPSTA" :
         command == ESP8266_CMD_CWSAP ? "AT+CWSAP" :
         command == ESP8266_CMD_CIPAP ? "AT+CIPAP" :
-        command == ESP8266_CMD_CWDHCPS ? "AT+CWDHCPS" : "AT+CWMODE";
+        command == ESP8266_CMD_CWDHCPS ? "AT+CWDHCPS" :
+        command == ESP8266_CMD_CIPSTAMAC ? "AT+CIPSTAMAC" :
+        command == ESP8266_CMD_CIPAPMAC ? "AT+CIPAPMAC" : "AT+CWMODE";
     if (!esp8266_submit_rule_valid(h, &cmd, &rule, stem)) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
@@ -2251,6 +2258,20 @@ esp8266_status_t esp8266_wifi_configure_ipv4(
     return esp8266_wifi_admit(h, (const char *)text, ESP8266_CMD_CIPSTA, effects,
         ESP8266_WIFI_OBS_STATIC_IP, ESP8266_WIFI_MODE_STATION, id);
 }
+
+esp8266_status_t esp8266_wifi_qualify_sta_ipv4(
+    esp8266_handle_t *h, esp8266_transaction_id_t *id)
+{
+    return esp8266_wifi_admit(h, "AT+CIPSTA?", ESP8266_CMD_CIPSTA, ESP8266_AT_EFFECT_NONE,
+        ESP8266_WIFI_OBS_STA_IPV4, ESP8266_WIFI_MODE_STATION, id);
+}
+
+esp8266_status_t esp8266_wifi_query_sta_mac(
+    esp8266_handle_t *h, esp8266_transaction_id_t *id)
+{
+    return esp8266_wifi_admit(h, "AT+CIPSTAMAC?", ESP8266_CMD_CIPSTAMAC, ESP8266_AT_EFFECT_NONE,
+        ESP8266_WIFI_OBS_STA_MAC, ESP8266_WIFI_MODE_STATION, id);
+}
 #endif
 
 #if ESP8266_ENABLE_WIFI_AP
@@ -2333,6 +2354,13 @@ esp8266_status_t esp8266_wifi_qualify_ap_ipv4(
 {
     return esp8266_wifi_admit(h, "AT+CIPAP?", ESP8266_CMD_CIPAP, ESP8266_AT_EFFECT_NONE,
         ESP8266_WIFI_OBS_AP_IPV4, ESP8266_WIFI_MODE_SOFTAP, id);
+}
+
+esp8266_status_t esp8266_wifi_query_ap_mac(
+    esp8266_handle_t *h, esp8266_transaction_id_t *id)
+{
+    return esp8266_wifi_admit(h, "AT+CIPAPMAC?", ESP8266_CMD_CIPAPMAC, ESP8266_AT_EFFECT_NONE,
+        ESP8266_WIFI_OBS_AP_MAC, ESP8266_WIFI_MODE_SOFTAP, id);
 }
 
 /* Both endpoints must be usable on-link hosts; neither AP nor gateway may be leased. */
@@ -3734,7 +3762,7 @@ static void esp8266_wifi_publish(esp8266_handle_t *h, const esp8266_transaction_
         h->wifi.ap_ipv4_known = outcome == ESP8266_OUTCOME_SUCCEEDED;
         h->wifi.ap_lease_known = false;
         if (h->wifi.ap_ipv4_known) {
-            h->wifi.ap_ipv4 = t->ap_ipv4_candidate;
+            h->wifi.ap_ipv4 = t->ipv4_candidate;
         }
     } else if (t->wifi_observation == ESP8266_WIFI_OBS_AP_LEASE) {
         h->wifi.ap_lease_known = outcome == ESP8266_OUTCOME_SUCCEEDED;
@@ -3820,6 +3848,20 @@ esp8266_status_t esp8266_transaction_publish(
         esp8266_wifi_publish(handle, t, decision->outcome);
     }
 #if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
+    if (decision->outcome == ESP8266_OUTCOME_SUCCEEDED) {
+        if (t->wifi_observation == ESP8266_WIFI_OBS_STA_IPV4 ||
+            t->wifi_observation == ESP8266_WIFI_OBS_AP_IPV4) {
+            handle->terminal.result.interface_ipv4 = t->ipv4_candidate;
+            handle->terminal.result.interface_mode = t->wifi_mode;
+            handle->terminal.result.interface_ipv4_valid = true;
+        } else if (t->wifi_observation == ESP8266_WIFI_OBS_STA_MAC ||
+                   t->wifi_observation == ESP8266_WIFI_OBS_AP_MAC) {
+            handle->terminal.result.interface_mac = t->mac_candidate;
+            handle->terminal.result.interface_mode = t->wifi_mode;
+            handle->terminal.result.interface_mac_valid = true;
+        }
+    }
+
     if (t->wifi_observation == ESP8266_WIFI_OBS_JOIN ||
         t->wifi_observation == ESP8266_WIFI_OBS_AP) {
         const esp8266_workspace_t *w = &handle->config.workspace;
@@ -6198,14 +6240,16 @@ static esp8266_status_t esp8266_ready_information(
 }
 
 
-#if ESP8266_ENABLE_WIFI_AP
-/* Strict IPv4-only CIPAP query: exactly one value for each documented IPv4 field. */
-static bool esp8266_wifi_ap_ipv4_line(esp8266_transaction_context_t *t,
+#if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
+/* Strict IPv4-only interface query: exactly one value for each documented IPv4 field. */
+static bool esp8266_wifi_ipv4_line(esp8266_transaction_context_t *t,
                                       const esp8266_const_buffer_t *line)
 {
-    static const char *const prefixes[] = {"+CIPAP:ip:", "+CIPAP:gateway:", "+CIPAP:netmask:"};
-    esp8266_ipv4_t *const values[] = {&t->ap_ipv4_candidate.address,
-        &t->ap_ipv4_candidate.gateway, &t->ap_ipv4_candidate.netmask};
+    static const char *const ap[] = {"+CIPAP:ip:", "+CIPAP:gateway:", "+CIPAP:netmask:"};
+    static const char *const sta[] = {"+CIPSTA:ip:", "+CIPSTA:gateway:", "+CIPSTA:netmask:"};
+    const char *const *prefixes = t->wifi_observation == ESP8266_WIFI_OBS_AP_IPV4 ? ap : sta;
+    esp8266_ipv4_t *const values[] = {&t->ipv4_candidate.address,
+        &t->ipv4_candidate.gateway, &t->ipv4_candidate.netmask};
     for (size_t field = 0u; field < 3u; ++field) {
         const char *prefix = prefixes[field];
         size_t at = 0u;
@@ -6216,7 +6260,7 @@ static bool esp8266_wifi_ap_ipv4_line(esp8266_transaction_context_t *t,
             continue;
         }
         const uint8_t bit = (uint8_t)(1u << field);
-        if ((t->ap_ipv4_seen & bit) || at == line->length || line->data[at++] != '"') {
+        if ((t->ipv4_seen & bit) || at == line->length || line->data[at++] != '"') {
             return false;
         }
         esp8266_ipv4_t ip = {0};
@@ -6238,24 +6282,73 @@ static bool esp8266_wifi_ap_ipv4_line(esp8266_transaction_context_t *t,
             return false;
         }
         *values[field] = ip;
-        t->ap_ipv4_seen |= bit;
+        t->ipv4_seen |= bit;
         return true;
     }
     return false;
 }
 
-static bool esp8266_wifi_ap_ipv4_complete(const esp8266_transaction_context_t *t)
+static bool esp8266_wifi_ipv4_complete(const esp8266_transaction_context_t *t)
 {
-    const esp8266_static_ipv4_config_t *ip = &t->ap_ipv4_candidate;
+    const esp8266_static_ipv4_config_t *ip = &t->ipv4_candidate;
     const uint32_t mask = esp8266_wifi_ipv4_word(&ip->netmask);
     const uint32_t host = UINT32_MAX ^ mask;
     const uint32_t ap = esp8266_wifi_ipv4_word(&ip->address);
     const uint32_t gw = esp8266_wifi_ipv4_word(&ip->gateway);
-    return t->ap_ipv4_seen == 7u && mask && host >= UINT32_C(3) &&
+    return !t->ipv4_conflict && t->ipv4_seen == 7u && mask && host >= UINT32_C(3) &&
         !(host & (host + UINT32_C(1))) && esp8266_wifi_ipv4_unicast(&ip->address) &&
         (ap & host) && (ap & host) != host && (gw == 0u ||
         (esp8266_wifi_ipv4_unicast(&ip->gateway) && (ap & mask) == (gw & mask) &&
-         (gw & host) && (gw & host) != host));
+         (gw & host) && (gw & host) != host)) &&
+        (t->wifi_observation == ESP8266_WIFI_OBS_AP_IPV4 || gw != ap);
+}
+
+static bool esp8266_wifi_mac_nibble(uint8_t byte, uint8_t *value)
+{
+    if (byte >= '0' && byte <= '9') {
+        *value = (uint8_t)(byte - '0');
+    } else if (byte >= 'a' && byte <= 'f') {
+        *value = (uint8_t)(byte - 'a' + 10);
+    } else if (byte >= 'A' && byte <= 'F') {
+        *value = (uint8_t)(byte - 'A' + 10);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+/* Exactly one quoted, six-octet unicast interface address. */
+static bool esp8266_wifi_mac_line(esp8266_transaction_context_t *t,
+                                  const esp8266_const_buffer_t *line)
+{
+    const char *prefix = t->wifi_observation == ESP8266_WIFI_OBS_AP_MAC ?
+        "+CIPAPMAC:" : "+CIPSTAMAC:";
+    size_t at = 0u;
+    while (at < line->length && prefix[at] && line->data[at] == (uint8_t)prefix[at]) {
+        ++at;
+    }
+    if (prefix[at] || t->mac_seen || line->length - at != 19u ||
+        line->data[at++] != '"') {
+        return false;
+    }
+    esp8266_mac_t mac = {0};
+    uint8_t nonzero = 0u;
+    for (size_t i = 0u; i < sizeof(mac.bytes); ++i) {
+        uint8_t high, low;
+        if ((i && line->data[at++] != ':') ||
+            !esp8266_wifi_mac_nibble(line->data[at++], &high) ||
+            !esp8266_wifi_mac_nibble(line->data[at++], &low)) {
+            return false;
+        }
+        mac.bytes[i] = (uint8_t)((high << 4) | low);
+        nonzero |= mac.bytes[i];
+    }
+    if (!nonzero || (mac.bytes[0] & 1u) || line->data[at] != '"') {
+        return false;
+    }
+    t->mac_candidate = mac;
+    t->mac_seen = true;
+    return true;
 }
 #endif
 
@@ -6498,6 +6591,13 @@ static esp8266_status_t esp8266_ready_line(
 #if ESP8266_ENABLE_WIFI_STA
     esp8266_transaction_context_t *wifi = &h->transaction;
     if (h->terminal.state == ESP8266_MAILBOX_RESERVED &&
+        wifi->wifi_observation == ESP8266_WIFI_OBS_STA_IPV4 &&
+        (response.kind == ESP8266_RESPONSE_WIFI_DISCONNECT ||
+         response.kind == ESP8266_RESPONSE_WIFI_CONNECTED ||
+         response.kind == ESP8266_RESPONSE_WIFI_GOT_IP)) {
+        wifi->ipv4_conflict = true;
+    }
+    if (h->terminal.state == ESP8266_MAILBOX_RESERVED &&
         (wifi->wifi_observation == ESP8266_WIFI_OBS_JOIN ||
          wifi->wifi_observation == ESP8266_WIFI_OBS_LEAVE) &&
         wifi->state == ESP8266_TRANSACTION_WAIT_RESPONSE) {
@@ -6565,9 +6665,15 @@ static esp8266_status_t esp8266_ready_line(
             }
 #if ESP8266_ENABLE_WIFI
             if (t->wifi_observation) {
-#if ESP8266_ENABLE_WIFI_AP
-                if (t->wifi_observation == ESP8266_WIFI_OBS_AP_IPV4) {
-                    return esp8266_wifi_ap_ipv4_line(t, line) ?
+#if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
+                if (t->wifi_observation == ESP8266_WIFI_OBS_AP_IPV4 ||
+                    t->wifi_observation == ESP8266_WIFI_OBS_STA_IPV4) {
+                    return esp8266_wifi_ipv4_line(t, line) ?
+                        ESP8266_PENDING : ESP8266_ERROR_PROTOCOL;
+                }
+                if (t->wifi_observation == ESP8266_WIFI_OBS_STA_MAC ||
+                    t->wifi_observation == ESP8266_WIFI_OBS_AP_MAC) {
+                    return esp8266_wifi_mac_line(t, line) ?
                         ESP8266_PENDING : ESP8266_ERROR_PROTOCOL;
                 }
 #endif
@@ -6603,9 +6709,13 @@ static esp8266_status_t esp8266_ready_line(
     if (decision.outcome == ESP8266_OUTCOME_UNKNOWN) {
         return decision.status;
     }
-#if ESP8266_ENABLE_WIFI_AP
+#if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
     if (decision.outcome == ESP8266_OUTCOME_SUCCEEDED &&
-        t->wifi_observation == ESP8266_WIFI_OBS_AP_IPV4 && !esp8266_wifi_ap_ipv4_complete(t)) {
+        (((t->wifi_observation == ESP8266_WIFI_OBS_AP_IPV4 ||
+           t->wifi_observation == ESP8266_WIFI_OBS_STA_IPV4) &&
+          !esp8266_wifi_ipv4_complete(t)) ||
+         ((t->wifi_observation == ESP8266_WIFI_OBS_STA_MAC ||
+           t->wifi_observation == ESP8266_WIFI_OBS_AP_MAC) && !t->mac_seen))) {
         return ESP8266_ERROR_PROTOCOL;
     }
 #endif
