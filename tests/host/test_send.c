@@ -33,12 +33,27 @@ typedef struct {
     size_t count, calls, limit, providers;
     esp8266_io_status_t tx_status;
     unsigned int provider_mode;
+    size_t inbound_offset, inbound_length;
+    uint8_t inbound[32];
+    bool executor, send_fail;
 } fixture_t;
 
 static esp8266_time_t clock_now(void *context)
 {
     (void)context;
     return NOW;
+}
+
+static esp8266_rx_result_t read_rx(void *context, uint8_t *data, size_t capacity)
+{
+    fixture_t *f = context;
+    const size_t available = f->inbound_length - f->inbound_offset;
+    const size_t n = capacity < available ? capacity : available;
+    if (n) {
+        memcpy(data, f->inbound + f->inbound_offset, n);
+        f->inbound_offset += n;
+    }
+    return (esp8266_rx_result_t){n, 0u, ESP8266_IO_OK};
 }
 
 static esp8266_tx_result_t write_tx(void *context, const uint8_t *source, size_t length)
@@ -51,6 +66,14 @@ static esp8266_tx_result_t write_tx(void *context, const uint8_t *source, size_t
     assert(n <= sizeof(f->captured) - f->count);
     memcpy(f->captured + f->count, source, n);
     f->count += n;
+    if (f->executor && n && (f->count == 16u || f->count == 16u + sizeof(payload))) {
+        assert(f->inbound_offset == f->inbound_length);
+        const char *reply = f->count == 16u ? "\r\nOK\r\n>" :
+            (f->send_fail ? "\r\nSEND FAIL\r\n" : "\r\nSEND OK\r\n");
+        f->inbound_offset = 0u;
+        f->inbound_length = strlen(reply);
+        memcpy(f->inbound, reply, f->inbound_length);
+    }
     return (esp8266_tx_result_t){n, f->tx_status};
 }
 
@@ -88,6 +111,7 @@ static void setup(fixture_t *f, esp8266_tx_mode_t mode)
     f->limit = SIZE_MAX;
     f->port.context = f;
     f->port.required.write_tx = write_tx;
+    f->port.required.read_rx = read_rx;
     f->port.required.now_ms = clock_now;
     esp8266_handle_t *h = &f->h;
     h->port = &f->port;
@@ -223,6 +247,51 @@ static void test_modes(esp8266_tx_mode_t mode)
     }
 }
 
+/* End-to-end public submit/process/take_result on qualified synthetic link.
+ * No direct prompt or transaction primitive invocation in these cases. */
+static void test_executor(esp8266_tx_mode_t mode)
+{
+    for (size_t rx = 1u; rx <= 4u; ++rx) {
+        for (size_t tx = 1u; tx <= 4u; ++tx) {
+            for (unsigned int fail = 0u; fail < 2u; ++fail) {
+                fixture_t f;
+                setup(&f, mode);
+                f.executor = true;
+                f.send_fail = fail != 0u;
+                f.limit = 2u;
+                f.h.config.timeouts.frame_ms = 9u;
+                if (mode == ESP8266_TX_COPY) {
+                    memset(f.borrowed, 0x55, sizeof(f.borrowed));
+                }
+                const esp8266_budget_t budget = {rx, tx, 1u, 0u};
+                for (unsigned int i = 0u; i < 100u && f.h.terminal.state != ESP8266_MAILBOX_PENDING; ++i) {
+                    esp8266_work_t work = {0};
+                    const size_t count = f.count, calls = f.calls, providers = f.providers;
+                    const esp8266_status_t status = esp8266_process(&f.h, &budget, &work);
+                    assert(status == ESP8266_OK || status == ESP8266_PENDING);
+                    assert(work.rx_bytes <= rx && work.tx_bytes <= tx &&
+                           work.tx_bytes == f.count - count && work.transitions == 1u && !work.events);
+                    assert(f.calls - calls + f.providers - providers <= 1u);
+                }
+                assert(f.h.terminal.state == ESP8266_MAILBOX_PENDING);
+                assert(f.count == 16u + sizeof(payload) &&
+                       !memcmp(f.captured, "AT+CIPSEND=1,7\r\n", 16u) &&
+                       !memcmp(f.captured + 16u, payload, sizeof(payload)));
+                esp8266_transaction_result_t result;
+                assert(esp8266_take_result(&f.h, &result) == ESP8266_OK);
+                assert(result.transaction_id == 1u && result.session_id == 5u);
+                assert(result.status == (fail ? ESP8266_ERROR_SEND_FAILED : ESP8266_OK));
+                assert(result.outcome == (fail ? ESP8266_OUTCOME_FAILED : ESP8266_OUTCOME_SUCCEEDED));
+                assert(result.bytes_accepted == sizeof(payload));
+                assert(result.bytes_confirmed_valid == !fail);
+                assert(result.bytes_confirmed == (fail ? 0u : sizeof(payload)));
+                assert(f.h.synchronized == !fail);
+                assert(esp8266_take_result(&f.h, &result) == ESP8266_ERROR_NO_DATA);
+            }
+        }
+    }
+}
+
 static void test_rejections(void)
 {
     for (unsigned int i = 0u; i < 10u; ++i) {
@@ -323,13 +392,16 @@ int main(void)
 {
 #if ESP8266_ENABLE_CUSTOM_AT && (ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS)
     test_modes(ESP8266_TX_BORROWED);
+    test_executor(ESP8266_TX_BORROWED);
     test_rejections();
     test_payload_guards();
 #if ESP8266_ENABLE_TX_COPY
     test_modes(ESP8266_TX_COPY);
+    test_executor(ESP8266_TX_COPY);
 #endif
 #if ESP8266_ENABLE_TX_STREAM
     test_modes(ESP8266_TX_STREAM);
+    test_executor(ESP8266_TX_STREAM);
     test_provider_errors();
 #endif
     puts("T04 PASS: actual submit, prompt chain, send modes, target and provider failures");

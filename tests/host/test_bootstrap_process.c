@@ -30,6 +30,7 @@ typedef struct {
     bool respond;
     bool tail;
     bool invalid_tx;
+    bool public_command;
     bool inactive;
     bool retired;
     bool qualified;
@@ -54,6 +55,12 @@ static const char *const stems[] = {
     [ESP8266_CMD_AT] = "AT", [ESP8266_CMD_GMR] = "AT+GMR"
 };
 static const uint8_t command[] = "AT\r\nAT+GMR\r\n";
+#if ESP8266_ENABLE_CUSTOM_AT
+static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COUNT] = {
+    [ESP8266_CMD_AT][ESP8266_AT_EXECUTE] = {.supported = true,
+        .required_capabilities = ESP8266_FW_BASE_AT}
+};
+#endif
 static const char identity[] =
     "AT version:2.3.0.0(test - ESP8266 - date)\r\n"
     "SDK version:v3.4-22-gtest\r\n"
@@ -117,7 +124,7 @@ static esp8266_tx_result_t write_tx(void *context, const uint8_t *data, size_t l
     if (f->written == 4u && f->respond) {
         enqueue_text(f, "\r\nOK\r\n");
     }
-    if (f->written == sizeof(f->wire) && f->respond) {
+    if (!f->public_command && f->written == sizeof(f->wire) && f->respond) {
         enqueue_text(f, identity);
         enqueue_text(f, "\r\nOK\r\n");
         if (f->tail) {
@@ -210,6 +217,12 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
         .grammar = ESP8266_GRAMMAR_ESP_AT_2_3
     };
     f->registry[0] = &f->profile;
+#if ESP8266_ENABLE_CUSTOM_AT
+    if (owner == 4u) {
+        f->profile.rules = rules;
+        f->profile.rule_count = ESP8266_CMD_COUNT;
+    }
+#endif
     esp8266_config_t config = {
         .uart = {.baud_rate = 115200u, .data_bits = 8u},
         .workspace = {.line = {f->line, sizeof(f->line)},
@@ -223,6 +236,11 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
         .recovery = {.methods = methods ? methods : &f->method,
             .method_count = methods ? count : 1u, .max_attempts = attempts, .backoff_ms = backoff}
     };
+#if ESP8266_ENABLE_CUSTOM_AT
+    if (owner == 4u) {
+        config.features |= ESP8266_FEATURE_CUSTOM_AT;
+    }
+#endif
 #if ESP8266_ENABLE_AUTO_RECOVERY
     if (owner == 3u) {
         config.features |= ESP8266_FEATURE_AUTO_RECOVERY;
@@ -231,7 +249,7 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
 #endif
 #if ESP8266_ENABLE_EVENT_QUEUE
     if (events) {
-        config.features = ESP8266_FEATURE_EVENT_QUEUE;
+        config.features |= ESP8266_FEATURE_EVENT_QUEUE;
         config.event_storage = (esp8266_event_storage_t){f->events, 8u};
     }
 #else
@@ -682,6 +700,94 @@ static void test_auto_recovery(void)
 }
 #endif
 
+#if ESP8266_ENABLE_CUSTOM_AT
+/* Public API only for lifecycle transitions; fake backend owns wire simulation. */
+static void lifecycle_ready(fixture_t *f, size_t rx, size_t tx)
+{
+    for (unsigned int i = 0u; i < 500u && f->h.state != ESP8266_STATE_READY; ++i) {
+        const esp8266_status_t s = step(f, rx, tx, 0u);
+        assert(s == ESP8266_OK || s == ESP8266_PENDING);
+    }
+    assert(f->h.state == ESP8266_STATE_READY && f->h.synchronized);
+    assert(f->written == sizeof(f->wire) && !memcmp(f->wire, command, sizeof(f->wire)));
+    assert(step(f, rx, tx, 0u) == ESP8266_OK && !f->h.tx_quiescence_required);
+    assert(f->read_offset == f->read_length);
+    f->written = f->read_offset = f->read_length = 0u;
+    f->public_command = true;
+}
+
+static esp8266_transaction_id_t lifecycle_submit(fixture_t *f)
+{
+    uint8_t text[8];
+    esp8266_buffer_t dest = {text, sizeof(text)};
+    const esp8266_command_request_t request = {.id = ESP8266_CMD_AT, .type = ESP8266_AT_EXECUTE};
+    size_t written = 0u;
+    assert(esp8266_build_command(&f->h, &request, &dest, &written) == ESP8266_OK);
+    assert(written == 2u && !memcmp(text, "AT", 2u));
+    const esp8266_command_t cmd = {.command = {text, written}};
+    esp8266_transaction_id_t id = 0u;
+    assert(esp8266_submit(&f->h, &cmd, &id) == ESP8266_PENDING);
+    /* submit copied the command; stack text is no longer needed. */
+    return id;
+}
+
+static void lifecycle_result(fixture_t *f, size_t rx, size_t tx,
+    esp8266_transaction_id_t id, esp8266_session_id_t session)
+{
+    for (unsigned int i = 0u; i < 40u && f->h.terminal.state != ESP8266_MAILBOX_PENDING; ++i) {
+        const esp8266_status_t s = step(f, rx, tx, 0u);
+        assert(s == ESP8266_OK || s == ESP8266_PENDING);
+    }
+    assert(f->h.terminal.state == ESP8266_MAILBOX_PENDING);
+    esp8266_transaction_result_t result;
+    assert(esp8266_take_result(&f->h, &result) == ESP8266_OK);
+    assert(result.transaction_id == id && result.session_id == session &&
+           result.outcome == ESP8266_OUTCOME_SUCCEEDED && result.status == ESP8266_OK);
+    assert(esp8266_take_result(&f->h, &result) == ESP8266_ERROR_NO_DATA);
+    assert(step(f, rx, tx, 0u) == ESP8266_OK);
+    assert(f->written == 4u && !memcmp(f->wire, "AT\r\n", 4u));
+}
+
+static void test_full_lifecycle(void)
+{
+    for (size_t rx = 1u; rx <= 4u; ++rx) {
+        for (size_t tx = 1u; tx <= 4u; ++tx) {
+            for (unsigned int wrap = 0u; wrap < 2u; ++wrap) {
+                fixture_t f;
+                setup_policy(&f, 4u, ESP8266_RECOVERY_RESET,
+                    wrap ? UINT32_MAX - 100u : 7u, false, NULL, 0u, 1u, 0u);
+                lifecycle_ready(&f, rx, tx);
+                const esp8266_transaction_id_t first = lifecycle_submit(&f);
+                lifecycle_result(&f, rx, tx, first, 1u);
+                f.written = f.read_offset = f.read_length = 0u;
+                const esp8266_transaction_id_t second = lifecycle_submit(&f);
+                assert(second == first + 1u);
+                assert(step(&f, rx, 1u, 0u) == ESP8266_PENDING && f.written == 1u);
+                f.faults = ESP8266_RX_OVERRUN;
+                assert(step(&f, 0u, tx, 0u) == ESP8266_ERROR_DATA_LOSS);
+                assert(f.h.state == ESP8266_STATE_FAULT && f.h.session_id == 1u);
+                assert(esp8266_recover(&f.h) == ESP8266_ERROR_BUSY);
+                esp8266_transaction_result_t result;
+                assert(esp8266_take_result(&f.h, &result) == ESP8266_OK);
+                assert(result.transaction_id == second && result.session_id == 1u &&
+                       result.outcome == ESP8266_OUTCOME_UNKNOWN);
+                f.faults = 0u;
+                f.public_command = false;
+                f.written = f.read_offset = f.read_length = 0u;
+                assert(esp8266_recover(&f.h) == ESP8266_PENDING);
+                lifecycle_ready(&f, rx, tx);
+                assert(f.h.session_id == 2u && f.h.fault.valid && !f.h.fault.latched);
+                const esp8266_transaction_id_t third = lifecycle_submit(&f);
+                assert(third == second + 1u);
+                lifecycle_result(&f, rx, tx, third, 2u);
+                assert(esp8266_deinit(&f.h) == ESP8266_OK);
+                assert(f.h.state == ESP8266_STATE_UNINITIALIZED);
+            }
+        }
+    }
+}
+#endif
+
 int main(void)
 {
     if (ESP8266_ENABLE_PROFILE_ESP_AT_2_3) {
@@ -689,6 +795,9 @@ int main(void)
         test_failures();
         test_abort_policy();
         test_retry_policy();
+#if ESP8266_ENABLE_CUSTOM_AT
+        test_full_lifecycle();
+#endif
 #if ESP8266_ENABLE_AUTO_RECOVERY
         test_auto_recovery();
 #endif
