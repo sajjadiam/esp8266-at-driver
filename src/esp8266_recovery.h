@@ -83,7 +83,7 @@ esp8266_status_t esp8266_recovery_boot_step(
 typedef struct {
     size_t rx_copied; /**< Bytes retired from the backend, including invalidated batches. */
     size_t rx_consumed; /**< Retained bytes consumed by bootstrap framing. */
-    size_t tx_accepted; /**< Definitely accepted AT prefix, including on failure. */
+    size_t tx_accepted; /**< Definitely accepted bootstrap command prefix, including on failure. */
     uint32_t uart_faults; /**< Sticky RX fault observation. */
     esp8266_status_t status; /**< PENDING, ERROR_BUSY, OK or fatal error. */
 } esp8266_at_probe_result_t;
@@ -104,6 +104,25 @@ typedef struct {
  *     Caller must contain fatal errors and must not invoke this primitive again after OK.
  */
 esp8266_at_probe_result_t esp8266_bootstrap_at_step(
+    esp8266_handle_t *handle,
+    size_t max_rx,
+    size_t max_tx
+);
+
+/**
+ * @brief Execute bounded GMR after successful AT probe in the same admission.
+ * @details Shared AT transport engine, exact AT+GMR CR/LF, no deadline renewal.
+ *     Retain identity in workspace.command (exclusively owned until qualification).
+ *     Caller must provide capacity for all metadata lines including CR/LF and
+ *     disjoint LINE/RX/command storage. At most one complete GMR metadata line
+ *     processed per step. RX copy/parse each bounded by max_rx; line validation
+ *     and copy cost O(line capacity). Reject any unowned pre-TX byte except a
+ *     canonical accepted echo prefix. A preceding AT OK does not clear TX uncertainty;
+ *     ordered backend acceptance permits the next command in the same epoch.
+ *     OK only exposes recovery.gmr with DONE phase, never publishes firmware/profile
+ *     or commits a session. Fatal errors invalidate the candidate; caller contains fault.
+ */
+esp8266_at_probe_result_t esp8266_bootstrap_gmr_step(
     esp8266_handle_t *handle,
     size_t max_rx,
     size_t max_tx

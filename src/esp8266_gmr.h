@@ -8,31 +8,6 @@
 
 #include "esp8266.h"
 
-/** @brief Lifetime of one response accumulator. */
-typedef enum {
-    ESP8266_GMR_IDLE = 0,
-    ESP8266_GMR_COLLECTING,
-    ESP8266_GMR_DONE,
-    ESP8266_GMR_FAILED
-} esp8266_gmr_phase_t;
-
-/** @brief Observed fields; none of these bits qualify a firmware profile. */
-#define ESP8266_GMR_AT_VERSION  (UINT8_C(1) << 0)
-#define ESP8266_GMR_SDK_VERSION (UINT8_C(1) << 1)
-#define ESP8266_GMR_COMPILE     (UINT8_C(1) << 2)
-#define ESP8266_GMR_BIN_VERSION (UINT8_C(1) << 3)
-
-/** @brief Private candidate; caller owns exact identity storage. */
-typedef struct {
-    esp8266_firmware_info_t info;
-    esp8266_buffer_t identity; /**< Borrowed writable transcript buffer. */
-    size_t used; /**< Complete identity lines including CR/LF, no NUL. */
-    esp8266_gmr_phase_t phase;
-    uint8_t seen;
-    bool echo_seen;
-    bool esp8266_marker; /**< Exact target marker in AT metadata, not hardware proof. */
-} esp8266_gmr_context_t;
-
 /**
  * @brief Bind disjoint caller-owned identity storage and start a fresh candidate.
  * @return OK or INVALID_ARG without mutation on rejection.

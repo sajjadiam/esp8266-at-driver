@@ -103,7 +103,7 @@ typedef struct {
 /** @brief Application-owned scratch storage; no overlapping live regions. */
 typedef struct {
     esp8266_buffer_t line; /**< AT line storage. */
-    esp8266_buffer_t command; /**< Command staging. */
+    esp8266_buffer_t command; /**< Command staging; exclusive exact GMR transcript storage during bootstrap. */
     esp8266_buffer_t rx_chunk; /**< Bounded UART read and retained RX chunk. */
 #if ESP8266_ENABLE_TX_COPY || ESP8266_ENABLE_TX_STREAM
     esp8266_buffer_t tx_chunk; /**< Copy payload or streaming staging storage. */
@@ -1245,6 +1245,31 @@ typedef enum {
     ESP8266_AT_PROBE_DONE, /**< AT accepted; identity remains unqualified. */
     ESP8266_AT_PROBE_FAILED /**< Fatal observation; contain before further work. */
 } esp8266_at_probe_phase_t;
+/** @brief Lifetime of one response accumulator. */
+typedef enum {
+    ESP8266_GMR_IDLE = 0,
+    ESP8266_GMR_COLLECTING,
+    ESP8266_GMR_DONE,
+    ESP8266_GMR_FAILED
+} esp8266_gmr_phase_t;
+
+/** @brief Observed fields; none of these bits qualify a firmware profile. */
+#define ESP8266_GMR_AT_VERSION  (UINT8_C(1) << 0)
+#define ESP8266_GMR_SDK_VERSION (UINT8_C(1) << 1)
+#define ESP8266_GMR_COMPILE     (UINT8_C(1) << 2)
+#define ESP8266_GMR_BIN_VERSION (UINT8_C(1) << 3)
+
+/** @brief Private candidate; caller owns exact identity storage. */
+typedef struct {
+    esp8266_firmware_info_t info;
+    esp8266_buffer_t identity; /**< Borrowed writable transcript buffer. */
+    size_t used; /**< Complete identity lines including CR/LF, no NUL. */
+    esp8266_gmr_phase_t phase;
+    uint8_t seen;
+    bool echo_seen;
+    bool esp8266_marker; /**< Exact target marker in AT metadata, not hardware proof. */
+} esp8266_gmr_context_t;
+
 /** @brief Manual recovery progress; automatic scheduling is optional. */
 typedef struct {
     size_t method_index; /**< Current method. */
@@ -1255,6 +1280,9 @@ typedef struct {
     esp8266_at_probe_phase_t at_probe_phase; /**< Internal AT probe phase. */
     uint8_t at_probe_offset; /**< Definitely accepted AT prefix, 0..4. */
     bool at_probe_echo_seen; /**< At most one canonical AT echo. */
+    esp8266_at_probe_phase_t gmr_probe_phase; /**< GMR transport uses the same phase machine. */
+    uint8_t gmr_probe_offset; /**< Definitely accepted GMR prefix, 0..8. */
+    esp8266_gmr_context_t gmr; /**< Current unpublished identity candidate. */
     uint8_t attempt; /**< Current attempt. */
     bool deadline_valid; /**< Deadline armed. */
 } esp8266_recovery_context_t;
