@@ -4354,6 +4354,34 @@ failed:
     return out;
 }
 
+/* T08C6D1: abort request acceptance is not evidence of TX retirement.
+ * The caller owns the admission deadline and rechecks it after every callback. */
+static esp8266_status_t esp8266_recovery_retire_step(
+    esp8266_handle_t *h, esp8266_time_t now
+)
+{
+    esp8266_recovery_context_t *r = &h->recovery;
+    if (r->retire_phase == ESP8266_RETIRE_ABORT) {
+        const esp8266_status_t status = esp8266_recovery_tx_step(h, now, true);
+        if (status == ESP8266_PENDING) {
+            r->retire_phase = ESP8266_RETIRE_ABORT_ACCEPTED;
+        } else if (status == ESP8266_ERROR_BUSY) {
+            r->retire_phase = ESP8266_RETIRE_QUERY;
+        }
+        return status;
+    }
+    if (r->retire_phase != ESP8266_RETIRE_QUERY &&
+        r->retire_phase != ESP8266_RETIRE_ABORT_ACCEPTED) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    const esp8266_status_t status = esp8266_recovery_tx_step(h, now, false);
+    if (status == ESP8266_ERROR_BUSY && r->retire_phase == ESP8266_RETIRE_QUERY &&
+        (h->port->capabilities & ESP8266_HW_ABORT)) {
+        r->retire_phase = ESP8266_RETIRE_ABORT;
+    }
+    return status;
+}
+
 static esp8266_at_probe_result_t esp8266_bootstrap_execute(
     esp8266_handle_t *h, const esp8266_budget_t *budget, esp8266_time_t now
 )
@@ -4377,8 +4405,7 @@ static esp8266_at_probe_result_t esp8266_bootstrap_execute(
         if (software) {
             result.status = esp8266_recovery_boot_step(h, now);
         } else if (r->physical_phase == ESP8266_PHYSICAL_IDLE && h->tx_quiescence_required) {
-            /* Observe retirement only. Abort policy is not yet integrated. */
-            result.status = esp8266_recovery_tx_step(h, now, false);
+            result.status = esp8266_recovery_retire_step(h, now);
         } else if (r->physical_phase != ESP8266_PHYSICAL_DONE) {
             result.status = esp8266_recovery_physical_step(h, now);
         } else {

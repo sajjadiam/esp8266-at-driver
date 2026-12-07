@@ -35,6 +35,11 @@ typedef struct {
     bool qualified;
     unsigned int physical_calls;
     unsigned int idle_calls;
+    unsigned int abort_calls;
+    esp8266_io_status_t idle_status;
+    esp8266_io_status_t abort_status;
+    uint32_t idle_delay;
+    uint32_t abort_delay;
     esp8266_io_status_t boot_status;
     uint32_t boot_delay;
     esp8266_recovery_method_t method;
@@ -127,13 +132,24 @@ static esp8266_io_status_t idle(void *context)
 {
     fixture_t *f = context;
     ++f->idle_calls;
-    return ESP8266_IO_OK;
+    f->now += f->idle_delay;
+    return f->idle_status;
+}
+
+static esp8266_io_status_t request_abort(void *context)
+{
+    fixture_t *f = context;
+    ++f->abort_calls;
+    f->now += f->abort_delay;
+    assert(f->h.tx_quiescence_required && !f->inactive);
+    return f->abort_status;
 }
 
 static esp8266_io_status_t control(void *context, bool value)
 {
     fixture_t *f = context;
     ++f->physical_calls;
+    assert(!f->h.tx_quiescence_required);
     const bool inactive = f->method == ESP8266_RECOVERY_RESET ? value : !value;
     assert(inactive != f->inactive);
     if (!inactive) {
@@ -173,9 +189,10 @@ static void setup(fixture_t *f, unsigned int owner, esp8266_recovery_method_t me
         .context = f, .required = {read_rx, write_tx, clock_now},
         .optional = {.set_reset_asserted = control, .set_enabled = control,
             .set_powered = control, .retire_rx = retire, .query_tx_idle = idle,
-            .qualify_boot = boot},
+            .qualify_boot = boot, .request_abort = request_abort},
         .capabilities = ESP8266_HW_RESET | ESP8266_HW_ENABLE | ESP8266_HW_POWER |
-            ESP8266_HW_RX_RETIREMENT | ESP8266_HW_TX_QUIESCENCE | ESP8266_HW_BOOT_QUALIFICATION,
+            ESP8266_HW_RX_RETIREMENT | ESP8266_HW_TX_QUIESCENCE | ESP8266_HW_BOOT_QUALIFICATION |
+            ESP8266_HW_ABORT,
         .timing = {2u, 3u, 4u, 5u}
     };
     const uint32_t base = ESP8266_FW_BASE_AT | ESP8266_FW_VERSION_QUERY | ESP8266_FW_NORMAL_MODE;
@@ -228,13 +245,13 @@ static esp8266_status_t step(fixture_t *f, size_t rx, size_t tx, size_t events)
     const size_t written = f->written;
     const unsigned int reads = f->rx_calls;
     const unsigned int writes = f->tx_calls;
-    const unsigned int physical = f->physical_calls + f->idle_calls;
+    const unsigned int physical = f->physical_calls + f->idle_calls + f->abort_calls;
     const esp8266_status_t status = esp8266_process(&f->h, &budget, &work);
     assert(work.rx_bytes <= rx && work.tx_bytes <= tx && work.events <= events);
     assert(work.transitions == 1u && work.tx_bytes == f->written - written);
     assert(f->rx_calls - reads <= 1u && f->tx_calls - writes <= 1u);
-    assert(f->physical_calls + f->idle_calls - physical <= 1u);
-    if (f->physical_calls + f->idle_calls != physical) {
+    assert(f->physical_calls + f->idle_calls + f->abort_calls - physical <= 1u);
+    if (f->physical_calls + f->idle_calls + f->abort_calls != physical) {
         assert(f->rx_calls == reads && f->tx_calls == writes);
     }
     ++f->now;
@@ -319,11 +336,107 @@ static void test_failures(void)
     assert(esp8266_process(&f.h, &budget, &work) == ESP8266_OK && !work.transitions);
 }
 
+/* Confirm one hardware callback per pass, no actuator before proven idle,
+ * no duplicate accepted abort, and no deadline renewal. */
+static void test_abort_policy(void)
+{
+    const esp8266_recovery_method_t methods[] = {
+        ESP8266_RECOVERY_RESET, ESP8266_RECOVERY_ENABLE, ESP8266_RECOVERY_POWER_CYCLE
+    };
+    for (size_t method = 0u; method < 3u; ++method) {
+        for (unsigned int wrap = 0u; wrap < 2u; ++wrap) {
+            for (unsigned int busy = 0u; busy < 2u; ++busy) {
+                fixture_t f;
+                setup(&f, 2u, methods[method], wrap ? UINT32_MAX - 2u : 7u, false);
+                const esp8266_time_t deadline = f.h.recovery.deadline_ms;
+                f.idle_status = ESP8266_IO_BUSY;
+                f.abort_status = busy ? ESP8266_IO_BUSY : ESP8266_IO_OK;
+                assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING);
+                assert(f.idle_calls == 1u && !f.abort_calls && !f.physical_calls);
+                assert(f.h.recovery.retire_phase == ESP8266_RETIRE_ABORT);
+                assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING);
+                assert(f.abort_calls == 1u && f.idle_calls == 1u);
+                if (busy) {
+                    assert(f.h.recovery.retire_phase == ESP8266_RETIRE_QUERY);
+                    assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING);
+                    assert(f.idle_calls == 2u && f.abort_calls == 1u);
+                    f.abort_status = ESP8266_IO_OK;
+                    assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING);
+                }
+                assert(f.h.recovery.retire_phase == ESP8266_RETIRE_ABORT_ACCEPTED);
+                const unsigned int aborts = f.abort_calls;
+                for (unsigned int i = 0u; i < 3u; ++i) {
+                    assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING);
+                    assert(f.abort_calls == aborts && !f.physical_calls);
+                    assert(f.h.tx_quiescence_required && !f.written);
+                    assert(f.h.recovery.deadline_ms == deadline && f.h.session_id == 9u);
+                    assert(f.h.fault.latched && f.h.fault.status == ESP8266_ERROR_DATA_LOSS);
+                }
+                f.idle_status = ESP8266_IO_OK;
+                assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING);
+                assert(!f.h.tx_quiescence_required && !f.physical_calls);
+                assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING);
+                assert(f.physical_calls == 1u && f.inactive);
+                for (unsigned int i = 0u; i < 400u && f.h.state != ESP8266_STATE_READY; ++i) {
+                    const esp8266_status_t status = step(&f, 8u, 4u, 0u);
+                    assert(status == ESP8266_OK || status == ESP8266_PENDING);
+                }
+                assert(f.h.state == ESP8266_STATE_READY && f.h.session_id == 10u);
+                assert(f.abort_calls == aborts && f.written == sizeof(f.wire));
+                assert(f.h.fault.valid && !f.h.fault.latched &&
+                       f.h.fault.status == ESP8266_ERROR_DATA_LOSS);
+            }
+        }
+    }
+
+    fixture_t f;
+    setup(&f, 2u, ESP8266_RECOVERY_RESET, 0u, false);
+    f.port.capabilities &= ~ESP8266_HW_ABORT;
+    f.idle_status = ESP8266_IO_BUSY;
+    for (unsigned int i = 0u; i < 3u; ++i) {
+        assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING);
+    }
+    assert(f.idle_calls == 3u && !f.abort_calls && !f.physical_calls);
+    f.idle_status = ESP8266_IO_OK;
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING && !f.h.tx_quiescence_required);
+
+    setup(&f, 2u, ESP8266_RECOVERY_RESET, 0u, false);
+    f.idle_status = ESP8266_IO_BUSY;
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING);
+    f.abort_status = ESP8266_IO_ERROR;
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_ERROR_PORT);
+    assert(f.h.state == ESP8266_STATE_FAULT && f.h.tx_quiescence_required);
+    assert(f.h.fault.status == ESP8266_ERROR_DATA_LOSS && f.h.last_error == ESP8266_ERROR_PORT);
+    assert(f.abort_calls == 1u && !f.physical_calls && !f.written);
+
+    setup(&f, 2u, ESP8266_RECOVERY_RESET, UINT32_MAX - 2u, false);
+    f.idle_status = ESP8266_IO_BUSY;
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING);
+    f.now = f.h.recovery.deadline_ms;
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_ERROR_TIMEOUT);
+    assert(!f.abort_calls && !f.physical_calls && f.h.tx_quiescence_required);
+
+    setup(&f, 2u, ESP8266_RECOVERY_RESET, 0u, false);
+    f.idle_status = ESP8266_IO_BUSY;
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING);
+    f.abort_delay = f.h.config.timeouts.recovery_ms;
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_ERROR_TIMEOUT);
+    assert(f.abort_calls == 1u && !f.physical_calls && f.h.tx_quiescence_required);
+    assert(f.h.state == ESP8266_STATE_FAULT);
+
+    setup(&f, 2u, ESP8266_RECOVERY_RESET, 0u, false);
+    f.idle_delay = f.h.config.timeouts.recovery_ms;
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_ERROR_TIMEOUT);
+    assert(f.idle_calls == 1u && !f.abort_calls && !f.physical_calls && !f.written);
+    assert(f.h.state == ESP8266_STATE_FAULT);
+}
+
 int main(void)
 {
     if (ESP8266_ENABLE_PROFILE_ESP_AT_2_3) {
         test_sequences();
         test_failures();
+        test_abort_policy();
     }
     const esp8266_budget_t invalid = {0};
     esp8266_handle_t h = {0};

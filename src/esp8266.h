@@ -1238,6 +1238,12 @@ typedef enum {
     ESP8266_BOOT_QUALIFIED, /**< Boundary proven; profile/session still unqualified. */
     ESP8266_BOOT_FAILED /**< Qualification failed; fault containment required. */
 } esp8266_boot_phase_t;
+/** @brief Old TX retirement policy before physical recovery. */
+typedef enum {
+    ESP8266_RETIRE_QUERY = 0, /**< Observe idle before requesting abort. */
+    ESP8266_RETIRE_ABORT, /**< One abort request eligible after BUSY query. */
+    ESP8266_RETIRE_ABORT_ACCEPTED /**< Request accepted; only idle queries allowed. */
+} esp8266_retire_phase_t;
 /** @brief Software reset transport, independent of physical actuator ownership. */
 typedef enum {
     ESP8266_SOFT_RESET_IDLE = 0,
@@ -1286,6 +1292,7 @@ typedef struct {
     esp8266_time_t deadline_ms; /**< Overall manual recovery deadline. */
     esp8266_time_t physical_deadline_ms; /**< Mutually exclusive physical/boot/probe guard. */
     esp8266_physical_phase_t physical_phase; /**< Physical execution phase. */
+    esp8266_retire_phase_t retire_phase; /**< Old TX retirement/abort policy. */
     esp8266_boot_phase_t boot_phase; /**< Pre-probe qualification phase. */
     esp8266_soft_reset_phase_t software_phase; /**< Software reset transport. */
     uint8_t software_offset; /**< Definitely accepted reset prefix, 0..8. */
@@ -2104,8 +2111,11 @@ esp8266_status_t esp8266_next_deadline(const esp8266_handle_t *handle, esp8266_t
  *     Software reset uses a fresh backend epoch, bounded AT+RST TX and retirement,
  *     then boot/AT/GMR qualification. Pre-completion RX traffic fails closed (echo
  *     must be disabled for partial reset TX); no automatic reset retry or RX flush.
- *     Abort request, retries and auto recovery remain unintegrated. FAULT and
- *     UNSYNCHRONIZED are idle.
+ *     Before physical recovery, observe old TX idle; on BUSY, a declared abort
+ *     capability permits a request on a later pass. Accepted abort is never repeated
+ *     within the admission and cannot prove idle. BUSY abort is followed by a fresh
+ *     idle query before another request. Retry and auto recovery remain unintegrated.
+ *     FAULT and UNSYNCHRONIZED are idle.
  *     Invalid arguments/lifecycle leave work unchanged. Backend clock/callbacks and
  *     configured profile/line/connection bounds must satisfy the service contract.
  * @param[in,out] handle Initialized owner instance unless specified.
