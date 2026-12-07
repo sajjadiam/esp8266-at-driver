@@ -183,6 +183,14 @@ for cc in gcc clang; do
     "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_bootstrap_process.c -o "$build/test"
     "$build/test"
 done
+# AP-only typed operation, independently of STA, scan, CUSTOM_AT and network.
+for cc in gcc clang; do
+    defs='-DESP8266_ENABLE_TCP=0 -DESP8266_ENABLE_CUSTOM_AT=0 -DESP8266_ENABLE_WIFI_STA=0 -DESP8266_ENABLE_WIFI_AP=1'
+    build_core
+    printf '%s ap_typed bootstrap_process: ' "$cc"
+    "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_bootstrap_process.c -o "$build/test"
+    "$build/test"
+done
 # UDP-only typed operation with independent TX ownership options.
 # Run the complete public bootstrap/network fixture, not the entire matrix again.
 for cc in gcc clang; do

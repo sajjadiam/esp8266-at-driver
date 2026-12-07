@@ -79,7 +79,8 @@ static const char *const stems[] = {
     [ESP8266_CMD_CWDHCP] = "AT+CWDHCP",
     [ESP8266_CMD_CIPSTA] = "AT+CIPSTA",
     [ESP8266_CMD_CWLAPOPT] = "AT+CWLAPOPT",
-    [ESP8266_CMD_CWLAP] = "AT+CWLAP"
+    [ESP8266_CMD_CWLAP] = "AT+CWLAP",
+    [ESP8266_CMD_CWSAP] = "AT+CWSAP"
 #endif
 #if ESP8266_ENABLE_NETWORK
     , [ESP8266_CMD_CIPMUX] = "AT+CIPMUX",
@@ -118,7 +119,10 @@ static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COU
     [ESP8266_CMD_CWLAPOPT][ESP8266_AT_SET] = {.supported = true,
         .required_capabilities = ESP8266_FW_WIFI_STA, .effects = ESP8266_AT_EFFECT_PARSER},
     [ESP8266_CMD_CWLAP][ESP8266_AT_EXECUTE] = {.supported = true,
-        .required_capabilities = ESP8266_FW_WIFI_STA}
+        .required_capabilities = ESP8266_FW_WIFI_STA},
+    [ESP8266_CMD_CWSAP][ESP8266_AT_SET] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_AP,
+        .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK}
 #endif
 #if ESP8266_ENABLE_NETWORK
     , [ESP8266_CMD_CIPMUX][ESP8266_AT_QUERY] = {.supported = true,
@@ -323,7 +327,7 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
 #if ESP8266_ENABLE_WIFI
     if (owner == 8u) {
         const uint32_t optional = ESP8266_FW_PERSISTENCE | ESP8266_FW_WIFI_STA |
-            ESP8266_FW_WIFI_SCAN;
+            ESP8266_FW_WIFI_SCAN | ESP8266_FW_WIFI_AP | ESP8266_FW_WIFI_STA_AP;
         f->profile.capabilities.known |= optional;
         f->profile.capabilities.supported |= optional;
     }
@@ -373,6 +377,9 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
 #endif
 #if ESP8266_ENABLE_WIFI_SCAN
         config.features |= ESP8266_FEATURE_WIFI_SCAN;
+#endif
+#if ESP8266_ENABLE_WIFI_AP
+        config.features |= ESP8266_FEATURE_WIFI_AP;
 #endif
     }
 #endif
@@ -1184,6 +1191,73 @@ static void wifi_scan_case(fixture_t *f, size_t rx, size_t tx)
 }
 #endif
 
+#if ESP8266_ENABLE_WIFI_AP
+static void wifi_ap_case(fixture_t *f, size_t rx, size_t tx)
+{
+    uint8_t password[] = "12345678";
+    const esp8266_softap_config_t config = {
+        .ssid = {(const uint8_t *)"a,b\"c\\d", 7u},
+        .password = {password, sizeof(password) - 1u},
+        .auth_mode = ESP8266_AUTH_WPA2_PSK, .max_stations = 10u,
+        .channel = 11u, .hidden = true
+    };
+    esp8266_transaction_id_t id = 99u;
+    assert(esp8266_wifi_configure_ap(&f->h, &config, &id) ==
+        ESP8266_ERROR_INVALID_STATE && id == 99u);
+    wifi_wire(f, "AT+CWMODE=2\r\n", "OK\r\n");
+    assert(esp8266_wifi_set_mode(&f->h, ESP8266_WIFI_MODE_SOFTAP, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK);
+    assert(f->h.wifi.ap == ESP8266_AP_STATE_UNKNOWN);
+    const unsigned int before = f->tx_calls;
+    id = 99u;
+    for (unsigned int i = 0u; i < 9u; ++i) {
+        esp8266_softap_config_t bad = config;
+        switch (i) {
+        case 0u: bad.channel = 0u; break;
+        case 1u: bad.channel = 12u; break;
+        case 2u: bad.max_stations = 0u; break;
+        case 3u: bad.max_stations = 11u; break;
+        case 4u: bad.ssid.length = 0u; break;
+        case 5u: bad.password.length = 7u; break;
+        case 6u: bad.auth_mode = ESP8266_AUTH_OPEN; break;
+        case 7u: bad.password = (esp8266_const_buffer_t){(const uint8_t *)"1234567\r", 8u}; break;
+        default: bad.auth_mode = ESP8266_AUTH_WEP; break;
+        }
+        assert(esp8266_wifi_configure_ap(&f->h, &bad, &id) ==
+            (i == 8u ? ESP8266_ERROR_UNSUPPORTED : ESP8266_ERROR_INVALID_ARG) && id == 99u);
+    }
+    assert(f->tx_calls == before);
+    const char *wire = "AT+CWSAP=\"a\\,b\\\"c\\\\d\",\"12345678\",11,3,10,1\r\n";
+    wifi_wire(f, wire, "ERROR\r\n");
+    assert(esp8266_wifi_configure_ap(&f->h, &config, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_ERROR_FIRMWARE);
+    assert(f->h.wifi.ap == ESP8266_AP_STATE_UNKNOWN);
+    wifi_wire(f, wire, "OK\r\n");
+    assert(esp8266_wifi_configure_ap(&f->h, &config, &id) == ESP8266_PENDING);
+    memset(password, 'x', sizeof(password) - 1u);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK);
+    assert(f->h.wifi.ap == ESP8266_AP_STATE_ACTIVE);
+    for (size_t i = 0u; i < sizeof(f->identity); ++i) {
+        assert(!f->identity[i]);
+    }
+    const esp8266_softap_config_t open = {
+        .ssid = {(const uint8_t *)"test", 4u}, .auth_mode = ESP8266_AUTH_OPEN,
+        .max_stations = 1u, .channel = 1u
+    };
+    wifi_wire(f, "AT+CWSAP=\"test\",\"\",1,0,1,0\r\n", "OK\r\n");
+    assert(esp8266_wifi_configure_ap(&f->h, &open, &id) == ESP8266_PENDING);
+    assert(esp8266_cancel(&f->h, id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).outcome == ESP8266_OUTCOME_NOT_EXECUTED);
+    assert(f->h.wifi.ap == ESP8266_AP_STATE_ACTIVE && !f->written);
+    for (size_t i = 0u; i < sizeof(f->identity); ++i) {
+        assert(!f->identity[i]);
+    }
+    assert(esp8266_wifi_configure_ap(&f->h, &open, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK);
+    assert(f->h.wifi.ap == ESP8266_AP_STATE_ACTIVE);
+}
+#endif
+
 static void test_wifi_mode(void)
 {
     for (size_t rx = 1u; rx <= 4u; ++rx) {
@@ -1217,6 +1291,9 @@ static void test_wifi_mode(void)
 #if ESP8266_ENABLE_WIFI_SCAN
             wifi_scan_case(&f, rx, tx);
 #endif
+#endif
+#if ESP8266_ENABLE_WIFI_AP
+            wifi_ap_case(&f, rx, tx);
 #endif
             wifi_wire(&f, "AT+CWMODE=0\r\n", "OK\r\n");
             assert(esp8266_wifi_set_mode(&f.h, ESP8266_WIFI_MODE_DISABLED, &id) == ESP8266_PENDING);

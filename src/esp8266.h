@@ -1869,7 +1869,14 @@ esp8266_status_t esp8266_wifi_configure_ipv4(
 /**
  * @brief Requests SoftAP configuration.
  *
- * @details Never silently downgrades authentication.
+ * @details Requires acknowledged SYSSTORE=0, AP-capable mode, exact profile
+ *     rule and unused socket slots. SSID 1..32 bytes; channel 1..11
+ *     (caller must obey local regulatory domain); stations 1..10.
+ *     OPEN requires empty password; WPA/WPA2/mixed requires 8..63 printable
+ *     ASCII bytes or 64 hexadecimal digits. Never downgrades authentication.
+ *     Command staging is erased on terminal publication. OK acknowledges
+ *     AP configuration, not client association, reachability or DHCP.
+ *     Executed commands invalidate the socket census.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] config AP inputs copied before acceptance.
  * @param[out] transaction_id Accepted ID; unchanged on rejection.
