@@ -559,6 +559,14 @@ typedef struct {
     esp8266_auth_mode_t auth_mode; /**< Authentication. */
     uint8_t channel; /**< Channel. */
 } esp8266_scan_result_t;
+#if ESP8266_ENABLE_WIFI_SCAN
+/** @brief Decoded scan row; SSID is a byte span, not a NUL-terminated string. */
+typedef struct {
+    esp8266_scan_result_t result; /**< AP metadata. */
+    uint8_t ssid[32]; /**< Decoded SSID, including hidden/empty SSID. */
+    size_t ssid_length; /**< Number of valid SSID octets. */
+} esp8266_scan_entry_t;
+#endif
 /** @brief Network transport. */
 typedef enum {
     ESP8266_TRANSPORT_UNKNOWN = 0, /**< Unknown. */
@@ -1190,6 +1198,9 @@ typedef struct {
 #if ESP8266_ENABLE_WIFI
     uint8_t wifi_observation; /**< Typed Wi-Fi command kind, zero if none. */
     esp8266_wifi_mode_t wifi_mode; /**< Candidate mode; publish only after terminal OK. */
+#if ESP8266_ENABLE_WIFI_SCAN
+    bool scan_truncated; /**< Whole-row prefix storage exhausted. */
+#endif
 #if ESP8266_ENABLE_WIFI_STA
     uint8_t wifi_evidence; /**< Ordered association and IPv4 evidence. */
     bool wifi_error_seen; /**< One CWJAP failure detail. */
@@ -1237,6 +1248,9 @@ typedef struct {
     esp8266_wifi_state_t station; /**< Station state. */
     esp8266_ap_state_t ap; /**< AP state. */
     bool volatile_config; /**< SYSSTORE=0 acknowledged in the current session. */
+#if ESP8266_ENABLE_WIFI_SCAN
+    bool scan_prepared; /**< Five-field CWLAPOPT acknowledged in this mode/session. */
+#endif
 #if ESP8266_ENABLE_WIFI_STA
     esp8266_ip_mode_t ip_mode; /**< Acknowledged address policy, not a live lease. */
 #endif
@@ -1886,12 +1900,22 @@ esp8266_status_t esp8266_wifi_configure_dhcp_server(
 
 #endif
 #if ESP8266_ENABLE_WIFI_SCAN
+/** @brief Establish five-field scan grammar and reset scan filters.
+ * @details Requires volatile policy, station-capable mode, scan and STA features,
+ *     profile attestation and pristine socket slots. ACK required before scan.
+ */
+esp8266_status_t esp8266_wifi_prepare_scan(
+    esp8266_handle_t *handle, esp8266_transaction_id_t *transaction_id);
+
 /**
  * @brief Requests a Wi-Fi scan.
  *
- * @details Response retained through terminal result; truncation is explicit. Structured scan
- *     iteration
- *     requires a later profile-specific contract.
+ * @details Requires successful prepare_scan in the current mode/session.
+ *     Retains a contiguous prefix of complete validated CRLF rows. Continues
+ *     validating after storage exhaustion; OK with response_truncated reports
+ *     incomplete storage, not a protocol fault. Use response_length, not capacity,
+ *     with scan_next after a successful terminal result. Caller owns storage and
+ *     must keep it disjoint from all other live driver storage.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in,out] response Caller-owned bounded scan response storage.
  * @param[out] transaction_id Accepted ID; unchanged on rejection.
@@ -1903,6 +1927,14 @@ esp8266_status_t esp8266_wifi_scan(
     esp8266_buffer_t *response,
     esp8266_transaction_id_t *transaction_id
 );
+
+/** @brief Decode one complete retained CRLF row; no UART or instance access.
+ * @details Start offset at zero. Advance offset and write entry only on OK.
+ *     Returns NO_DATA at end, PROTOCOL for malformed rows, INVALID_ARG for
+ *     invalid descriptors. Inputs and outputs must not overlap.
+ */
+esp8266_status_t esp8266_wifi_scan_next(
+    const esp8266_const_buffer_t *response, size_t *offset, esp8266_scan_entry_t *entry);
 
 #endif
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS

@@ -77,7 +77,9 @@ static const char *const stems[] = {
     [ESP8266_CMD_CWJAP] = "AT+CWJAP",
     [ESP8266_CMD_CWQAP] = "AT+CWQAP",
     [ESP8266_CMD_CWDHCP] = "AT+CWDHCP",
-    [ESP8266_CMD_CIPSTA] = "AT+CIPSTA"
+    [ESP8266_CMD_CIPSTA] = "AT+CIPSTA",
+    [ESP8266_CMD_CWLAPOPT] = "AT+CWLAPOPT",
+    [ESP8266_CMD_CWLAP] = "AT+CWLAP"
 #endif
 #if ESP8266_ENABLE_NETWORK
     , [ESP8266_CMD_CIPMUX] = "AT+CIPMUX",
@@ -112,7 +114,11 @@ static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COU
         .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK},
     [ESP8266_CMD_CIPSTA][ESP8266_AT_SET] = {.supported = true,
         .required_capabilities = ESP8266_FW_WIFI_STA,
-        .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK}
+        .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK},
+    [ESP8266_CMD_CWLAPOPT][ESP8266_AT_SET] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_STA, .effects = ESP8266_AT_EFFECT_PARSER},
+    [ESP8266_CMD_CWLAP][ESP8266_AT_EXECUTE] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_STA}
 #endif
 #if ESP8266_ENABLE_NETWORK
     , [ESP8266_CMD_CIPMUX][ESP8266_AT_QUERY] = {.supported = true,
@@ -316,7 +322,8 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
     }
 #if ESP8266_ENABLE_WIFI
     if (owner == 8u) {
-        const uint32_t optional = ESP8266_FW_PERSISTENCE | ESP8266_FW_WIFI_STA;
+        const uint32_t optional = ESP8266_FW_PERSISTENCE | ESP8266_FW_WIFI_STA |
+            ESP8266_FW_WIFI_SCAN;
         f->profile.capabilities.known |= optional;
         f->profile.capabilities.supported |= optional;
     }
@@ -363,6 +370,9 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
         config.features |= ESP8266_FEATURE_WIFI;
 #if ESP8266_ENABLE_WIFI_STA
         config.features |= ESP8266_FEATURE_WIFI_STA;
+#endif
+#if ESP8266_ENABLE_WIFI_SCAN
+        config.features |= ESP8266_FEATURE_WIFI_SCAN;
 #endif
     }
 #endif
@@ -1100,6 +1110,80 @@ static void wifi_join_case(fixture_t *f, size_t rx, size_t tx)
 }
 #endif
 
+#if ESP8266_ENABLE_WIFI_STA && ESP8266_ENABLE_WIFI_SCAN
+static void wifi_scan_case(fixture_t *f, size_t rx, size_t tx)
+{
+    static const char rows[] =
+        "+CWLAP:(3,\"a\\,b\\\"c\\\\d\",-71,\"02:01:02:03:04:05\",14)\r\n"
+        "+CWLAP:0,\"\",-100,\"02:AA:BB:CC:DD:EE\",1\r\nOK\r\n";
+    uint8_t storage[sizeof(rows)];
+    esp8266_buffer_t buffer = {storage, sizeof(storage)};
+    esp8266_transaction_id_t id = 99u;
+    assert(esp8266_wifi_scan(&f->h, &buffer, &id) == ESP8266_ERROR_INVALID_STATE && id == 99u);
+    wifi_wire(f, "AT+CWLAPOPT=1,31,-100,65535\r\n", "ERROR\r\n");
+    assert(esp8266_wifi_prepare_scan(&f->h, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_ERROR_FIRMWARE);
+    assert(!f->h.wifi.scan_prepared);
+    wifi_wire(f, "AT+CWLAPOPT=1,31,-100,65535\r\n", "OK\r\n");
+    assert(esp8266_wifi_prepare_scan(&f->h, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK && f->h.wifi.scan_prepared);
+    wifi_wire(f, "AT+CWLAP\r\n", rows);
+    assert(esp8266_wifi_scan(&f->h, &buffer, &id) == ESP8266_PENDING);
+    esp8266_transaction_result_t r = wifi_result(f, rx, tx, id);
+    assert(r.status == ESP8266_OK && !r.response_truncated &&
+        r.response_length == sizeof(rows) - sizeof("OK\r\n"));
+    const esp8266_const_buffer_t response = {storage, r.response_length};
+    size_t at = 0u;
+    esp8266_scan_entry_t entry;
+    assert(esp8266_wifi_scan_next(&response, &at, &entry) == ESP8266_OK);
+    assert(entry.result.auth_mode == ESP8266_AUTH_WPA2_PSK &&
+        entry.result.rssi_dbm == -71 && entry.result.channel == 14u &&
+        entry.result.bssid.bytes[5] == 5u && entry.ssid_length == 7u &&
+        !memcmp(entry.ssid, "a,b\"c\\d", 7u));
+    const size_t first = at;
+    assert(esp8266_wifi_scan_next(&response, &at, &entry) == ESP8266_OK);
+    assert(!entry.ssid_length && entry.result.auth_mode == ESP8266_AUTH_OPEN &&
+        entry.result.rssi_dbm == -100 && entry.result.bssid.bytes[5] == 0xeeu);
+    assert(esp8266_wifi_scan_next(&response, &at, &entry) == ESP8266_ERROR_NO_DATA);
+    buffer.capacity = first + 1u;
+    wifi_wire(f, "AT+CWLAP\r\n", rows);
+    assert(esp8266_wifi_scan(&f->h, &buffer, &id) == ESP8266_PENDING);
+    r = wifi_result(f, rx, tx, id);
+    assert(r.status == ESP8266_OK && r.response_truncated && r.response_length == first &&
+        f->h.synchronized);
+    buffer.capacity = 1u;
+    wifi_wire(f, "AT+CWLAP\r\n", rows);
+    assert(esp8266_wifi_scan(&f->h, &buffer, &id) == ESP8266_PENDING);
+    r = wifi_result(f, rx, tx, id);
+    assert(r.status == ESP8266_OK && r.response_truncated && !r.response_length);
+    wifi_wire(f, "AT+CWLAP\r\n", "OK\r\n");
+    assert(esp8266_wifi_scan(&f->h, &buffer, &id) == ESP8266_PENDING);
+    r = wifi_result(f, rx, tx, id);
+    assert(r.status == ESP8266_OK && !r.response_truncated && !r.response_length);
+    static const char *const invalid[] = {
+        "+CWLAP:(8,\"x\",-40,\"02:01:02:03:04:05\",1)\r\n",
+        "+CWLAP:(0,\"x\",-129,\"02:01:02:03:04:05\",1)\r\n",
+        "+CWLAP:(0,\"x\",-40,\"02:01:02:03:04:0z\",1)\r\n",
+        "+CWLAP:(0,\"x\",-40,\"02:01:02:03:04:05\",0)\r\n",
+        "+CWLAP:(0,\"x\",-40,\"02:01:02:03:04:05\",15)\r\n",
+        "+CWLAP:(0,\"x\",-40,\"02:01:02:03:04:05\",1,0)\r\n",
+        "+CWLAP:(0,\"x\",-40,\"02:01:02:03:04:05\",1\r\n",
+        "+CWLAP:(0,\"x\\z\",-40,\"02:01:02:03:04:05\",1)\r\n",
+        "+CWLAP:(0,\"123456789012345678901234567890123\",-40,\"02:01:02:03:04:05\",1)\r\n",
+        "+CWLAP:(0,\"x\",-40,\"02:01:02:03:04:05\",1)"
+    };
+    for (size_t i = 0u; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        const esp8266_const_buffer_t bad = {(const uint8_t *)invalid[i], strlen(invalid[i])};
+        at = 0u;
+        memset(&entry, 0x5a, sizeof(entry));
+        uint8_t before[sizeof(entry)];
+        memcpy(before, &entry, sizeof(entry));
+        assert(esp8266_wifi_scan_next(&bad, &at, &entry) == ESP8266_ERROR_PROTOCOL);
+        assert(!at && !memcmp(before, &entry, sizeof(entry)));
+    }
+}
+#endif
+
 static void test_wifi_mode(void)
 {
     for (size_t rx = 1u; rx <= 4u; ++rx) {
@@ -1130,6 +1214,9 @@ static void test_wifi_mode(void)
             assert(f.h.firmware_caps.supported & ESP8266_FW_WIFI_STA);
             wifi_join_case(&f, rx, tx);
             wifi_ipv4_case(&f, rx, tx);
+#if ESP8266_ENABLE_WIFI_SCAN
+            wifi_scan_case(&f, rx, tx);
+#endif
 #endif
             wifi_wire(&f, "AT+CWMODE=0\r\n", "OK\r\n");
             assert(esp8266_wifi_set_mode(&f.h, ESP8266_WIFI_MODE_DISABLED, &id) == ESP8266_PENDING);

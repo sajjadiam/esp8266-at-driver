@@ -1760,7 +1760,9 @@ enum {
     ESP8266_WIFI_OBS_JOIN,
     ESP8266_WIFI_OBS_LEAVE,
     ESP8266_WIFI_OBS_DHCP,
-    ESP8266_WIFI_OBS_STATIC_IP
+    ESP8266_WIFI_OBS_STATIC_IP,
+    ESP8266_WIFI_OBS_SCAN_PREPARE,
+    ESP8266_WIFI_OBS_SCAN
 };
 #endif
 
@@ -2219,6 +2221,72 @@ esp8266_status_t esp8266_wifi_configure_ipv4(
     text[n] = 0u;
     return esp8266_wifi_admit(h, (const char *)text, ESP8266_CMD_CIPSTA, effects,
         ESP8266_WIFI_OBS_STATIC_IP, ESP8266_WIFI_MODE_STATION, id);
+}
+#endif
+
+#if ESP8266_ENABLE_WIFI_SCAN
+/* Scan grammar is explicitly established, never inferred from an arbitrary row. */
+static esp8266_status_t esp8266_scan_admit(
+    esp8266_handle_t *h, const esp8266_command_t *cmd, bool prepare,
+    esp8266_transaction_id_t *id)
+{
+    esp8266_status_t status = esp8266_submit_validate(h, cmd, id, false);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+    const uint32_t features = ESP8266_FEATURE_WIFI_SCAN | ESP8266_FEATURE_WIFI_STA;
+    const uint32_t profile = h->profile->capabilities.known & h->profile->capabilities.supported;
+    if ((h->config.features & features) != features || !(profile & ESP8266_FW_WIFI_SCAN) ||
+        h->profile->family != ESP8266_FIRMWARE_ESP_AT ||
+        (h->profile->grammar != ESP8266_GRAMMAR_ESP_AT_2_2 &&
+         h->profile->grammar != ESP8266_GRAMMAR_ESP_AT_2_3)) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    if (!h->wifi.volatile_config || (!prepare && !h->wifi.scan_prepared) ||
+        (h->wifi.mode != ESP8266_WIFI_MODE_STATION &&
+         h->wifi.mode != ESP8266_WIFI_MODE_STA_AP)) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+#if ESP8266_ENABLE_NETWORK
+    if (h->config.network.connections.capacity && !esp8266_net_pristine(h)) {
+        return ESP8266_ERROR_BUSY;
+    }
+#endif
+    const esp8266_command_request_t rule = {
+        .id = prepare ? ESP8266_CMD_CWLAPOPT : ESP8266_CMD_CWLAP,
+        .type = prepare ? ESP8266_AT_SET : ESP8266_AT_EXECUTE
+    };
+    if (!esp8266_submit_rule_valid(h, cmd, &rule, prepare ? "AT+CWLAPOPT" : "AT+CWLAP")) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    esp8266_transaction_context_t next = {
+        .wifi_observation = prepare ? ESP8266_WIFI_OBS_SCAN_PREPARE : ESP8266_WIFI_OBS_SCAN
+    };
+    status = esp8266_submit_prepare(h, cmd, &next, false);
+    return status == ESP8266_OK ? esp8266_submit_admit(h, &next, id) : status;
+}
+
+esp8266_status_t esp8266_wifi_prepare_scan(
+    esp8266_handle_t *h, esp8266_transaction_id_t *id)
+{
+    static const uint8_t text[] = "AT+CWLAPOPT=1,31,-100,65535";
+    const esp8266_command_t cmd = {
+        .command = {text, sizeof(text) - 1u}, .effects = ESP8266_AT_EFFECT_PARSER
+    };
+    return esp8266_scan_admit(h, &cmd, true, id);
+}
+
+esp8266_status_t esp8266_wifi_scan(
+    esp8266_handle_t *h, esp8266_buffer_t *response, esp8266_transaction_id_t *id)
+{
+    if (!response || !response->data || !response->capacity) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    static const uint8_t text[] = "AT+CWLAP";
+    const esp8266_command_t cmd = {
+        .command = {text, sizeof(text) - 1u}, .response = *response
+    };
+    return esp8266_scan_admit(h, &cmd, false, id);
 }
 #endif
 #endif
@@ -3001,6 +3069,9 @@ static void esp8266_terminal_invalidate(esp8266_handle_t *handle, esp8266_time_t
     handle->synchronized = false;
 #if ESP8266_ENABLE_WIFI
     handle->wifi.volatile_config = false;
+#if ESP8266_ENABLE_WIFI_SCAN
+    handle->wifi.scan_prepared = false;
+#endif
 #if ESP8266_ENABLE_WIFI_STA
     handle->wifi.ip_mode = ESP8266_IP_MODE_UNKNOWN;
 #endif
@@ -3404,6 +3475,9 @@ static void esp8266_wifi_publish(esp8266_handle_t *h, const esp8266_transaction_
             h->firmware_caps.supported |= ESP8266_FW_PERSISTENCE;
         }
     } else if (t->wifi_observation == ESP8266_WIFI_OBS_MODE) {
+#if ESP8266_ENABLE_WIFI_SCAN
+        h->wifi.scan_prepared = false;
+#endif
 #if ESP8266_ENABLE_WIFI_STA
         h->wifi.ip_mode = ESP8266_IP_MODE_UNKNOWN;
 #endif
@@ -3454,6 +3528,15 @@ static void esp8266_wifi_publish(esp8266_handle_t *h, const esp8266_transaction_
 #endif
     }
 #endif
+#if ESP8266_ENABLE_WIFI_SCAN
+    if (t->wifi_observation == ESP8266_WIFI_OBS_SCAN_PREPARE) {
+        h->wifi.scan_prepared = outcome == ESP8266_OUTCOME_SUCCEEDED;
+    } else if (t->wifi_observation == ESP8266_WIFI_OBS_SCAN &&
+               outcome == ESP8266_OUTCOME_SUCCEEDED) {
+        h->firmware_caps.known |= ESP8266_FW_WIFI_SCAN;
+        h->firmware_caps.supported |= ESP8266_FW_WIFI_SCAN;
+    }
+#endif
     if (outcome == ESP8266_OUTCOME_UNKNOWN) {
         h->wifi.volatile_config = false;
     }
@@ -3498,6 +3581,9 @@ esp8266_status_t esp8266_transaction_publish(
         .bytes_confirmed = confirmed ? t->payload_offset : 0u,
         .bytes_confirmed_valid = confirmed
     };
+#if ESP8266_ENABLE_WIFI_SCAN
+    handle->terminal.result.response_truncated = t->scan_truncated;
+#endif
 #if ESP8266_ENABLE_NETWORK
     if (decision->outcome == ESP8266_OUTCOME_SUCCEEDED && t->network_observation) {
         esp8266_net_publish(handle, t);
@@ -5885,6 +5971,175 @@ static esp8266_status_t esp8266_ready_information(
 }
 
 
+#if ESP8266_ENABLE_WIFI_SCAN
+/* All cursor reads are bounded by the current complete line. */
+static bool esp8266_scan_byte(const esp8266_const_buffer_t *line, size_t *at, uint8_t byte)
+{
+    if (*at >= line->length || line->data[*at] != byte) {
+        return false;
+    }
+    ++*at;
+    return true;
+}
+
+static bool esp8266_scan_uint(const esp8266_const_buffer_t *line, size_t *at,
+                              uint32_t maximum, uint32_t *value)
+{
+    const size_t start = *at;
+    uint32_t n = 0u;
+    while (*at < line->length) {
+        const uint8_t b = line->data[*at];
+        if (b < '0' || b > '9') {
+            break;
+        }
+        const uint32_t digit = (uint32_t)(b - '0');
+        if (digit > maximum || n > (maximum - digit) / 10u) {
+            return false;
+        }
+        n = n * 10u + digit;
+        ++*at;
+    }
+    *value = n;
+    return *at != start;
+}
+
+static bool esp8266_scan_hex(const esp8266_const_buffer_t *line, size_t *at, uint8_t *value)
+{
+    if (*at >= line->length) {
+        return false;
+    }
+    const uint8_t b = line->data[(*at)++];
+    if (b >= '0' && b <= '9') {
+        *value = (uint8_t)(b - '0');
+    } else if (b >= 'a' && b <= 'f') {
+        *value = (uint8_t)(b - 'a' + 10);
+    } else if (b >= 'A' && b <= 'F') {
+        *value = (uint8_t)(b - 'A' + 10);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+/* Parse exactly the five qualified fields; output is committed only on success. */
+static bool esp8266_scan_parse(const esp8266_const_buffer_t *line,
+                               esp8266_scan_entry_t *out)
+{
+    static const esp8266_auth_mode_t auth[] = {
+        ESP8266_AUTH_OPEN, ESP8266_AUTH_WEP, ESP8266_AUTH_WPA_PSK, ESP8266_AUTH_WPA2_PSK,
+        ESP8266_AUTH_WPA_WPA2_PSK, ESP8266_AUTH_WPA2_ENTERPRISE,
+        ESP8266_AUTH_WPA3_PSK, ESP8266_AUTH_WPA2_WPA3_PSK
+    };
+    const size_t prefix_length = sizeof("+CWLAP:") - 1u;
+    if (line->length <= prefix_length) {
+        return false;
+    }
+    const esp8266_const_buffer_t prefix = {line->data, prefix_length};
+    if (!esp8266_submit_equals(&prefix, "+CWLAP:")) {
+        return false;
+    }
+    size_t at = prefix_length;
+    const bool wrapped = esp8266_scan_byte(line, &at, '(');
+    uint32_t n;
+    if (!esp8266_scan_uint(line, &at, 7u, &n) ||
+        !esp8266_scan_byte(line, &at, ',') || !esp8266_scan_byte(line, &at, '"')) {
+        return false;
+    }
+    esp8266_scan_entry_t entry = {0};
+    entry.result.auth_mode = auth[n];
+    bool closed = false;
+    while (at < line->length) {
+        uint8_t b = line->data[at++];
+        if (b == '"') {
+            closed = true;
+            break;
+        }
+        if (b == '\\') {
+            if (at >= line->length) {
+                return false;
+            }
+            b = line->data[at++];
+            if (b != '\\' && b != ',' && b != '"') {
+                return false;
+            }
+        }
+        if (b < 0x20u || b == 0x7fu || entry.ssid_length == sizeof(entry.ssid)) {
+            return false;
+        }
+        entry.ssid[entry.ssid_length++] = b;
+    }
+    if (!closed || !esp8266_scan_byte(line, &at, ',')) {
+        return false;
+    }
+    const bool negative = esp8266_scan_byte(line, &at, '-');
+    if (!esp8266_scan_uint(line, &at, negative ? 128u : 127u, &n) ||
+        !esp8266_scan_byte(line, &at, ',') || !esp8266_scan_byte(line, &at, '"')) {
+        return false;
+    }
+    entry.result.rssi_dbm = negative ? (int16_t)-(int16_t)n : (int16_t)n;
+    for (size_t i = 0u; i < sizeof(entry.result.bssid.bytes); ++i) {
+        uint8_t high, low;
+        if ((i && !esp8266_scan_byte(line, &at, ':')) ||
+            !esp8266_scan_hex(line, &at, &high) || !esp8266_scan_hex(line, &at, &low)) {
+            return false;
+        }
+        entry.result.bssid.bytes[i] = (uint8_t)((high << 4) | low);
+    }
+    if (!esp8266_scan_byte(line, &at, '"') || !esp8266_scan_byte(line, &at, ',') ||
+        !esp8266_scan_uint(line, &at, 14u, &n) || !n ||
+        (wrapped && !esp8266_scan_byte(line, &at, ')')) || at != line->length) {
+        return false;
+    }
+    entry.result.channel = (uint8_t)n;
+    *out = entry;
+    return true;
+}
+
+esp8266_status_t esp8266_wifi_scan_next(
+    const esp8266_const_buffer_t *response, size_t *offset, esp8266_scan_entry_t *entry)
+{
+    if (!response || !offset || !entry || *offset > response->length ||
+        (response->length && !response->data)) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (*offset == response->length) {
+        return ESP8266_ERROR_NO_DATA;
+    }
+    size_t end = *offset;
+    while (end < response->length && response->data[end] != '\r') {
+        ++end;
+    }
+    if (response->length - end < 2u || response->data[end + 1u] != '\n') {
+        return ESP8266_ERROR_PROTOCOL;
+    }
+    const esp8266_const_buffer_t line = {response->data + *offset, end - *offset};
+    if (!esp8266_scan_parse(&line, entry)) {
+        return ESP8266_ERROR_PROTOCOL;
+    }
+    *offset = end + 2u;
+    return ESP8266_OK;
+}
+
+static esp8266_status_t esp8266_scan_line(esp8266_transaction_context_t *t,
+                                         const esp8266_const_buffer_t *line)
+{
+    esp8266_scan_entry_t entry;
+    if (!esp8266_scan_parse(line, &entry)) {
+        return ESP8266_ERROR_PROTOCOL;
+    }
+    /* Preserve a contiguous prefix of whole rows; drain and validate the remainder. */
+    if (!t->scan_truncated) {
+        const esp8266_status_t status = esp8266_ready_information(t, line);
+        if (status == ESP8266_ERROR_BUFFER_OVERFLOW) {
+            t->scan_truncated = true;
+        } else {
+            return status;
+        }
+    }
+    return ESP8266_PENDING;
+}
+#endif
+
 #if ESP8266_ENABLE_NETWORK
 /* Capture response evidence without allocating response storage or trusting OK alone. */
 static esp8266_status_t esp8266_net_line(esp8266_transaction_context_t *t,
@@ -6022,6 +6277,11 @@ static esp8266_status_t esp8266_ready_line(
             }
 #if ESP8266_ENABLE_WIFI
             if (t->wifi_observation) {
+#if ESP8266_ENABLE_WIFI_SCAN
+                if (t->wifi_observation == ESP8266_WIFI_OBS_SCAN) {
+                    return esp8266_scan_line(t, line);
+                }
+#endif
 #if ESP8266_ENABLE_WIFI_STA
                 /* Documented CWJAP failure detail precedes ERROR; never store credentials. */
                 if (t->wifi_observation == ESP8266_WIFI_OBS_JOIN && !t->wifi_error_seen &&
