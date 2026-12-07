@@ -725,7 +725,8 @@ static void esp8266_event_enqueue(
     if (!(handle->config.features & ESP8266_FEATURE_EVENT_QUEUE)) {
         return;
     }
-    if (queue->count == storage->capacity) {
+    if (queue->count == storage->capacity ||
+        (handle->process_event_budget_active && !handle->process_events_remaining)) {
         handle->event_loss = true;
         if (handle->dropped_events != UINT32_MAX) {
             ++handle->dropped_events;
@@ -738,6 +739,9 @@ static void esp8266_event_enqueue(
         queue->head = 0u;
     }
     ++queue->count;
+    if (handle->process_event_budget_active) {
+        --handle->process_events_remaining;
+    }
 }
 
 /* Publish one optional state event; never block or overwrite a queued event. */
@@ -4202,6 +4206,288 @@ static esp8266_at_probe_result_t esp8266_bootstrap_execute(
                                                budget->max_events != 0u);
 }
 
+
+/* T08C6B: READY text/transaction executor. No unqualified binary routing. */
+static esp8266_status_t esp8266_ready_fault(
+    esp8266_handle_t *h, esp8266_status_t status, uint32_t faults,
+    esp8266_error_source_t source, esp8266_time_t now
+)
+{
+    esp8266_fault_observation_t observation = {faults, status, source};
+    if (!esp8266_fault_observation_valid(&observation)) {
+        observation.status = ESP8266_ERROR_PROTOCOL;
+    }
+    const esp8266_status_t contained = esp8266_fault_latch(h, &observation, now);
+    return contained == ESP8266_OK ? status : contained;
+}
+
+static esp8266_status_t esp8266_ready_stop(
+    esp8266_handle_t *h, esp8266_time_t now
+)
+{
+    if (h->terminal.state != ESP8266_MAILBOX_RESERVED) {
+        return ESP8266_PENDING;
+    }
+    return esp8266_transaction_stop_step(h, now);
+}
+
+static esp8266_response_policy_t esp8266_ready_policy(const esp8266_handle_t *h)
+{
+    esp8266_response_policy_t policy = {.grammar = h->profile->grammar};
+#if ESP8266_ENABLE_NETWORK
+    policy.connection_mode_known = h->network.mode == ESP8266_CONNECTION_MODE_SINGLE ||
+        h->network.mode == ESP8266_CONNECTION_MODE_MULTIPLE;
+    policy.multiple = h->network.mode == ESP8266_CONNECTION_MODE_MULTIPLE;
+    if (h->profile->limits.max_connections) {
+        policy.max_link_id = (esp8266_link_id_t)(h->profile->limits.max_connections - 1u);
+    } else {
+        policy.connection_mode_known = false;
+    }
+#endif
+    return policy;
+}
+
+static bool esp8266_ready_echo(const esp8266_transaction_context_t *t,
+                               const esp8266_const_buffer_t *line)
+{
+    if (!t->command.command.data || !t->command.command.length ||
+        line->length != t->command.command.length) {
+        return false;
+    }
+    for (size_t i = 0u; i < line->length; ++i) {
+        if (line->data[i] != t->command.command.data[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Response storage is optional; never silently truncate supplied storage. */
+static esp8266_status_t esp8266_ready_information(
+    esp8266_transaction_context_t *t, const esp8266_const_buffer_t *line
+)
+{
+    const esp8266_buffer_t *b = &t->command.response;
+    if (!b->capacity) {
+        return ESP8266_PENDING;
+    }
+    if (!b->data || t->response_length > b->capacity ||
+        b->capacity - t->response_length < 2u ||
+        line->length > b->capacity - t->response_length - 2u) {
+        return ESP8266_ERROR_BUFFER_OVERFLOW;
+    }
+    for (size_t i = 0u; i < line->length; ++i) {
+        b->data[t->response_length++] = line->data[i];
+    }
+    b->data[t->response_length++] = (uint8_t)'\r';
+    b->data[t->response_length++] = (uint8_t)'\n';
+    return ESP8266_PENDING;
+}
+
+static esp8266_status_t esp8266_ready_line(
+    esp8266_handle_t *h, const esp8266_const_buffer_t *line, esp8266_time_t now
+)
+{
+    const esp8266_response_policy_t policy = esp8266_ready_policy(h);
+    const esp8266_response_result_t response = esp8266_response_classify(line, &policy);
+    if (response.status != ESP8266_OK) {
+        return response.status;
+    }
+    const esp8266_status_t urc = esp8266_urc_dispatch(h, &response, now);
+    if (urc != ESP8266_ERROR_NO_DATA) {
+        return urc == ESP8266_OK ? ESP8266_PENDING : urc;
+    }
+    if (h->terminal.state != ESP8266_MAILBOX_RESERVED) {
+        /* Let the common fault path invalidate and retain any pending result. */
+        return ESP8266_ERROR_PROTOCOL;
+    }
+    esp8266_transaction_context_t *t = &h->transaction;
+    if (t->state == ESP8266_TRANSACTION_COMMAND_TX) {
+        return ESP8266_ERROR_PROTOCOL;
+    }
+    if (response.kind == ESP8266_RESPONSE_INFORMATION && esp8266_ready_echo(t, line)) {
+        if (t->echo_seen || t->state != ESP8266_TRANSACTION_WAIT_RESPONSE ||
+            t->command_offset != t->command_length) {
+            return ESP8266_ERROR_PROTOCOL;
+        }
+        t->echo_seen = true;
+        return ESP8266_PENDING;
+    }
+    esp8266_transaction_decision_t decision;
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+    if (t->command.completion == ESP8266_COMPLETION_PROMPT_SEND) {
+        decision = esp8266_transaction_send_response(h, &response, now);
+    } else
+#endif
+    {
+        decision = esp8266_transaction_response(h, &response, now);
+    }
+    if (decision.status == ESP8266_PENDING) {
+        if (response.kind == ESP8266_RESPONSE_INFORMATION) {
+            if (t->command.completion != ESP8266_COMPLETION_OK_ERROR ||
+                t->state != ESP8266_TRANSACTION_WAIT_RESPONSE) {
+                return ESP8266_ERROR_PROTOCOL;
+            }
+            return esp8266_ready_information(t, line);
+        }
+        return ESP8266_PENDING;
+    }
+    if (decision.outcome == ESP8266_OUTCOME_UNKNOWN) {
+        return decision.status;
+    }
+    /* Classification/qualification may take time; expired evidence cannot publish. */
+    now = h->port->required.now_ms(h->port->context);
+    const esp8266_status_t stop = esp8266_ready_stop(h, now);
+    return stop == ESP8266_PENDING ?
+        esp8266_transaction_publish(h, &decision, now) : stop;
+}
+
+static esp8266_status_t esp8266_ready_execute(
+    esp8266_handle_t *h, const esp8266_budget_t *budget, esp8266_work_t *work
+)
+{
+    const esp8266_port_t *port = h->port;
+    esp8266_time_t now = port->required.now_ms(port->context);
+    if (!h->synchronized || !h->profile || !h->session_id || h->fault.latched) {
+        return esp8266_ready_fault(h, ESP8266_ERROR_SYNC_LOST, 0u,
+                                   ESP8266_ERROR_SOURCE_TRANSACTION, now);
+    }
+    const esp8266_io_rx_result_t rx = esp8266_io_rx(h, budget->max_rx_bytes);
+    work->rx_bytes = rx.count;
+    now = port->required.now_ms(port->context);
+    if (rx.status != ESP8266_OK && rx.status != ESP8266_ERROR_BUSY) {
+        return esp8266_ready_fault(h, rx.status, rx.faults, ESP8266_ERROR_SOURCE_UART, now);
+    }
+    esp8266_status_t status = esp8266_parser_guard(&h->parser, now, false);
+    if (status != ESP8266_OK) {
+        return esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_PARSER, now);
+    }
+    status = esp8266_ready_stop(h, now);
+    if (status != ESP8266_PENDING) {
+        return status == ESP8266_OK ? status :
+            esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_TRANSACTION, now);
+    }
+    if (rx.status == ESP8266_ERROR_BUSY) {
+        return ESP8266_PENDING;
+    }
+    /* No data header/payload routing until actual network grammar is qualified. */
+    if (h->parser.state != ESP8266_PARSER_TEXT) {
+        return esp8266_ready_fault(h, ESP8266_ERROR_PROTOCOL, 0u,
+                                   ESP8266_ERROR_SOURCE_PARSER, now);
+    }
+    size_t parsed = 0u;
+    while (parsed < budget->max_rx_bytes &&
+           h->parser.chunk_offset < h->parser.chunk_length) {
+        bool prompt = false;
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+        prompt = esp8266_transaction_prompt_expected(h, now);
+#endif
+        const esp8266_dispatch_input_t input = {
+            .now = now, .frame_ms = h->config.timeouts.frame_ms, .max_bytes = 1u,
+            .prompt_expected = prompt
+        };
+        const esp8266_dispatch_result_t token = esp8266_parser_dispatch(
+            &h->parser, &h->config.workspace, &input);
+        if (token.status != ESP8266_OK || !token.consumed) {
+            return esp8266_ready_fault(h, token.status == ESP8266_OK ?
+                ESP8266_ERROR_PARSER : token.status, 0u, ESP8266_ERROR_SOURCE_PARSER, now);
+        }
+        parsed += token.consumed;
+        if (token.kind == ESP8266_PARSE_MORE) {
+            continue;
+        }
+        now = port->required.now_ms(port->context);
+        status = esp8266_ready_stop(h, now);
+        if (status != ESP8266_PENDING) {
+            return status == ESP8266_OK ? status :
+                esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_TRANSACTION, now);
+        }
+        if (token.kind == ESP8266_PARSE_LINE) {
+            status = esp8266_ready_line(h, &token.bytes, now);
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+        } else if (token.kind == ESP8266_PARSE_PROMPT) {
+            status = esp8266_transaction_prompt(h, now);
+            if (status == ESP8266_OK) {
+                status = ESP8266_PENDING;
+            }
+#endif
+        } else {
+            status = ESP8266_ERROR_PROTOCOL;
+        }
+        if (status != ESP8266_OK && status != ESP8266_PENDING) {
+            return esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_TRANSACTION, now);
+        }
+        return status;
+    }
+    /* A nonempty read (even fully framed) never authorizes TX in the same pass. */
+    if (parsed || rx.count || h->parser.chunk_offset != h->parser.chunk_length ||
+        h->parser.line_length || h->parser.cr_pending || !budget->max_rx_bytes) {
+        return ESP8266_PENDING;
+    }
+    if (h->terminal.state != ESP8266_MAILBOX_RESERVED) {
+        if (h->tx_quiescence_required &&
+            (port->capabilities & ESP8266_HW_TX_QUIESCENCE)) {
+            status = esp8266_io_tx_quiesce(h);
+            if (status == ESP8266_ERROR_BUSY) {
+                return ESP8266_PENDING;
+            }
+            if (status != ESP8266_OK) {
+                return esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_PORT, now);
+            }
+        }
+        return ESP8266_OK;
+    }
+    if (!budget->max_tx_bytes) {
+        return ESP8266_PENDING;
+    }
+    const esp8266_transaction_state_t phase = h->transaction.state;
+    const esp8266_time_t old_deadline = h->transaction.phase_deadline_ms;
+    esp8266_io_tx_result_t tx;
+    if (phase == ESP8266_TRANSACTION_COMMAND_TX) {
+        tx = esp8266_transaction_command_step(h, now, budget->max_tx_bytes);
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+    } else if (phase == ESP8266_TRANSACTION_PAYLOAD_TX) {
+        tx = esp8266_transaction_payload_step(h, now, budget->max_tx_bytes);
+#endif
+    } else {
+        return ESP8266_PENDING;
+    }
+    work->tx_bytes = tx.accepted;
+    now = port->required.now_ms(port->context);
+    if (tx.status != ESP8266_OK && tx.status != ESP8266_PENDING &&
+        tx.status != ESP8266_ERROR_BUSY && tx.status != ESP8266_ERROR_NO_DATA) {
+        return esp8266_ready_fault(h, tx.status, 0u,
+            tx.status == ESP8266_ERROR_UART ? ESP8266_ERROR_SOURCE_UART :
+            ESP8266_ERROR_SOURCE_TRANSACTION, now);
+    }
+    /* A phase transition cannot hide the expiration of the old TX guard. */
+    if (esp8266_pending_due(now, old_deadline, true)) {
+        h->transaction.phase_deadline_ms = old_deadline;
+    }
+    status = esp8266_ready_stop(h, now);
+    return status == ESP8266_PENDING || status == ESP8266_OK ? status :
+        esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_TRANSACTION, now);
+}
+
+static esp8266_status_t esp8266_ready_process(
+    esp8266_handle_t *h, const esp8266_budget_t *budget, esp8266_work_t *work
+)
+{
+    *work = (esp8266_work_t){.transitions = 1u};
+#if ESP8266_ENABLE_EVENT_QUEUE
+    h->process_events_remaining = budget->max_events;
+    h->process_event_budget_active = true;
+#endif
+    const esp8266_status_t status = esp8266_ready_execute(h, budget, work);
+    h->last_process_ms = h->port->required.now_ms(h->port->context);
+#if ESP8266_ENABLE_EVENT_QUEUE
+    work->events = budget->max_events - h->process_events_remaining;
+    h->process_events_remaining = 0u;
+    h->process_event_budget_active = false;
+#endif
+    return status;
+}
+
 esp8266_status_t esp8266_process(
     esp8266_handle_t *h, const esp8266_budget_t *budget, esp8266_work_t *work
 )
@@ -4215,9 +4501,8 @@ esp8266_status_t esp8266_process(
     if (!h->port || !h->port->required.now_ms) {
         return ESP8266_ERROR_INVALID_STATE;
     }
-    /* Explicitly reject the not-yet-integrated READY executor, never pretend service. */
     if (h->state == ESP8266_STATE_READY) {
-        return ESP8266_ERROR_UNSUPPORTED;
+        return esp8266_ready_process(h, budget, work);
     }
     if (h->state != ESP8266_STATE_PROBING && h->state != ESP8266_STATE_RECOVERING) {
         if (h->state != ESP8266_STATE_UNSYNCHRONIZED && h->state != ESP8266_STATE_FAULT) {

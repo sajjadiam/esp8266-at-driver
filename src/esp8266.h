@@ -1185,6 +1185,7 @@ typedef struct {
      *     Never clear on TX idle, or between internal commands of a composite operation.
      */
     bool wire_exposed;
+    bool echo_seen; /**< One exact command echo after complete TX. */
     bool cancel_requested; /**< Cancellation pending. */
     bool phase_deadline_valid; /**< Phase armed. */
     bool overall_deadline_valid; /**< Overall armed. */
@@ -1313,6 +1314,8 @@ struct esp8266_handle {
 #endif
 #if ESP8266_ENABLE_EVENT_QUEUE
     esp8266_event_queue_context_t event_queue; /**< Queue indices. */
+    size_t process_events_remaining; /**< Optional event allowance during READY executor. */
+    bool process_event_budget_active; /**< Scoped to serialized process invocation. */
 #endif
 #if ESP8266_ENABLE_AUTO_RECOVERY
     esp8266_time_t auto_recovery_due_ms; /**< Retry deadline. */
@@ -2071,14 +2074,22 @@ esp8266_status_t esp8266_next_deadline(const esp8266_handle_t *handle, esp8266_t
 /**
  * @brief Advances bounded cooperative processing.
  *
- * @details T08C6A services admitted clean attach and physical recovery only, at most
+ * @details Services admitted clean attach, physical recovery and READY, at most
  *     one executor step per pass, including mandatory fault containment. RX copy and
  *     framing each independently bounded by max_rx_bytes; work.rx_bytes counts copied
  *     bytes. Zero byte budgets still service deadlines and eligible status observations.
  *     Optional state events beyond max_events are dropped with loss accounting.
- *     READY processing, software reset, abort request, retries and auto recovery are not
- *     integrated yet. READY returns ERROR_UNSUPPORTED without I/O; FAULT and
- *     UNSYNCHRONIZED are idle in this increment. A selected software reset fails closed.
+ *     T08C6B services READY text responses, qualified URCs, command/prompt/payload
+ *     TX and terminal publication; at most one token per step. Binary/header routing
+ *     is not integrated and fails closed. Canonical full-command echo after complete
+ *     acceptance is supported; echo during partial acceptance can stall until timeout.
+ *     For partial TX use firmware with echo disabled. Information lines of a waiting
+ *     standard command are stored as exact bytes plus CR/LF when a response buffer
+ *     is supplied; overflow is fatal. Idle TX retirement requires independent port
+ *     evidence; UART-only ports without this capability retain uncertainty and cannot
+ *     admit another public command under the existing admission contract.
+ *     Software reset, abort request, retries and auto recovery remain unintegrated.
+ *     FAULT and UNSYNCHRONIZED are idle. A selected software reset fails closed.
  *     Invalid arguments/lifecycle leave work unchanged. Backend clock/callbacks and
  *     configured profile/line/connection bounds must satisfy the service contract.
  * @param[in,out] handle Initialized owner instance unless specified.
