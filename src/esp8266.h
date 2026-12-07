@@ -1191,6 +1191,9 @@ typedef struct {
     uint8_t network_value; /**< Candidate wire value; published only after qualified OK. */
     bool network_seen; /**< Exactly one expected mode response observed. */
     bool network_conflict; /**< Unsolicited report or nonempty socket census. */
+#if ESP8266_ENABLE_TCP
+    size_t network_slot; /**< Reserved TCP link slot, for typed lifecycle operation. */
+#endif
 #endif
     bool cancel_requested; /**< Cancellation pending. */
     bool phase_deadline_valid; /**< Phase armed. */
@@ -1861,7 +1864,12 @@ esp8266_status_t esp8266_wifi_scan(
  * @brief Requests a network socket.
  *
  * @details Successful socket identity is returned in the terminal result, even without the
- *     event queue.
+ *     event queue. ESP-04B2 supports TCP client, DNS/IPv4 text, default local port,
+ *     active RX with prebound linear/ring storage, known mux and CIPDINFO=0, and a
+ *     qualified empty table. Requires CUSTOM_AT compiled/enabled and matching profile
+ *     rules. CONNECT then OK required; data before terminal qualification fails closed.
+ *     Closed slots may be reused only after all buffered bytes are drained; generation
+ *     increments without wrap. TLS/UDP and passive opening remain unsupported.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] request Connection request.
  * @param[out] transaction_id Accepted ID; unchanged on rejection.
@@ -1878,6 +1886,8 @@ esp8266_status_t esp8266_connect(
  * @brief Requests socket close.
  *
  * @details Reject stale identities; closed data disposition must be explicit.
+ *     TCP close requires matching CLOSED then OK. Host-buffered data remains readable.
+ *     Socket lifecycle operations do not infer remote IP/local port from the request.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] connection Current identity from the same instance and initialization.
  * @param[out] transaction_id Accepted ID; unchanged on rejection.
@@ -1924,6 +1934,8 @@ esp8266_status_t esp8266_get_connection(
  * @brief Binds receive storage.
  *
  * @details Only while link and parser permit replacement; no silent discard.
+ *     Requires idle transaction, retired TX, clean parser boundary and zero retained
+ *     host/firmware bytes. Storage must remain disjoint from all other live buffers.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] connection Current identity from the same instance and initialization.
  * @param[in] config Receive storage and delivery policy.
