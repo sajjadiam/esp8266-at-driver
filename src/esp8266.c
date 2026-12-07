@@ -2855,6 +2855,12 @@ bool esp8266_has_pending(const esp8266_handle_t *handle)
         handle->state > ESP8266_STATE_FAULT) {
         return false;
     }
+    /* Backoff is an intentional no-I/O wait; stale RX hints cannot bypass it. */
+    if (handle->state == ESP8266_STATE_RECOVERING && handle->recovery.retry_wait) {
+        const esp8266_time_t now = handle->port->required.now_ms(handle->port->context);
+        return esp8266_pending_due(now, handle->recovery.deadline_ms, true) ||
+            esp8266_pending_due(now, handle->recovery.physical_deadline_ms, true);
+    }
     if (esp8266_pending_local(handle) || esp8266_pending_deadline(handle)) {
         return true;
     }
@@ -2885,7 +2891,8 @@ static size_t esp8266_deadline_collect(
         deadlines[count++] = handle->recovery.deadline_ms;
     }
     if ((handle->state == ESP8266_STATE_RECOVERING &&
-         (handle->recovery.physical_phase == ESP8266_PHYSICAL_HOLD ||
+         (handle->recovery.retry_wait ||
+          handle->recovery.physical_phase == ESP8266_PHYSICAL_HOLD ||
           handle->recovery.physical_phase == ESP8266_PHYSICAL_SETTLE ||
           handle->recovery.software_phase == ESP8266_SOFT_RESET_ARM ||
           handle->recovery.software_phase == ESP8266_SOFT_RESET_TX ||
@@ -3151,13 +3158,17 @@ static esp8266_status_t esp8266_physical_control(
 {
     switch (control(h->port->context, value)) {
     case ESP8266_IO_OK:
-        h->recovery.attempt = 1u;
+        if (!h->recovery.attempt) {
+            h->recovery.attempt = 1u;
+        }
         h->recovery.physical_phase = next;
         return ESP8266_PENDING;
     case ESP8266_IO_BUSY:
         return ESP8266_ERROR_BUSY;
     default:
-        h->recovery.attempt = 1u;
+        if (!h->recovery.attempt) {
+            h->recovery.attempt = 1u;
+        }
         h->recovery.physical_phase = ESP8266_PHYSICAL_CONTROL_UNKNOWN;
         return ESP8266_ERROR_PORT;
     }
@@ -4178,9 +4189,8 @@ esp8266_at_probe_result_t esp8266_bootstrap_commit_step(
  * T08C6A: cooperative bootstrap executor (one bounded stage per pass)
  * ========================================================================= */
 
-static esp8266_status_t esp8266_bootstrap_fault(
-    esp8266_handle_t *h, esp8266_at_probe_result_t result,
-    esp8266_time_t now, bool allow_event
+static esp8266_fault_observation_t esp8266_bootstrap_observation(
+    esp8266_at_probe_result_t result
 )
 {
     esp8266_fault_observation_t observation = {
@@ -4197,6 +4207,15 @@ static esp8266_status_t esp8266_bootstrap_fault(
     if (!esp8266_fault_observation_valid(&observation)) {
         observation.status = ESP8266_ERROR_RECOVERY_FAILED;
     }
+    return observation;
+}
+
+static esp8266_status_t esp8266_bootstrap_fault(
+    esp8266_handle_t *h, esp8266_at_probe_result_t result,
+    esp8266_time_t now, bool allow_event
+)
+{
+    const esp8266_fault_observation_t observation = esp8266_bootstrap_observation(result);
     const esp8266_status_t contained = esp8266_fault_latch_impl(
         h, &observation, now, allow_event);
     return contained == ESP8266_OK ? result.status : contained;
@@ -4328,7 +4347,7 @@ static esp8266_at_probe_result_t esp8266_software_reset_step(
     const esp8266_io_tx_result_t tx = esp8266_io_tx(h, &suffix, budget->max_tx_bytes, false);
     out.tx_accepted = tx.accepted;
     r->software_offset = (uint8_t)(r->software_offset + tx.accepted);
-    if (h->tx_quiescence_required) {
+    if (h->tx_quiescence_required && !r->attempt) {
         r->attempt = 1u;
     }
     if (tx.status != ESP8266_OK && tx.status != ESP8266_ERROR_BUSY) {
@@ -4382,12 +4401,93 @@ static esp8266_status_t esp8266_recovery_retire_step(
     return status;
 }
 
+/* T08C6D2: only a manual admission may retry. Configuration and port
+ * failures are not transient evidence; never retry a held/unknown actuator. */
+static bool esp8266_recovery_retry(
+    esp8266_handle_t *h, esp8266_at_probe_result_t result, esp8266_time_t now
+)
+{
+    esp8266_recovery_context_t *r = &h->recovery;
+    const esp8266_recovery_config_t *policy = &h->config.recovery;
+    if (h->state != ESP8266_STATE_RECOVERING ||
+        esp8266_probe_start_owner(h) || !r->deadline_valid || r->retry_wait ||
+        !r->attempt || r->attempt >= policy->max_attempts ||
+        h->terminal.state != ESP8266_MAILBOX_EMPTY ||
+        h->transaction.state != ESP8266_TRANSACTION_IDLE ||
+        h->synchronized || !policy->methods || r->method_index >= policy->method_count ||
+        (r->physical_phase != ESP8266_PHYSICAL_IDLE &&
+         r->physical_phase != ESP8266_PHYSICAL_DONE) ||
+        esp8266_pending_due(now, r->deadline_ms, true)) {
+        return false;
+    }
+    switch (result.status) {
+    case ESP8266_ERROR_TIMEOUT:
+    case ESP8266_ERROR_UART:
+    case ESP8266_ERROR_DATA_LOSS:
+    case ESP8266_ERROR_PARSER:
+    case ESP8266_ERROR_PROTOCOL:
+    case ESP8266_ERROR_SYNC_LOST:
+        break;
+    default:
+        return false;
+    }
+    const uint32_t remaining = (uint32_t)(r->deadline_ms - now);
+    if (policy->backoff_ms >= remaining) {
+        return false;
+    }
+
+    /* Scan at most one full list, beginning after the failed method.
+     * A single physical method may repeat; software may never be replayed. */
+    size_t index = r->method_index;
+    bool found = false;
+    for (size_t n = 0u; n < policy->method_count; ++n) {
+        index = index == policy->method_count - 1u ? 0u : index + 1u;
+        const esp8266_recovery_method_t method = policy->methods[index];
+        if (method != ESP8266_RECOVERY_SOFTWARE &&
+            esp8266_recovery_method_valid(method, h->port)) {
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        return false;
+    }
+    const esp8266_fault_observation_t observation = esp8266_bootstrap_observation(result);
+    esp8266_fault_capture(h, &observation, now);
+    /* Quarantine old parser data; the next physical epoch must retire backend RX.
+     * Preserve TX uncertainty, first cause, session, and all public history. */
+    esp8266_terminal_invalidate(h, now);
+    h->parser = (esp8266_parser_context_t){.state = ESP8266_PARSER_LOST};
+#if ESP8266_ENABLE_WIFI
+    h->wifi = (esp8266_wifi_context_t){0};
+#endif
+#if ESP8266_ENABLE_NETWORK
+    h->network = (esp8266_network_context_t){0};
+#endif
+    const esp8266_time_t deadline = r->deadline_ms;
+    const uint8_t attempt = (uint8_t)(r->attempt + 1u);
+    *r = (esp8266_recovery_context_t){
+        .method_index = index, .deadline_ms = deadline, .deadline_valid = true,
+        .physical_deadline_ms = (esp8266_time_t)(now + policy->backoff_ms),
+        .attempt = attempt, .retry_wait = true
+    };
+    return true;
+}
+
 static esp8266_at_probe_result_t esp8266_bootstrap_execute(
     esp8266_handle_t *h, const esp8266_budget_t *budget, esp8266_time_t now
 )
 {
     esp8266_at_probe_result_t result = {.status = ESP8266_PENDING};
     esp8266_recovery_context_t *r = &h->recovery;
+    if (h->state == ESP8266_STATE_RECOVERING && r->retry_wait) {
+        if (esp8266_commit_due(h, now)) {
+            result.status = ESP8266_ERROR_TIMEOUT;
+        } else if (esp8266_pending_due(now, r->physical_deadline_ms, true)) {
+            r->retry_wait = false;
+        }
+        return result;
+    }
     if (h->state == ESP8266_STATE_RECOVERING &&
         r->boot_phase != ESP8266_BOOT_QUALIFIED) {
         if (!h->config.recovery.methods ||
@@ -4761,7 +4861,8 @@ esp8266_status_t esp8266_process(
     if (status != ESP8266_OK && status != ESP8266_PENDING && status != ESP8266_ERROR_BUSY) {
         const esp8266_time_t after = h->port->required.now_ms(h->port->context);
         h->last_process_ms = after;
-        status = esp8266_bootstrap_fault(h, result, after, budget->max_events != 0u);
+        status = esp8266_recovery_retry(h, result, after) ? ESP8266_PENDING :
+            esp8266_bootstrap_fault(h, result, after, budget->max_events != 0u);
     } else if (h->state != ESP8266_STATE_READY) {
         h->last_process_ms = h->port->required.now_ms(h->port->context);
         status = ESP8266_PENDING;

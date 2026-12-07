@@ -150,12 +150,17 @@ static esp8266_io_status_t control(void *context, bool value)
     fixture_t *f = context;
     ++f->physical_calls;
     assert(!f->h.tx_quiescence_required);
-    const bool inactive = f->method == ESP8266_RECOVERY_RESET ? value : !value;
+    const esp8266_recovery_method_t method = f->h.config.recovery.methods[f->h.recovery.method_index];
+    const bool inactive = method == ESP8266_RECOVERY_RESET ? value : !value;
     assert(inactive != f->inactive);
     if (!inactive) {
         assert(f->retired);
     }
     f->inactive = inactive;
+    if (inactive) {
+        f->retired = false;
+        f->qualified = false;
+    }
     return ESP8266_IO_OK;
 }
 
@@ -178,8 +183,10 @@ static esp8266_io_status_t boot(void *context)
     return f->boot_status;
 }
 
-static void setup(fixture_t *f, unsigned int owner, esp8266_recovery_method_t method,
-                  esp8266_time_t now, bool events)
+static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_method_t method,
+                         esp8266_time_t now, bool events,
+                         const esp8266_recovery_method_t *methods, size_t count,
+                         uint8_t attempts, uint32_t backoff)
 {
     *f = (fixture_t){0};
     f->now = now;
@@ -213,7 +220,8 @@ static void setup(fixture_t *f, unsigned int owner, esp8266_recovery_method_t me
         .command_table = {stems, sizeof(stems) / sizeof(stems[0])},
         .attach_mode = owner == 1u ? ESP8266_ATTACH_CONTROLLED_RESET : ESP8266_ATTACH_CLEAN_SESSION,
         .profile_registry = {f->registry, 1u},
-        .recovery = {.methods = &f->method, .method_count = 1u, .max_attempts = 1u}
+        .recovery = {.methods = methods ? methods : &f->method,
+            .method_count = methods ? count : 1u, .max_attempts = attempts, .backoff_ms = backoff}
     };
 #if ESP8266_ENABLE_EVENT_QUEUE
     if (events) {
@@ -236,6 +244,12 @@ static void setup(fixture_t *f, unsigned int owner, esp8266_recovery_method_t me
     } else {
         assert(esp8266_start(&f->h) == ESP8266_PENDING);
     }
+}
+
+static void setup(fixture_t *f, unsigned int owner, esp8266_recovery_method_t method,
+                  esp8266_time_t now, bool events)
+{
+    setup_policy(f, owner, method, now, events, NULL, 0u, 1u, 0u);
 }
 
 static esp8266_status_t step(fixture_t *f, size_t rx, size_t tx, size_t events)
@@ -431,12 +445,120 @@ static void test_abort_policy(void)
     assert(f.h.state == ESP8266_STATE_FAULT);
 }
 
+static void reach_boot_wait(fixture_t *f)
+{
+    for (unsigned int i = 0u; i < 50u && f->h.recovery.boot_phase != ESP8266_BOOT_WAIT; ++i) {
+        assert(step(f, 8u, 4u, 0u) == ESP8266_PENDING);
+    }
+    assert(f->h.recovery.boot_phase == ESP8266_BOOT_WAIT);
+    assert(!f->inactive && f->retired && !f->written);
+}
+
+static void test_retry_policy(void)
+{
+    static const esp8266_recovery_method_t methods[] = {
+        ESP8266_RECOVERY_RESET, ESP8266_RECOVERY_SOFTWARE, ESP8266_RECOVERY_ENABLE
+    };
+    for (unsigned int wrap = 0u; wrap < 2u; ++wrap) {
+        for (unsigned int rotate = 0u; rotate < 2u; ++rotate) {
+            for (unsigned int delay = 0u; delay < 2u; ++delay) {
+                fixture_t f;
+                const uint32_t backoff = delay ? 10u : 0u;
+                setup_policy(&f, 2u, ESP8266_RECOVERY_RESET,
+                    wrap ? UINT32_MAX - 100u : 7u, false,
+                    methods, rotate ? 3u : 1u, 2u, backoff);
+                const esp8266_time_t deadline = f.h.recovery.deadline_ms;
+                reach_boot_wait(&f);
+                assert(f.h.recovery.attempt == 1u);
+                f.now = f.h.recovery.physical_deadline_ms;
+                const esp8266_time_t failure = f.now;
+                assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING);
+                assert(f.h.state == ESP8266_STATE_RECOVERING && f.h.recovery.retry_wait);
+                assert(f.h.recovery.attempt == 2u && f.h.recovery.method_index == (rotate ? 2u : 0u));
+                assert(f.h.recovery.deadline_ms == deadline && f.h.session_id == 9u);
+                assert(f.h.fault.latched && f.h.fault.status == ESP8266_ERROR_DATA_LOSS &&
+                       f.h.last_error == ESP8266_ERROR_TIMEOUT);
+                assert(f.h.parser.state == ESP8266_PARSER_LOST);
+                assert(f.h.recovery.physical_phase == ESP8266_PHYSICAL_IDLE &&
+                       f.h.recovery.boot_phase == ESP8266_BOOT_IDLE &&
+                       f.h.recovery.gmr.phase == ESP8266_GMR_IDLE);
+                const unsigned int calls = f.physical_calls + f.idle_calls + f.abort_calls;
+                const unsigned int reads = f.rx_calls, writes = f.tx_calls;
+                esp8266_time_t next = 0u;
+                assert(esp8266_next_deadline(&f.h, &next) == ESP8266_OK);
+                assert(next == failure + backoff);
+                if (backoff) {
+                    assert(!esp8266_has_pending(&f.h));
+                    f.now = next - 1u;
+                    assert(step(&f, 8u, 4u, 0u) == ESP8266_PENDING && f.h.recovery.retry_wait);
+                }
+                assert(esp8266_has_pending(&f.h));
+                assert(step(&f, 8u, 4u, 0u) == ESP8266_PENDING && !f.h.recovery.retry_wait);
+                assert(f.physical_calls + f.idle_calls + f.abort_calls == calls);
+                assert(f.rx_calls == reads && f.tx_calls == writes);
+                for (unsigned int i = 0u; i < 400u && f.h.state != ESP8266_STATE_READY; ++i) {
+                    const esp8266_status_t status = step(&f, 8u, 4u, 0u);
+                    assert(status == ESP8266_PENDING || status == ESP8266_OK);
+                    if (f.h.state != ESP8266_STATE_READY) {
+                        assert(f.h.recovery.attempt == 2u && f.h.recovery.deadline_ms == deadline);
+                    }
+                }
+                assert(f.h.state == ESP8266_STATE_READY && f.h.session_id == 10u);
+                assert(f.h.fault.valid && !f.h.fault.latched &&
+                       f.h.fault.status == ESP8266_ERROR_DATA_LOSS);
+            }
+        }
+    }
+
+    fixture_t f;
+    setup_policy(&f, 2u, ESP8266_RECOVERY_RESET, 0u, false, methods, 3u, 2u, 0u);
+    reach_boot_wait(&f);
+    f.now = f.h.recovery.physical_deadline_ms;
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING && f.h.recovery.retry_wait);
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING && !f.h.recovery.retry_wait);
+    reach_boot_wait(&f);
+    /* Trigger a stream fault after boot, while the overall deadline is still live. */
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING);
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING);
+    f.faults = ESP8266_RX_OVERRUN;
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_ERROR_DATA_LOSS);
+    assert(f.h.state == ESP8266_STATE_FAULT && f.h.recovery.attempt == 2u &&
+           !f.h.recovery.retry_wait);
+
+    setup_policy(&f, 2u, ESP8266_RECOVERY_RESET, 0u, false, methods, 3u, 2u, 2000u);
+    reach_boot_wait(&f);
+    f.now = f.h.recovery.physical_deadline_ms;
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_ERROR_TIMEOUT);
+    assert(f.h.state == ESP8266_STATE_FAULT && f.h.recovery.attempt == 1u);
+
+    setup_policy(&f, 2u, ESP8266_RECOVERY_RESET, 0u, false, methods, 3u, 2u, 1u);
+    reach_boot_wait(&f);
+    f.boot_status = ESP8266_IO_ERROR;
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_ERROR_PORT);
+    assert(f.h.state == ESP8266_STATE_FAULT && !f.h.recovery.retry_wait);
+
+    setup_policy(&f, 2u, ESP8266_RECOVERY_RESET, 0u, false, methods, 3u, 2u, 1u);
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING); /* retire old TX */
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING && f.inactive);
+    f.now = f.h.recovery.deadline_ms;
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_ERROR_TIMEOUT);
+    assert(f.h.state == ESP8266_STATE_FAULT && f.inactive && !f.h.recovery.retry_wait);
+    assert(esp8266_recover(&f.h) == ESP8266_ERROR_INVALID_STATE);
+
+    setup_policy(&f, 1u, ESP8266_RECOVERY_RESET, 0u, false, methods, 3u, 2u, 1u);
+    reach_boot_wait(&f);
+    f.now = f.h.recovery.physical_deadline_ms;
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_ERROR_TIMEOUT);
+    assert(f.h.state == ESP8266_STATE_FAULT && !f.h.recovery.retry_wait);
+}
+
 int main(void)
 {
     if (ESP8266_ENABLE_PROFILE_ESP_AT_2_3) {
         test_sequences();
         test_failures();
         test_abort_policy();
+        test_retry_policy();
     }
     const esp8266_budget_t invalid = {0};
     esp8266_handle_t h = {0};

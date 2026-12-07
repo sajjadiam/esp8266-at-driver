@@ -1290,7 +1290,7 @@ typedef struct {
 typedef struct {
     size_t method_index; /**< Current method. */
     esp8266_time_t deadline_ms; /**< Overall manual recovery deadline. */
-    esp8266_time_t physical_deadline_ms; /**< Mutually exclusive physical/boot/probe guard. */
+    esp8266_time_t physical_deadline_ms; /**< Mutually exclusive physical/boot/probe/backoff guard. */
     esp8266_physical_phase_t physical_phase; /**< Physical execution phase. */
     esp8266_retire_phase_t retire_phase; /**< Old TX retirement/abort policy. */
     esp8266_boot_phase_t boot_phase; /**< Pre-probe qualification phase. */
@@ -1302,7 +1302,8 @@ typedef struct {
     esp8266_at_probe_phase_t gmr_probe_phase; /**< GMR transport uses the same phase machine. */
     uint8_t gmr_probe_offset; /**< Definitely accepted GMR prefix, 0..8. */
     esp8266_gmr_context_t gmr; /**< Current unpublished identity candidate. */
-    uint8_t attempt; /**< Current attempt. */
+    uint8_t attempt; /**< Started first attempt or reserved subsequent attempt number. */
+    bool retry_wait; /**< Backoff owns physical_deadline_ms; no hardware work. */
     bool deadline_valid; /**< Deadline armed. */
 } esp8266_recovery_context_t;
 /** @brief Initial attach request lifetime, private by contract. */
@@ -1479,7 +1480,8 @@ esp8266_status_t esp8266_start(esp8266_handle_t *handle);
  *     Software recovery retains parser/profile state solely for revalidation and reset execution.
  *     Process must check pending RX faults and revalidate the boundary before issuing AT+RST.
  *     The overall recovery deadline starts at admission and includes attempts, backoff and probe;
- *     never extend it on retries. Attempt zero means execution not started. No public mailbox
+ *     never extend it on retries. Attempt zero means first execution not started;
+ *     subsequent attempts are counted when reserved for backoff. No public mailbox
  *     reservation, UART/GPIO operation or replay. State event and optional INFO log at admission.
  *     All old network/firmware observations are non-authoritative until requalified; process must
  *     retire old connection records and advance the non-reused session generation before READY.
@@ -2114,7 +2116,11 @@ esp8266_status_t esp8266_next_deadline(const esp8266_handle_t *handle, esp8266_t
  *     Before physical recovery, observe old TX idle; on BUSY, a declared abort
  *     capability permits a request on a later pass. Accepted abort is never repeated
  *     within the admission and cannot prove idle. BUSY abort is followed by a fresh
- *     idle query before another request. Retry and auto recovery remain unintegrated.
+ *     idle query before another request. Explicit recovery retries recoverable stream
+ *     failures or phase timeout only after a started attempt, with safe actuator and
+ *     remaining attempt/time budget. Retry uses physical methods in cyclic configured
+ *     order (skipping software), with nonblocking backoff and unchanged overall deadline.
+ *     Initial attach remains single-attempt; auto recovery remains unintegrated.
  *     FAULT and UNSYNCHRONIZED are idle.
  *     Invalid arguments/lifecycle leave work unchanged. Backend clock/callbacks and
  *     configured profile/line/connection bounds must satisfy the service contract.
