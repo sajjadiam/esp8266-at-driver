@@ -161,6 +161,14 @@ for cc in gcc clang; do
         "$build/test"
     done
 done
+# Optional buffered port has no core or vendor dependencies.
+for cc in gcc clang; do
+    for defs in '' "$minimal" "$full"; do
+        printf '%s buffered_port: ' "$cc"
+        "$cc" $flags $defs $sanitize -no-pie -Isrc -Iports ports/esp8266_buffered_port.c tests/host/test_buffered_port.c -o "$build/test"
+        "$build/test"
+    done
+done
 # Independently exercise optional TX modes and CUSTOM_AT without any network transport.
 for cc in gcc clang; do
     for mode in raw_only copy_only stream_only; do

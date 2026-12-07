@@ -1,6 +1,6 @@
-# Porting guide (design stage)
+# Porting guide
 
-ESP-01 includes a host mock and executable infrastructure, not a target UART adapter. See [API contract](API.md) for callback semantics.
+ESP-06A adds an optional MCU-independent buffered UART backend; no board-specific target UART adapter is qualified. See [API contract](API.md) for callback semantics.
 
 Application owns UART configuration, clock, board power, electrical level compatibility, boot strapping and ISR/DMA synchronization. Mandatory UART RX/TX and timebase suffice for normal operation on an explicitly established clean session. EN, RST, power, boot and flow control are optional. No fixed MCU or baud rate. 115200 8N1 is an example, not a default contract. For 8-bit binary data the UART configuration must preserve all octets; reject narrower data paths for binary features.
 
@@ -12,8 +12,48 @@ Record maximum owner service gap, UART framing and baud, RX and TX capacities, f
 
 Future examples: UART-only, EN/reset, custom AT, Wi-Fi station, TCP client/server, multi-link. Add only when implemented and tested.
 
-ESP-01 initialization requires caller-backed line/command workspaces and a nonzero timeout at most 0x7fffffff ms. Backend must support status-only read with NULL/zero, preserving queued bytes; `process()` does not yet drain the UART. Do not use this stage as a live module driver. Future hardware actions require separate proof of TX quiescence. Optional callbacks are declared and validated only.
+ESP-01 initialization requires caller-backed line/command workspaces and a nonzero timeout at most 0x7fffffff ms. Backend must support status-only read with NULL/zero, preserving queued bytes. The current process engine services UART through the port callbacks. Hardware actions require separate proof of TX quiescence and boot boundaries; host tests do not establish live hardware qualification.
 
 ## Physical recovery qualification (T08B/T08C1)
 
 Physical reset/EN/power recovery requires declared TX quiescence, RX retirement and current boot qualification. The backend must keep the module inactive while retiring the old RX epoch, then qualify the new boot after release and settling. qualify_boot must establish normal command mode and clean command framing from actual provisioning and startup evidence; a ready token, empty UART queue or delay is insufficient. Persistent AT+SAVETRANSLINK configuration can select passthrough at startup. Do not send speculative AT or +++ to prove an unknown mode. No backend for a specific board is qualified yet. UART-only clean attach remains available when the application establishes its existing preconditions. See T08C1_REVIEW.md.
+
+## Buffered UART reference backend (ESP-06A)
+
+Build the optional `esp8266_buffered_port` target with
+`-DESP8266_BUILD_BUFFERED_PORT=ON`, or compile the two files in `ports/`
+with the same feature flags as the core. Pass `&backend.port` to init.
+No MCU, HAL, RTOS, heap or C11 atomic library dependency is introduced.
+
+- Supply caller-owned disjoint RX/TX buffers and bounded enter/leave callbacks that
+  restore prior interrupt state and exclude all participating contexts. On multicore,
+  local interrupt masking alone is insufficient. Neither callback may block.
+- RX ISR or DMA service copies newly produced bytes with rx_push; a DMA producer
+  must detect laps/overrun and perform cache maintenance before copying. Report
+  framing, parity, noise and asynchronous TX errors with fault(). Faults stay
+  sticky until external teardown and reinit; no read silently clears them.
+- Schedule TX service independently of core calls. tx_take copies one batch into
+  hardware-owned staging and marks a ticket active before hardware starts.
+  Keep staging stable until physical completion. Call tx_finish only after actual
+  UART transmission complete, including DMA/ISR, FIFO and shift register; never
+  on DMA TC alone. One active batch limits throughput but avoids unproven overlap.
+- On failure stop the hardware externally, prove physical retirement, then call
+  tx_shutdown with core service paused; it discards pending bytes and latches
+  ASYNC_ERROR. It does not abort hardware or restore synchronization. Reinitialize
+  only after successful core deinit and producer shutdown. Erase hardware staging
+  and remaining RX storage separately if credentials were present.
+- The adapter intentionally advertises only TX_QUIESCENCE and RX_NOTIFICATION.
+  EN/RST/power/boot, flow control, RX retirement, software reset and UART
+  reconfiguration are not supplied. Clean attach still requires independently
+  established normal command mode and exclusive UART ownership.
+
+For 8N1 with baud B and worst-case producer-to-owner gap T seconds, the minimum
+RX free space is ceil(B*T/10) plus bytes already in flight and scheduling margin.
+Long-term owner drain rate must exceed sustained RX arrival rate; no finite queue
+can fix an unstable average service rate. Bound copy length and measure worst
+critical-section time against interrupt latency. No WCET or target measurements
+have been made.
+
+Hardware references:
+[Espressif boot straps](https://docs.espressif.com/projects/esptool/en/latest/esp8266/advanced-topics/boot-mode-selection.html);
+[ST UART DMA completion explanation](https://community.st.com/stm32-mcus-60/faq-stm32-hal-uart-driver-api-and-callbacks-29).
