@@ -1198,6 +1198,10 @@ typedef struct {
 #if ESP8266_ENABLE_WIFI
     uint8_t wifi_observation; /**< Typed Wi-Fi command kind, zero if none. */
     esp8266_wifi_mode_t wifi_mode; /**< Candidate mode; publish only after terminal OK. */
+#if ESP8266_ENABLE_WIFI_AP
+    esp8266_static_ipv4_config_t ap_ipv4_candidate; /**< Staged CIPAP query. */
+    uint8_t ap_ipv4_seen; /**< Three distinct IPv4 fields. */
+#endif
 #if ESP8266_ENABLE_WIFI_SCAN
     bool scan_truncated; /**< Whole-row prefix storage exhausted. */
 #endif
@@ -1248,6 +1252,13 @@ typedef struct {
     esp8266_wifi_state_t station; /**< Station state. */
     esp8266_ap_state_t ap; /**< AP state. */
     bool volatile_config; /**< SYSSTORE=0 acknowledged in the current session. */
+#if ESP8266_ENABLE_WIFI_AP
+    esp8266_static_ipv4_config_t ap_ipv4; /**< Qualified AP IPv4 interface. */
+    bool ap_ipv4_known; /**< Current subnet evidence. */
+    bool ap_dhcp_known; /**< Acknowledged service state. */
+    bool ap_dhcp_enabled; /**< Valid only when ap_dhcp_known. */
+    bool ap_lease_known; /**< Custom lease settings acknowledged. */
+#endif
 #if ESP8266_ENABLE_WIFI_SCAN
     bool scan_prepared; /**< Five-field CWLAPOPT acknowledged in this mode/session. */
 #endif
@@ -1889,10 +1900,27 @@ esp8266_status_t esp8266_wifi_configure_ap(
     esp8266_transaction_id_t *transaction_id
 );
 
+/** @brief Enable or disable only SoftAP DHCP; leaves STA DHCP untouched.
+ * @details Requires volatile policy and AP-capable mode. Enabling may use
+ *     the firmware's existing/default lease range. Requalify AP IPv4 afterward.
+ */
+esp8266_status_t esp8266_wifi_set_dhcp_server_enabled(
+    esp8266_handle_t *handle, bool enabled, esp8266_transaction_id_t *transaction_id);
+
+/** @brief Qualify actual SoftAP subnet via CIPAP? and terminal OK.
+ * @details Supports IPv4-only response grammar; no default address assumption.
+ */
+esp8266_status_t esp8266_wifi_qualify_ap_ipv4(
+    esp8266_handle_t *handle, esp8266_transaction_id_t *transaction_id);
+
 /**
  * @brief Requests DHCP server configuration.
  *
- * @details Validate ranges using profile and interface state.
+ * @details enabled=false disables service with CWDHCP=0,2; other fields ignored.
+ *     enabled=true requires previously enabled service and qualified IPv4 subnet.
+ *     Lease time in seconds must be a whole minute in 60..172800. Both endpoints
+ *     must be ordered usable on-link hosts; AP/gateway cannot be leased.
+ *     CWDHCPS sets the custom pool only. No implicit enable, retry or persistence.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] config Lease policy.
  * @param[out] transaction_id Accepted ID; unchanged on rejection.

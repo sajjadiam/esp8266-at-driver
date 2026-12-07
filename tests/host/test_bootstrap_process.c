@@ -80,7 +80,9 @@ static const char *const stems[] = {
     [ESP8266_CMD_CIPSTA] = "AT+CIPSTA",
     [ESP8266_CMD_CWLAPOPT] = "AT+CWLAPOPT",
     [ESP8266_CMD_CWLAP] = "AT+CWLAP",
-    [ESP8266_CMD_CWSAP] = "AT+CWSAP"
+    [ESP8266_CMD_CWSAP] = "AT+CWSAP",
+    [ESP8266_CMD_CIPAP] = "AT+CIPAP",
+    [ESP8266_CMD_CWDHCPS] = "AT+CWDHCPS"
 #endif
 #if ESP8266_ENABLE_NETWORK
     , [ESP8266_CMD_CIPMUX] = "AT+CIPMUX",
@@ -111,7 +113,7 @@ static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COU
         .required_capabilities = ESP8266_FW_WIFI_STA,
         .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK},
     [ESP8266_CMD_CWDHCP][ESP8266_AT_SET] = {.supported = true,
-        .required_capabilities = ESP8266_FW_WIFI_STA,
+        .required_capabilities = ESP8266_FW_BASE_AT,
         .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK},
     [ESP8266_CMD_CIPSTA][ESP8266_AT_SET] = {.supported = true,
         .required_capabilities = ESP8266_FW_WIFI_STA,
@@ -121,6 +123,11 @@ static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COU
     [ESP8266_CMD_CWLAP][ESP8266_AT_EXECUTE] = {.supported = true,
         .required_capabilities = ESP8266_FW_WIFI_STA},
     [ESP8266_CMD_CWSAP][ESP8266_AT_SET] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_AP,
+        .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK},
+    [ESP8266_CMD_CIPAP][ESP8266_AT_QUERY] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_AP},
+    [ESP8266_CMD_CWDHCPS][ESP8266_AT_SET] = {.supported = true,
         .required_capabilities = ESP8266_FW_WIFI_AP,
         .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK}
 #endif
@@ -1192,6 +1199,58 @@ static void wifi_scan_case(fixture_t *f, size_t rx, size_t tx)
 #endif
 
 #if ESP8266_ENABLE_WIFI_AP
+static void wifi_dhcp_server_case(fixture_t *f, size_t rx, size_t tx)
+{
+    const esp8266_dhcp_server_config_t config = {
+        .start_address = {{192u, 168u, 9u, 10u}},
+        .end_address = {{192u, 168u, 9u, 20u}}, .lease_time_s = 180u, .enabled = true
+    };
+    esp8266_transaction_id_t id = 99u;
+    assert(esp8266_wifi_configure_dhcp_server(&f->h, &config, &id) ==
+        ESP8266_ERROR_INVALID_STATE && id == 99u);
+    wifi_wire(f, "AT+CWDHCP=1,2\r\n", "OK\r\n");
+    assert(esp8266_wifi_set_dhcp_server_enabled(&f->h, true, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK);
+    assert(f->h.wifi.ap_dhcp_known && f->h.wifi.ap_dhcp_enabled && !f->h.wifi.ap_ipv4_known);
+    wifi_wire(f, "AT+CIPAP?\r\n", "+CIPAP:ip:\"192.168.9.1\"\r\n"
+        "+CIPAP:gateway:\"192.168.9.1\"\r\n+CIPAP:netmask:\"255.255.255.0\"\r\nOK\r\n");
+    assert(esp8266_wifi_qualify_ap_ipv4(&f->h, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK && f->h.wifi.ap_ipv4_known);
+    id = 99u;
+    for (unsigned int i = 0u; i < 8u; ++i) {
+        esp8266_dhcp_server_config_t bad = config;
+        switch (i) {
+        case 0u: bad.lease_time_s = 59u; break;
+        case 1u: bad.lease_time_s = 61u; break;
+        case 2u: bad.lease_time_s = UINT32_C(172860); break;
+        case 3u: bad.end_address.bytes[3] = 9u; break;
+        case 4u: bad.start_address.bytes[3] = 1u; break;
+        case 5u: bad.start_address.bytes[3] = 0u; break;
+        case 6u: bad.end_address.bytes[3] = 255u; break;
+        default: bad.end_address.bytes[2] = 10u; break;
+        }
+        assert(esp8266_wifi_configure_dhcp_server(&f->h, &bad, &id) ==
+            ESP8266_ERROR_INVALID_ARG && id == 99u);
+    }
+    const char *wire = "AT+CWDHCPS=1,3,\"192.168.9.10\",\"192.168.9.20\"\r\n";
+    wifi_wire(f, wire, "OK\r\n");
+    assert(esp8266_wifi_configure_dhcp_server(&f->h, &config, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK && f->h.wifi.ap_lease_known);
+    wifi_wire(f, wire, "ERROR\r\n");
+    assert(esp8266_wifi_configure_dhcp_server(&f->h, &config, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_ERROR_FIRMWARE &&
+        !f->h.wifi.ap_lease_known && f->h.wifi.ap_dhcp_enabled);
+    const esp8266_dhcp_server_config_t disabled = {0};
+    wifi_wire(f, "AT+CWDHCP=0,2\r\n", "OK\r\n");
+    assert(esp8266_wifi_configure_dhcp_server(&f->h, &disabled, &id) == ESP8266_PENDING);
+    assert(esp8266_cancel(&f->h, id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).outcome == ESP8266_OUTCOME_NOT_EXECUTED);
+    assert(f->h.wifi.ap_dhcp_known && f->h.wifi.ap_dhcp_enabled && !f->written);
+    assert(esp8266_wifi_configure_dhcp_server(&f->h, &disabled, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK);
+    assert(f->h.wifi.ap_dhcp_known && !f->h.wifi.ap_dhcp_enabled && !f->h.wifi.ap_ipv4_known);
+}
+
 static void wifi_ap_case(fixture_t *f, size_t rx, size_t tx)
 {
     uint8_t password[] = "12345678";
@@ -1294,6 +1353,7 @@ static void test_wifi_mode(void)
 #endif
 #if ESP8266_ENABLE_WIFI_AP
             wifi_ap_case(&f, rx, tx);
+            wifi_dhcp_server_case(&f, rx, tx);
 #endif
             wifi_wire(&f, "AT+CWMODE=0\r\n", "OK\r\n");
             assert(esp8266_wifi_set_mode(&f.h, ESP8266_WIFI_MODE_DISABLED, &id) == ESP8266_PENDING);
