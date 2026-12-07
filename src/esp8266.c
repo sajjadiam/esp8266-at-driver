@@ -5773,8 +5773,10 @@ static void esp8266_pull_publish(esp8266_handle_t *h)
 {
     const esp8266_transaction_context_t *t = &h->transaction;
     esp8266_connection_t *c = esp8266_pull_target(h);
-    c->rx_write_offset = esp8266_pull_offset(c, t->pull_actual);
-    c->buffered_rx_bytes += t->pull_actual;
+    /* Terminal validation proves actual <= requested <= free size_t capacity. */
+    const size_t actual = (size_t)t->pull_actual;
+    c->rx_write_offset = esp8266_pull_offset(c, actual);
+    c->buffered_rx_bytes += actual;
     if (c->state == ESP8266_CONNECTION_CLOSED) {
         c->firmware_pending_rx_bytes = 0u;
         c->pending_rx_valid = false;
@@ -5813,7 +5815,8 @@ static esp8266_status_t esp8266_pull_payload(esp8266_handle_t *h,
         t->pull_written > t->pull_actual || offer->bytes.length > t->pull_actual - t->pull_written) {
         return ESP8266_ERROR_PROTOCOL;
     }
-    size_t offset = esp8266_pull_offset(c, t->pull_written);
+    /* The reservation and actual-length guards prove this conversion fits. */
+    size_t offset = esp8266_pull_offset(c, (size_t)t->pull_written);
     for (size_t i = 0u; i < offer->bytes.length; ++i) {
         c->rx.buffer.data[offset] = offer->bytes.data[i];
         offset = esp8266_stream_advance(c, offset);
@@ -5977,7 +5980,8 @@ static esp8266_status_t esp8266_udp_header(esp8266_handle_t *h, esp8266_connecti
         c->state = ESP8266_CONNECTION_FAULT;
         return ESP8266_ERROR_DATA_LOSS;
     }
-    esp8266_datagram_t stage = {.offset = c->rx_write_offset, .length = token->header.length,
+    /* The free-capacity check above also proves representability in size_t. */
+    esp8266_datagram_t stage = {.offset = c->rx_write_offset, .length = (size_t)token->header.length,
                                .timestamp_ms = now};
     if (!esp8266_udp_endpoint(&token->header, &stage) ||
         stage.remote_valid != h->network.remote_info) {
