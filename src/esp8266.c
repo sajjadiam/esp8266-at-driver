@@ -963,7 +963,7 @@ static esp8266_status_t esp8266_recover_validate(const esp8266_handle_t *handle)
     return esp8266_start_bootstrap(&handle->config);
 }
 
-esp8266_status_t esp8266_recover(esp8266_handle_t *handle)
+static esp8266_status_t esp8266_recover_admit(esp8266_handle_t *handle, bool allow_event)
 {
     const esp8266_status_t status = esp8266_recover_validate(handle);
     if (status != ESP8266_OK) {
@@ -992,10 +992,58 @@ esp8266_status_t esp8266_recover(esp8266_handle_t *handle)
 #endif
 #if ESP8266_ENABLE_AUTO_RECOVERY
     handle->auto_recovery_due_valid = false;
+    handle->auto_recovery_wait_result = false;
 #endif
-    esp8266_state_notify(handle, previous, now);
+    esp8266_state_notify_budgeted(handle, previous, now, allow_event);
     return ESP8266_PENDING;
 }
+
+esp8266_status_t esp8266_recover(esp8266_handle_t *handle)
+{
+    return esp8266_recover_admit(handle, true);
+}
+
+#if ESP8266_ENABLE_AUTO_RECOVERY
+static bool esp8266_auto_status_eligible(esp8266_status_t status)
+{
+    switch (status) {
+    case ESP8266_ERROR_TIMEOUT:
+    case ESP8266_ERROR_UART:
+    case ESP8266_ERROR_DATA_LOSS:
+    case ESP8266_ERROR_PARSER:
+    case ESP8266_ERROR_PROTOCOL:
+    case ESP8266_ERROR_SYNC_LOST:
+    case ESP8266_ERROR_CONNECTION_LOST:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Called only on loss of an established READY session. No callbacks. */
+static void esp8266_auto_schedule(esp8266_handle_t *h, esp8266_time_t now)
+{
+    const esp8266_recovery_config_t *r = &h->config.recovery;
+    if (!r->automatic || !(h->config.features & ESP8266_FEATURE_AUTO_RECOVERY) ||
+        !h->session_id || h->session_id == UINT32_MAX || !r->max_attempts ||
+        !r->methods || !esp8266_recovery_control_safe(h) ||
+        !esp8266_interval_valid(r->backoff_ms, false)) {
+        return;
+    }
+    for (size_t i = 0u; i < r->method_count; ++i) {
+        if (r->methods[i] != ESP8266_RECOVERY_SOFTWARE &&
+            esp8266_recovery_method_valid(r->methods[i], h->port)) {
+            if (h->terminal.state != ESP8266_MAILBOX_EMPTY) {
+                h->auto_recovery_wait_result = true;
+            } else {
+                h->auto_recovery_due_ms = (esp8266_time_t)(now + r->backoff_ms);
+                h->auto_recovery_due_valid = true;
+            }
+            return;
+        }
+    }
+}
+#endif
 
 /* =========================================================================
  * API 05: esp8266_build_command
@@ -2289,6 +2337,11 @@ esp8266_status_t esp8266_transaction_publish(
         .state = ESP8266_TRANSACTION_TERMINAL
     };
     handle->terminal.state = ESP8266_MAILBOX_PENDING;
+#if ESP8266_ENABLE_AUTO_RECOVERY
+    if (previous == ESP8266_STATE_READY && handle->state == ESP8266_STATE_UNSYNCHRONIZED) {
+        esp8266_auto_schedule(handle, now);
+    }
+#endif
     esp8266_terminal_notify(handle, duration);
     if (previous != handle->state) {
         esp8266_state_notify(handle, previous, now);
@@ -2855,6 +2908,19 @@ bool esp8266_has_pending(const esp8266_handle_t *handle)
         handle->state > ESP8266_STATE_FAULT) {
         return false;
     }
+#if ESP8266_ENABLE_AUTO_RECOVERY
+    if (handle->auto_recovery_wait_result || handle->auto_recovery_due_valid) {
+        if (handle->terminal.state != ESP8266_MAILBOX_EMPTY ||
+            handle->transaction.state != ESP8266_TRANSACTION_IDLE) {
+            return false;
+        }
+        if (handle->auto_recovery_wait_result) {
+            return true;
+        }
+        const esp8266_time_t now = handle->port->required.now_ms(handle->port->context);
+        return esp8266_pending_due(now, handle->auto_recovery_due_ms, true);
+    }
+#endif
     /* Backoff is an intentional no-I/O wait; stale RX hints cannot bypass it. */
     if (handle->state == ESP8266_STATE_RECOVERING && handle->recovery.retry_wait) {
         const esp8266_time_t now = handle->port->required.now_ms(handle->port->context);
@@ -2920,7 +2986,7 @@ static size_t esp8266_deadline_collect(
         }
     }
 #if ESP8266_ENABLE_AUTO_RECOVERY
-    if (handle->auto_recovery_due_valid) {
+    if (handle->auto_recovery_due_valid && handle->terminal.state == ESP8266_MAILBOX_EMPTY) {
         deadlines[count++] = handle->auto_recovery_due_ms;
     }
 #endif
@@ -3029,9 +3095,6 @@ static void esp8266_fault_contain(esp8266_handle_t *h, esp8266_time_t now)
     h->parser.chunk_length = 0u;
     h->start_phase = ESP8266_START_FINISHED;
     h->recovery.deadline_valid = false;
-#if ESP8266_ENABLE_AUTO_RECOVERY
-    h->auto_recovery_due_valid = false;
-#endif
 #if ESP8266_ENABLE_WIFI
     h->wifi = (esp8266_wifi_context_t){0};
 #endif
@@ -3066,6 +3129,16 @@ static esp8266_status_t esp8266_fault_latch_impl(
         };
         status = esp8266_transaction_publish(h, &d, now);
     }
+#if ESP8266_ENABLE_AUTO_RECOVERY
+    if (status != ESP8266_OK || !esp8266_auto_status_eligible(observation->status) ||
+        (previous != ESP8266_STATE_READY && previous != ESP8266_STATE_FAULT &&
+         previous != ESP8266_STATE_UNSYNCHRONIZED)) {
+        h->auto_recovery_due_valid = false;
+        h->auto_recovery_wait_result = false;
+    } else if (previous == ESP8266_STATE_READY) {
+        esp8266_auto_schedule(h, now);
+    }
+#endif
     if (previous != h->state) {
         esp8266_state_notify_budgeted(h, previous, now, allow_event);
     }
@@ -4088,6 +4161,7 @@ static void esp8266_commit_publish(
     h->start_deadline_ms = 0u;
 #if ESP8266_ENABLE_AUTO_RECOVERY
     h->auto_recovery_due_valid = false;
+    h->auto_recovery_wait_result = false;
     h->auto_recovery_due_ms = 0u;
 #endif
     h->fault.latched = false;
@@ -4825,6 +4899,43 @@ static esp8266_status_t esp8266_ready_process(
     return status;
 }
 
+#if ESP8266_ENABLE_AUTO_RECOVERY
+static esp8266_status_t esp8266_auto_process(
+    esp8266_handle_t *h, const esp8266_budget_t *budget, esp8266_work_t *work
+)
+{
+    *work = (esp8266_work_t){0};
+    if (h->terminal.state != ESP8266_MAILBOX_EMPTY ||
+        h->transaction.state != ESP8266_TRANSACTION_IDLE) {
+        return ESP8266_PENDING;
+    }
+    const esp8266_time_t now = h->port->required.now_ms(h->port->context);
+    if (h->auto_recovery_wait_result) {
+        h->auto_recovery_wait_result = false;
+        h->auto_recovery_due_valid = true;
+        h->auto_recovery_due_ms = (esp8266_time_t)(now + h->config.recovery.backoff_ms);
+        work->transitions = 1u;
+        h->last_process_ms = now;
+        return ESP8266_PENDING;
+    }
+    if (!esp8266_pending_due(now, h->auto_recovery_due_ms, true)) {
+        return ESP8266_PENDING;
+    }
+    /* Consume the one-shot admission before any admission error can occur. */
+    h->auto_recovery_due_valid = false;
+    work->transitions = 1u;
+#if ESP8266_ENABLE_EVENT_QUEUE
+    const size_t before = h->event_queue.count;
+#endif
+    const esp8266_status_t status = esp8266_recover_admit(h, budget->max_events != 0u);
+#if ESP8266_ENABLE_EVENT_QUEUE
+    work->events = h->event_queue.count - before;
+#endif
+    h->last_process_ms = now;
+    return status;
+}
+#endif
+
 esp8266_status_t esp8266_process(
     esp8266_handle_t *h, const esp8266_budget_t *budget, esp8266_work_t *work
 )
@@ -4845,6 +4956,11 @@ esp8266_status_t esp8266_process(
         if (h->state != ESP8266_STATE_UNSYNCHRONIZED && h->state != ESP8266_STATE_FAULT) {
             return ESP8266_ERROR_INVALID_STATE;
         }
+#if ESP8266_ENABLE_AUTO_RECOVERY
+        if (h->auto_recovery_wait_result || h->auto_recovery_due_valid) {
+            return esp8266_auto_process(h, budget, work);
+        }
+#endif
         *work = (esp8266_work_t){0};
         return ESP8266_OK;
     }

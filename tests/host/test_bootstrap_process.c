@@ -223,6 +223,12 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
         .recovery = {.methods = methods ? methods : &f->method,
             .method_count = methods ? count : 1u, .max_attempts = attempts, .backoff_ms = backoff}
     };
+#if ESP8266_ENABLE_AUTO_RECOVERY
+    if (owner == 3u) {
+        config.features |= ESP8266_FEATURE_AUTO_RECOVERY;
+        config.recovery.automatic = true;
+    }
+#endif
 #if ESP8266_ENABLE_EVENT_QUEUE
     if (events) {
         config.features = ESP8266_FEATURE_EVENT_QUEUE;
@@ -552,6 +558,130 @@ static void test_retry_policy(void)
     assert(f.h.state == ESP8266_STATE_FAULT && !f.h.recovery.retry_wait);
 }
 
+#if ESP8266_ENABLE_AUTO_RECOVERY
+static void auto_setup(fixture_t *f, esp8266_time_t now, bool enabled)
+{
+    setup_policy(f, enabled ? 3u : 0u, ESP8266_RECOVERY_RESET, now, false,
+                 NULL, 0u, 1u, 5u);
+    for (unsigned int i = 0u; i < 300u && f->h.state != ESP8266_STATE_READY; ++i) {
+        const esp8266_status_t s = step(f, 8u, 4u, 0u);
+        assert(s == ESP8266_OK || s == ESP8266_PENDING);
+    }
+    assert(f->h.state == ESP8266_STATE_READY && f->h.session_id == 1u);
+    assert(f->written == sizeof(f->wire) && f->read_offset == f->read_length);
+    /* New capture interval for the next physical epoch. */
+    f->written = 0u;
+    f->read_offset = f->read_length = 0u;
+}
+
+static esp8266_status_t auto_step(fixture_t *f, size_t expected_steps)
+{
+    const esp8266_budget_t budget = {8u, 4u, 1u, 0u};
+    esp8266_work_t work = {0};
+    const unsigned int calls = f->physical_calls + f->idle_calls + f->abort_calls;
+    const unsigned int reads = f->rx_calls, writes = f->tx_calls;
+    const esp8266_status_t s = esp8266_process(&f->h, &budget, &work);
+    assert(work.transitions == expected_steps && !work.events && !work.rx_bytes && !work.tx_bytes);
+    assert(f->physical_calls + f->idle_calls + f->abort_calls == calls);
+    assert(f->rx_calls == reads && f->tx_calls == writes);
+    return s;
+}
+
+static void test_auto_recovery(void)
+{
+    const esp8266_fault_observation_t fault = {
+        ESP8266_RX_OVERRUN, ESP8266_ERROR_DATA_LOSS, ESP8266_ERROR_SOURCE_UART
+    };
+    for (unsigned int wrap = 0u; wrap < 2u; ++wrap) {
+        for (unsigned int pending = 0u; pending < 2u; ++pending) {
+            for (unsigned int fail = 0u; fail < 2u; ++fail) {
+                fixture_t f;
+                auto_setup(&f, 0u, true);
+                f.now = wrap ? UINT32_MAX - 2u : 10u;
+                if (pending) {
+                    /* Synthetic already-published result; real take_result consumes it. */
+                    f.h.terminal.state = ESP8266_MAILBOX_PENDING;
+                    f.h.transaction.state = ESP8266_TRANSACTION_TERMINAL;
+                    f.h.terminal.result.transaction_id = 17u;
+                    f.h.terminal.result.session_id = 1u;
+                    f.h.terminal.result.status = ESP8266_OK;
+                }
+                const esp8266_time_t fault_time = f.now;
+                assert(esp8266_fault_latch(&f.h, &fault, f.now) == ESP8266_OK);
+                assert(f.h.state == ESP8266_STATE_FAULT && f.h.fault.latched);
+                esp8266_time_t deadline = 0u;
+                if (pending) {
+                    assert(f.h.auto_recovery_wait_result && !f.h.auto_recovery_due_valid);
+                    assert(!esp8266_has_pending(&f.h));
+                    assert(esp8266_next_deadline(&f.h, &deadline) == ESP8266_ERROR_NO_DATA);
+                    /* Arbitrarily long result retention is not a modular deadline. */
+                    f.now += UINT32_C(0x80000010);
+                    assert(auto_step(&f, 0u) == ESP8266_PENDING);
+                    esp8266_transaction_result_t result;
+                    assert(esp8266_take_result(&f.h, &result) == ESP8266_OK);
+                    assert(result.transaction_id == 17u && result.session_id == 1u &&
+                           result.status == ESP8266_OK);
+                    assert(esp8266_has_pending(&f.h));
+                    assert(auto_step(&f, 1u) == ESP8266_PENDING);
+                }
+                assert(f.h.auto_recovery_due_valid && !f.h.auto_recovery_wait_result);
+                assert(esp8266_next_deadline(&f.h, &deadline) == ESP8266_OK);
+                assert(deadline == f.now + 5u);
+                f.now += 1u;
+                assert(esp8266_fault_latch(&f.h, &fault, f.now) == ESP8266_OK);
+                assert(f.h.auto_recovery_due_ms == deadline);
+                assert(f.h.fault.timestamp_ms == fault_time);
+                f.now = deadline - 1u;
+                assert(!esp8266_has_pending(&f.h));
+                assert(auto_step(&f, 0u) == ESP8266_PENDING);
+                f.now = deadline;
+                assert(esp8266_has_pending(&f.h));
+                assert(auto_step(&f, 1u) == ESP8266_PENDING);
+                assert(f.h.state == ESP8266_STATE_RECOVERING && !f.h.auto_recovery_due_valid);
+                assert(f.h.recovery.deadline_ms == f.now + f.h.config.timeouts.recovery_ms);
+                if (fail) {
+                    reach_boot_wait(&f);
+                    f.boot_status = ESP8266_IO_ERROR;
+                    assert(step(&f, 8u, 4u, 0u) == ESP8266_ERROR_PORT);
+                    assert(f.h.state == ESP8266_STATE_FAULT && f.h.session_id == 1u);
+                    assert(!f.h.auto_recovery_due_valid && !f.h.auto_recovery_wait_result);
+                    assert(!esp8266_has_pending(&f.h));
+                    assert(auto_step(&f, 0u) == ESP8266_OK);
+                } else {
+                    for (unsigned int i = 0u; i < 400u && f.h.state != ESP8266_STATE_READY; ++i) {
+                        const esp8266_status_t s = step(&f, 8u, 4u, 0u);
+                        assert(s == ESP8266_PENDING || s == ESP8266_OK);
+                    }
+                    assert(f.h.state == ESP8266_STATE_READY && f.h.session_id == 2u);
+                    assert(!f.h.fault.latched && f.h.fault.status == ESP8266_ERROR_DATA_LOSS);
+                }
+            }
+        }
+    }
+
+    fixture_t f;
+    auto_setup(&f, 0u, false);
+    assert(esp8266_fault_latch(&f.h, &fault, f.now) == ESP8266_OK);
+    assert(!f.h.auto_recovery_due_valid && !f.h.auto_recovery_wait_result);
+    auto_setup(&f, 0u, true);
+    const esp8266_fault_observation_t port_fault = {
+        0u, ESP8266_ERROR_PORT, ESP8266_ERROR_SOURCE_PORT
+    };
+    assert(esp8266_fault_latch(&f.h, &port_fault, f.now) == ESP8266_OK);
+    assert(!f.h.auto_recovery_due_valid && !f.h.auto_recovery_wait_result);
+    auto_setup(&f, 0u, true);
+    assert(esp8266_fault_latch(&f.h, &fault, f.now) == ESP8266_OK);
+    assert(esp8266_recover(&f.h) == ESP8266_PENDING);
+    assert(!f.h.auto_recovery_due_valid && !f.h.auto_recovery_wait_result);
+    /* No automatic initial attach retry, even when enabled. */
+    setup_policy(&f, 3u, ESP8266_RECOVERY_RESET, 0u, false, NULL, 0u, 1u, 5u);
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_PENDING);
+    f.faults = ESP8266_RX_OVERRUN;
+    assert(step(&f, 0u, 0u, 0u) == ESP8266_ERROR_DATA_LOSS);
+    assert(!f.h.auto_recovery_due_valid && !f.h.auto_recovery_wait_result);
+}
+#endif
+
 int main(void)
 {
     if (ESP8266_ENABLE_PROFILE_ESP_AT_2_3) {
@@ -559,6 +689,9 @@ int main(void)
         test_failures();
         test_abort_policy();
         test_retry_policy();
+#if ESP8266_ENABLE_AUTO_RECOVERY
+        test_auto_recovery();
+#endif
     }
     const esp8266_budget_t invalid = {0};
     esp8266_handle_t h = {0};

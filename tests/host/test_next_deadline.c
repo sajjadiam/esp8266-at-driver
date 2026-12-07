@@ -145,6 +145,9 @@ int main(void)
                         handle.start_phase = ESP8266_START_ACTIVE;
                     }
                     unsigned valid = mailbox == ESP8266_MAILBOX_RESERVED ? m : m & ~24u;
+                    if (mailbox != ESP8266_MAILBOX_EMPTY) {
+                        valid &= ~32u;
+                    }
                     int32_t earliest = INT32_MAX;
                     for (unsigned j = 0u; j < sources; ++j) {
                         if ((valid & (1u << j)) && offsets[j] < earliest) {

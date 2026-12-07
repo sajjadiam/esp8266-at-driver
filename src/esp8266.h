@@ -822,7 +822,7 @@ typedef struct {
     uint32_t backoff_ms; /**< Delay between attempts. */
     uint8_t max_attempts; /**< Attempt limit. */
 #if ESP8266_ENABLE_AUTO_RECOVERY
-    bool automatic; /**< Enable automatic recovery. */
+    bool automatic; /**< One bounded automatic admission per lost established session. */
 #endif
 } esp8266_recovery_config_t;
 /** @brief Source of initial session trust. */
@@ -1349,7 +1349,8 @@ struct esp8266_handle {
     esp8266_start_phase_t start_phase; /**< Initial attach ownership. */
     bool event_loss; /**< Notification continuity lost. */
 #if ESP8266_ENABLE_AUTO_RECOVERY
-    bool auto_recovery_due_valid; /**< Retry scheduled. */
+    bool auto_recovery_due_valid; /**< Automatic admission timer armed. */
+    bool auto_recovery_wait_result; /**< Wait for retained result, then arm timer. */
 #endif
     bool synchronized; /**< Trusted session. */
     /** @brief Old driver TX may still reach the module.
@@ -2120,8 +2121,11 @@ esp8266_status_t esp8266_next_deadline(const esp8266_handle_t *handle, esp8266_t
  *     failures or phase timeout only after a started attempt, with safe actuator and
  *     remaining attempt/time budget. Retry uses physical methods in cyclic configured
  *     order (skipping software), with nonblocking backoff and unchanged overall deadline.
- *     Initial attach remains single-attempt; auto recovery remains unintegrated.
- *     FAULT and UNSYNCHRONIZED are idle.
+ *     Initial attach remains single-attempt. When enabled in build and instance,
+ *     automatic recovery schedules one physical admission per lost established
+ *     session, using backoff_ms before admission and the existing bounded retries.
+ *     Wait for terminal result consumption before arming the timer; no I/O while
+ *     waiting. Final recovery failure never re-arms automatic recovery.
  *     Invalid arguments/lifecycle leave work unchanged. Backend clock/callbacks and
  *     configured profile/line/connection bounds must satisfy the service contract.
  * @param[in,out] handle Initialized owner instance unless specified.

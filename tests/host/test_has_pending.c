@@ -95,10 +95,17 @@ int main(void)
     handle.auto_recovery_due_valid = true;
     handle.auto_recovery_due_ms = 0u;
     tick = UINT32_MAX;
-    check(&handle, false, 1u, 1u);
+    check(&handle, false, 0u, 0u);
+    tick = 0u;
+    check(&handle, false, 0u, 0u);
+    handle.terminal.state = ESP8266_MAILBOX_EMPTY;
+    handle.transaction.state = ESP8266_TRANSACTION_IDLE;
+    tick = UINT32_MAX;
+    check(&handle, false, 1u, 0u);
     tick = 0u;
     check(&handle, true, 1u, 0u);
     handle.auto_recovery_due_valid = false;
+    handle.terminal.state = ESP8266_MAILBOX_PENDING;
 #endif
     handle.state = ESP8266_STATE_FAULT;
     handle.tx_quiescence_required = true;
