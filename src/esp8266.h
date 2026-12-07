@@ -1170,7 +1170,7 @@ typedef struct {
     size_t tx_chunk_length; /**< Retained streaming chunk length. */
 #endif
     size_t command_length; /**< Staged wire length, including CR/LF. */
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
     esp8266_connection_handle_t target; /**< Captured send target; zero generation if absent. */
 #endif
     uint32_t payload_offset; /**< Payload progress. */
@@ -2070,7 +2070,10 @@ esp8266_status_t esp8266_pull_rx(esp8266_handle_t *handle,
 /**
  * @brief Requests one UDP datagram.
  *
- * @details Only if profile proves datagram send semantics.
+ * @details Fixed peer only: remote_valid must be false. Requires the exact profile
+ *     to attest UDP datagram semantics, current active RX and an open UDP identity.
+ *     Nonzero payload within the profile limit; one CIPSEND, no segmentation or replay.
+ *     SEND OK confirms firmware acceptance, not delivery to the peer.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] connection Current identity from the same instance and initialization.
  * @param[in] request UDP payload and destination.

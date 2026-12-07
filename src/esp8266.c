@@ -1567,7 +1567,7 @@ static esp8266_status_t esp8266_submit_payload(
         ESP8266_OK : ESP8266_ERROR_BUFFER_OVERFLOW;
 }
 
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
 /* Parse one unsigned decimal field, without wrap or implicit signed conversion. */
 static bool esp8266_submit_decimal(
     const esp8266_const_buffer_t *text,
@@ -1624,10 +1624,15 @@ static bool esp8266_submit_send_fields(
         *link < handle->profile->limits.max_connections;
 }
 
-/* Require a current, unique, open stream record and matching transport capability. */
+#if ESP8266_ENABLE_UDP
+static bool esp8266_udp_qualified(const esp8266_handle_t *h, const esp8266_connection_t *c);
+#endif
+
+/* Require a current, unique, open record and matching typed transport capability. */
 static bool esp8266_submit_send_target(
     const esp8266_handle_t *handle,
     uint32_t link,
+    bool datagram,
     esp8266_connection_handle_t *target
 )
 {
@@ -1641,22 +1646,35 @@ static bool esp8266_submit_send_target(
         if (connection->handle.link_id != link || connection->state != ESP8266_CONNECTION_OPEN) {
             continue;
         }
-        const bool tcp = connection->transport == ESP8266_TRANSPORT_TCP &&
-            (handle->config.features & ESP8266_FEATURE_TCP);
-        const bool tls = connection->transport == ESP8266_TRANSPORT_TLS &&
-            (handle->config.features & ESP8266_FEATURE_TLS);
-        const uint32_t capability = tcp ?
-            (connection->role == ESP8266_ROLE_SERVER_ACCEPTED ? ESP8266_FW_TCP_SERVER :
-             ESP8266_FW_TCP_CLIENT) : ESP8266_FW_TLS_CLIENT;
-        if (found || (!tcp && !tls) || connection->rx_data_lost ||
-            connection->handle.session_id != handle->session_id || !connection->handle.generation ||
-            (connection->role == ESP8266_ROLE_SERVER_ACCEPTED &&
-             !(handle->config.features & ESP8266_FEATURE_TCP_SERVER)) ||
-            (connection->role != ESP8266_ROLE_CLIENT &&
-             (!tcp || connection->role != ESP8266_ROLE_SERVER_ACCEPTED)) ||
-            (handle->firmware_caps.known & capability) != capability ||
-            (handle->firmware_caps.supported & capability) != capability) {
+        if (found || connection->rx_data_lost ||
+            connection->handle.session_id != handle->session_id || !connection->handle.generation) {
             return false;
+        }
+        if (datagram) {
+#if ESP8266_ENABLE_UDP
+            if (!esp8266_udp_qualified(handle, connection)) {
+                return false;
+            }
+#else
+            return false;
+#endif
+        } else {
+            const bool tcp = ESP8266_ENABLE_TCP && connection->transport == ESP8266_TRANSPORT_TCP &&
+                (handle->config.features & ESP8266_FEATURE_TCP);
+            const bool tls = ESP8266_ENABLE_TLS && connection->transport == ESP8266_TRANSPORT_TLS &&
+                (handle->config.features & ESP8266_FEATURE_TLS);
+            const uint32_t capability = tcp ?
+                (connection->role == ESP8266_ROLE_SERVER_ACCEPTED ? ESP8266_FW_TCP_SERVER :
+                 ESP8266_FW_TCP_CLIENT) : ESP8266_FW_TLS_CLIENT;
+            if ((!tcp && !tls) ||
+                (connection->role == ESP8266_ROLE_SERVER_ACCEPTED &&
+                 !(handle->config.features & ESP8266_FEATURE_TCP_SERVER)) ||
+                (connection->role != ESP8266_ROLE_CLIENT &&
+                 (!tcp || connection->role != ESP8266_ROLE_SERVER_ACCEPTED)) ||
+                (handle->firmware_caps.known & capability) != capability ||
+                (handle->firmware_caps.supported & capability) != capability) {
+                return false;
+            }
         }
         *target = connection->handle;
         found = true;
@@ -1669,6 +1687,7 @@ static bool esp8266_submit_send_valid(
     const esp8266_handle_t *handle,
     const esp8266_command_t *command,
     uint32_t length,
+    bool datagram,
     esp8266_connection_handle_t *target
 )
 {
@@ -1683,7 +1702,7 @@ static bool esp8266_submit_send_valid(
          ((handle->firmware_caps.known & multi) && (handle->firmware_caps.supported & multi))) &&
         esp8266_submit_rule_valid(handle, command, &request, "AT+CIPSEND") &&
         esp8266_submit_send_fields(handle, &command->command, length, &link) &&
-        esp8266_submit_send_target(handle, link, target);
+        esp8266_submit_send_target(handle, link, datagram, target);
 }
 #endif
 
@@ -1737,9 +1756,11 @@ static bool esp8266_submit_storage_valid(
 static esp8266_status_t esp8266_submit_prepare(
     const esp8266_handle_t *handle,
     const esp8266_command_t *command,
-    esp8266_transaction_context_t *next
+    esp8266_transaction_context_t *next,
+    bool datagram
 )
 {
+    (void)datagram;
     esp8266_status_t status = esp8266_submit_text_valid(handle, &command->command);
     if (status != ESP8266_OK) {
         return status;
@@ -1762,8 +1783,8 @@ static esp8266_status_t esp8266_submit_prepare(
             return ESP8266_ERROR_UNSUPPORTED;
         }
     } else {
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
-        if (!esp8266_submit_send_valid(handle, command, length, &next->target)) {
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
+        if (!esp8266_submit_send_valid(handle, command, length, datagram, &next->target)) {
             return ESP8266_ERROR_UNSUPPORTED;
         }
 #else
@@ -1878,7 +1899,7 @@ esp8266_status_t esp8266_submit(
         return status;
     }
     esp8266_transaction_context_t next = {0};
-    status = esp8266_submit_prepare(handle, command, &next);
+    status = esp8266_submit_prepare(handle, command, &next, false);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -2250,7 +2271,7 @@ esp8266_status_t esp8266_qualify_network(
         return ESP8266_ERROR_UNSUPPORTED;
     }
     esp8266_transaction_context_t next = {0};
-    status = esp8266_submit_prepare(h, &cmd, &next);
+    status = esp8266_submit_prepare(h, &cmd, &next, false);
     return status == ESP8266_OK ? esp8266_submit_admit(h, &next, id) : status;
 }
 
@@ -2328,10 +2349,11 @@ esp8266_status_t esp8266_set_receive_mode(
     return esp8266_net_set_mode(h, false, mode == ESP8266_RX_MODE_PASSIVE, id);
 }
 
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
-esp8266_status_t esp8266_send(
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
+/* Typed stream and datagram paths share admission, never destination override syntax. */
+static esp8266_status_t esp8266_net_send(
     esp8266_handle_t *h, const esp8266_connection_handle_t *connection,
-    const esp8266_send_request_t *request, esp8266_transaction_id_t *id)
+    const esp8266_send_request_t *request, esp8266_transaction_id_t *id, bool datagram)
 {
     if (!h || !connection || !request || !id) {
         return ESP8266_ERROR_INVALID_ARG;
@@ -2377,7 +2399,7 @@ esp8266_status_t esp8266_send(
     n += esp8266_net_decimal(text + n, length);
     cmd.command.length = n;
     esp8266_transaction_context_t next = {0};
-    status = esp8266_submit_prepare(h, &cmd, &next);
+    status = esp8266_submit_prepare(h, &cmd, &next, datagram);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -2386,6 +2408,30 @@ esp8266_status_t esp8266_send(
         return ESP8266_ERROR_CONNECTION_LOST;
     }
     return esp8266_submit_admit(h, &next, id);
+}
+#endif
+
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+esp8266_status_t esp8266_send(
+    esp8266_handle_t *h, const esp8266_connection_handle_t *connection,
+    const esp8266_send_request_t *request, esp8266_transaction_id_t *id)
+{
+    return esp8266_net_send(h, connection, request, id, false);
+}
+#endif
+
+#if ESP8266_ENABLE_UDP
+esp8266_status_t esp8266_send_datagram(
+    esp8266_handle_t *h, const esp8266_connection_handle_t *connection,
+    const esp8266_datagram_send_t *request, esp8266_transaction_id_t *id)
+{
+    if (!h || !connection || !request || !id) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (request->remote_valid) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    return esp8266_net_send(h, connection, &request->send, id, true);
 }
 #endif
 
@@ -2543,7 +2589,7 @@ static bool esp8266_terminal_wire_complete(const esp8266_transaction_context_t *
 /* A qualified SEND OK confirms the exact normal-mode send length, not peer delivery. */
 static bool esp8266_terminal_send_complete(const esp8266_transaction_context_t *t)
 {
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
     if (t->command.completion != ESP8266_COMPLETION_PROMPT_SEND ||
         t->state != ESP8266_TRANSACTION_WAIT_SEND_RESULT || !t->payload_offset) {
         return false;
@@ -2779,7 +2825,7 @@ static esp8266_status_t esp8266_urc_link(
         return esp8266_urc_table_unknown(handle);
     }
     esp8266_urc_close(handle, c, now);
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
     if (esp8266_urc_send_active(handle) &&
         handle->transaction.target.link_id == response->link_id) {
         return ESP8266_ERROR_CONNECTION_LOST;
@@ -5526,7 +5572,7 @@ static esp8266_status_t esp8266_ready_line(
         return ESP8266_PENDING;
     }
     esp8266_transaction_decision_t decision;
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
     if (t->command.completion == ESP8266_COMPLETION_PROMPT_SEND) {
         decision = esp8266_transaction_send_response(h, &response, now);
     } else
@@ -6276,7 +6322,7 @@ static esp8266_status_t esp8266_ready_execute(
     while (parsed < budget->max_rx_bytes &&
            h->parser.chunk_offset < h->parser.chunk_length) {
         bool prompt = false;
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
         prompt = esp8266_transaction_prompt_expected(h, now);
 #endif
         input.prompt_expected = prompt;
@@ -6349,7 +6395,7 @@ static esp8266_status_t esp8266_ready_execute(
         }
         if (token.kind == ESP8266_PARSE_LINE) {
             status = esp8266_ready_line(h, &token.bytes, now);
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
         } else if (token.kind == ESP8266_PARSE_PROMPT) {
             status = esp8266_transaction_prompt(h, now);
             if (status == ESP8266_OK) {
@@ -6399,7 +6445,7 @@ static esp8266_status_t esp8266_ready_execute(
     esp8266_io_tx_result_t tx;
     if (phase == ESP8266_TRANSACTION_COMMAND_TX) {
         tx = esp8266_transaction_command_step(h, now, budget->max_tx_bytes);
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
     } else if (phase == ESP8266_TRANSACTION_PAYLOAD_TX) {
         tx = esp8266_transaction_payload_step(h, now, budget->max_tx_bytes);
 #endif

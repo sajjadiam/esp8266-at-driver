@@ -66,13 +66,23 @@ static bool esp8266_transaction_rx_boundary(const esp8266_parser_context_t *p)
         p->chunk_offset == p->chunk_length;
 }
 
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
 /* Check the configured transport and its qualified firmware capability. */
 static bool esp8266_send_transport_valid(
     const esp8266_handle_t *handle,
     const esp8266_connection_t *connection
 )
 {
+#if ESP8266_ENABLE_UDP
+    if (connection->transport == ESP8266_TRANSPORT_UDP) {
+        const uint32_t cap = ESP8266_FW_UDP | ESP8266_FW_UDP_DATAGRAM | ESP8266_FW_ACTIVE_RX;
+        return connection->role == ESP8266_ROLE_DATAGRAM &&
+            (handle->config.features & ESP8266_FEATURE_UDP) &&
+            handle->network.rx_mode == ESP8266_RX_MODE_ACTIVE &&
+            (handle->firmware_caps.known & handle->firmware_caps.supported & cap) == cap &&
+            (handle->profile->capabilities.known & handle->profile->capabilities.supported & cap) == cap;
+    }
+#endif
     const bool tcp = ESP8266_ENABLE_TCP && connection->transport == ESP8266_TRANSPORT_TCP &&
         (handle->config.features & ESP8266_FEATURE_TCP);
     const bool tls = ESP8266_ENABLE_TLS && connection->transport == ESP8266_TRANSPORT_TLS &&
@@ -161,7 +171,7 @@ static bool esp8266_send_storage_valid(const esp8266_handle_t *h)
 /* Requalify the admitted normal-mode send and all captured connection identity. */
 static esp8266_status_t esp8266_send_check(const esp8266_handle_t *h)
 {
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
     const esp8266_transaction_context_t *t = &h->transaction;
     const esp8266_command_t *c = &t->command;
     if (c->completion != ESP8266_COMPLETION_PROMPT_SEND || !t->target.generation ||
@@ -296,7 +306,7 @@ esp8266_transaction_decision_t esp8266_transaction_response(
     return esp8266_transaction_decide(response->kind);
 }
 
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
 /* Shared send-phase qualification; the caller must observe RX faults first. */
 static esp8266_status_t esp8266_send_phase(
     const esp8266_handle_t *h,
@@ -517,4 +527,4 @@ esp8266_io_tx_result_t esp8266_transaction_payload_step(
     }
     return result;
 }
-#endif /* ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS */
+#endif /* ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP */

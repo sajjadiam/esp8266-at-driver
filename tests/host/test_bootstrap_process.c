@@ -38,6 +38,9 @@ typedef struct {
     uint8_t udp_rx[2][16];
     esp8266_datagram_t udp_descriptors[2][3];
     esp8266_rx_config_t udp_initial_rx[2];
+#if ESP8266_ENABLE_TX_COPY || ESP8266_ENABLE_TX_STREAM
+    uint8_t udp_tx[8];
+#endif
 #endif
 #if ESP8266_ENABLE_TCP && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
     uint8_t socket_rx[2][16];
@@ -73,7 +76,8 @@ static const char *const stems[] = {
     [ESP8266_CMD_CIPDINFO] = "AT+CIPDINFO",
     [ESP8266_CMD_CIPSTART] = "AT+CIPSTART",
     [ESP8266_CMD_CIPCLOSE] = "AT+CIPCLOSE",
-    [ESP8266_CMD_CIPRECVDATA] = "AT+CIPRECVDATA"
+    [ESP8266_CMD_CIPRECVDATA] = "AT+CIPRECVDATA",
+    [ESP8266_CMD_CIPSEND] = "AT+CIPSEND"
 #endif
 };
 static const uint8_t command[] = "AT\r\nAT+GMR\r\n";
@@ -101,7 +105,10 @@ static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COU
     [ESP8266_CMD_CIPRECVDATA][ESP8266_AT_SET] = {.supported = true,
         .required_capabilities = ESP8266_FW_PASSIVE_RX_TCP, .effects = ESP8266_AT_EFFECT_NETWORK},
     [ESP8266_CMD_CIPCLOSE][ESP8266_AT_EXECUTE] = {.supported = true,
-        .required_capabilities = ESP8266_FW_BASE_AT, .effects = ESP8266_AT_EFFECT_NETWORK}
+        .required_capabilities = ESP8266_FW_BASE_AT, .effects = ESP8266_AT_EFFECT_NETWORK},
+    [ESP8266_CMD_CIPSEND][ESP8266_AT_SET] = {.supported = true,
+        .required_capabilities = ESP8266_FW_BASE_AT | ESP8266_FW_NORMAL_MODE,
+        .effects = ESP8266_AT_EFFECT_NETWORK, .completion = ESP8266_COMPLETION_PROMPT_SEND}
 #endif
 };
 #endif
@@ -296,6 +303,7 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
         f->profile.capabilities.supported |= optional;
         f->profile.limits.max_connections = 2u;
         f->profile.limits.max_frame_length = 32u;
+        f->profile.limits.max_send_length = 8u;
     }
 #endif
 #endif
@@ -365,6 +373,15 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
         }
         config.network.initial_rx = f->udp_initial_rx;
         config.network.initial_rx_count = 2u;
+#if ESP8266_ENABLE_TX_COPY || ESP8266_ENABLE_TX_STREAM
+        config.workspace.tx_chunk = (esp8266_buffer_t){f->udp_tx, sizeof(f->udp_tx)};
+#if ESP8266_ENABLE_TX_COPY
+        config.features |= ESP8266_FEATURE_TX_COPY;
+#endif
+#if ESP8266_ENABLE_TX_STREAM
+        config.features |= ESP8266_FEATURE_TX_STREAM;
+#endif
+#endif
     }
 #endif
 #endif
@@ -1093,6 +1110,59 @@ static esp8266_transaction_result_t socket_result(fixture_t *f, size_t rx, size_
 
 #endif
 #if ESP8266_ENABLE_UDP
+#if ESP8266_ENABLE_TX_STREAM
+static esp8266_status_t udp_provider(void *context, uint32_t offset,
+                                      esp8266_buffer_t *destination, size_t *written)
+{
+    (void)context;
+    static const uint8_t bytes[] = "abc";
+    assert(offset < sizeof(bytes) - 1u);
+    const size_t remaining = sizeof(bytes) - 1u - (size_t)offset;
+    *written = destination->capacity < remaining ? destination->capacity : remaining;
+    memcpy(destination->data, bytes + (size_t)offset, *written);
+    return ESP8266_OK;
+}
+#endif
+
+static void udp_send_case(fixture_t *f, const esp8266_connection_handle_t *connection,
+                          bool multi, size_t rx, size_t tx, esp8266_tx_mode_t mode)
+{
+    uint8_t payload[] = "abc";
+    esp8266_datagram_send_t request = {
+        .send = {.payload = {payload, sizeof(payload) - 1u}, .tx_mode = mode}
+    };
+#if ESP8266_ENABLE_TX_STREAM
+    if (mode == ESP8266_TX_STREAM) {
+        request.send.payload = (esp8266_const_buffer_t){0};
+        request.send.provider = udp_provider;
+        request.send.stream_length = 3u;
+    }
+#endif
+    esp8266_transaction_id_t id = 99u;
+    request.remote_valid = true;
+    assert(esp8266_send_datagram(&f->h, connection, &request, &id) ==
+        ESP8266_ERROR_UNSUPPORTED && id == 99u);
+    request.remote_valid = false;
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+    assert(esp8266_send(&f->h, connection, &request.send, &id) ==
+        ESP8266_ERROR_UNSUPPORTED && id == 99u);
+#endif
+    socket_wire(f, multi ? "AT+CIPSEND=0,3\r\n" : "AT+CIPSEND=3\r\n", "OK\r\n>");
+    assert(esp8266_send_datagram(&f->h, connection, &request, &id) == ESP8266_PENDING);
+    if (mode == ESP8266_TX_COPY) {
+        memset(payload, 'z', sizeof(payload) - 1u);
+    }
+    for (size_t i = 0u; i < 100u && f->h.transaction.state != ESP8266_TRANSACTION_PAYLOAD_TX; ++i) {
+        assert(step(f, rx, tx, 0u) == ESP8266_PENDING);
+    }
+    assert(f->h.transaction.state == ESP8266_TRANSACTION_PAYLOAD_TX &&
+        !f->h.transaction.payload_offset);
+    socket_wire(f, "abc", "SEND OK\r\n");
+    const esp8266_transaction_result_t result = socket_result(f, rx, tx, id);
+    assert(result.status == ESP8266_OK && result.bytes_accepted == 3u &&
+        result.bytes_confirmed_valid && result.bytes_confirmed == 3u);
+}
+
 static void test_udp_lifecycle(void)
 {
     const esp8266_connect_request_t request = {
@@ -1137,6 +1207,13 @@ static void test_udp_lifecycle(void)
                 assert(f.links[0].transport == ESP8266_TRANSPORT_UDP &&
                        f.links[0].role == ESP8266_ROLE_DATAGRAM);
                 assert(f.h.firmware_caps.supported & ESP8266_FW_UDP_DATAGRAM);
+                udp_send_case(&f, &first, multi != 0u, rx, tx, ESP8266_TX_BORROWED);
+#if ESP8266_ENABLE_TX_COPY
+                udp_send_case(&f, &first, multi != 0u, rx, tx, ESP8266_TX_COPY);
+#endif
+#if ESP8266_ENABLE_TX_STREAM
+                udp_send_case(&f, &first, multi != 0u, rx, tx, ESP8266_TX_STREAM);
+#endif
                 enqueue_text(&f, multi ? "+IPD,0,0,\"192.0.2.9\",9000:" :
                     "+IPD,0,\"192.0.2.9\",9000:");
                 for (size_t i = 0u; i < 100u && !f.links[0].datagram_count; ++i) {
@@ -1159,6 +1236,10 @@ static void test_udp_lifecycle(void)
                 r = socket_result(&f, rx, tx, id);
                 assert(r.status == ESP8266_OK && r.connection.generation == 2u);
                 assert(esp8266_receive_datagram(&f.h, &first, &out) == ESP8266_ERROR_CONNECTION_LOST);
+                const esp8266_datagram_send_t stale = {
+                    .send = {.payload = {(const uint8_t *)"x", 1u}}
+                };
+                assert(esp8266_send_datagram(&f.h, &first, &stale, &id) == ESP8266_ERROR_CONNECTION_LOST);
             }
         }
     }

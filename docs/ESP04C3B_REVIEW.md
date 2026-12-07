@@ -1,0 +1,7 @@
+# ESP-04C3B — Fixed-peer UDP send
+
+Baseline c1555179ae6a89e8bb09cf505b2e15daea04984a. Implement the existing typed esp8266_send_datagram through the normal prompt/payload/send-result executor. Datagram sends require an open current UDP identity, active RX, matching profile and current UDP/UDP_DATAGRAM/ACTIVE_RX capability evidence. The profile attestation must cover one CIPSEND as one datagram for both TX and RX. Raw CIPSEND and typed stream send cannot admit UDP; endpoint override syntax is intentionally rejected. Nonzero fixed-length payload only, bounded by the profile's max_send_length; no segmentation or replay. SEND OK confirms local firmware acceptance, not delivery. Borrowed/copy/stream TX share ownership and timeout checks. The configuration guards include UDP-only send support, including retained target identity (ABI change when UDP-only).
+
+Extend real-bootstrap UDP lifecycle tests with fixed-length borrowed/copy/stream sends across single/multi links and partial RX/TX budgets; check wrong public API, destination override, stale generation and exact confirmed bytes. Copy input is mutated after admission. No new macro, allocation, or raw AT dependency. CI and hardware validation remain required; default profiles are not promoted to UDP_DATAGRAM by this commit.
+
+Reference: ESP8266 ESP-AT v2.2 TCP/IP AT Commands https://docs.espressif.com/projects/esp-at/en/release-v2.2.0.0_esp8266/AT_Command_Set/TCP-IP_AT_Commands.html

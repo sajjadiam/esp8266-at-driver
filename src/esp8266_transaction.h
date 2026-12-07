@@ -25,7 +25,7 @@ typedef struct {
  * @details Accounts accepted bytes even on UART error. Preserves overall deadline,
  *     exposure and quiescence. Never offers bytes after cancellation or expiry.
  *     Retained RX or incomplete framing defers TX; caller drains/guards RX first.
- * @warning PROMPT_SEND is supported only with a requalified TCP/TLS target. Caller must immediately
+ * @warning PROMPT_SEND requires a requalified TCP/TLS or fixed-peer UDP target. Caller must immediately
  *     handle errors other than BUSY/NO_DATA; no automatic retry after errors.
  *     Check time and faults again after callback before further protocol work.
  */
@@ -52,7 +52,7 @@ esp8266_transaction_decision_t esp8266_transaction_response(
     esp8266_time_t now
 );
 
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
 /**
  * @brief Qualify one fresh classified line during a normal-mode send.
  * @param[in,out] handle Current READY session with reserved mailbox.
