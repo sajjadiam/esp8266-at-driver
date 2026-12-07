@@ -84,7 +84,9 @@ static const char *const stems[] = {
     [ESP8266_CMD_CIPAP] = "AT+CIPAP",
     [ESP8266_CMD_CIPSTAMAC] = "AT+CIPSTAMAC",
     [ESP8266_CMD_CIPAPMAC] = "AT+CIPAPMAC",
-    [ESP8266_CMD_CWDHCPS] = "AT+CWDHCPS"
+    [ESP8266_CMD_CWDHCPS] = "AT+CWDHCPS",
+    [ESP8266_CMD_CWHOSTNAME] = "AT+CWHOSTNAME",
+    [ESP8266_CMD_CIPDNS] = "AT+CIPDNS"
 #endif
 #if ESP8266_ENABLE_NETWORK
     , [ESP8266_CMD_CIPMUX] = "AT+CIPMUX",
@@ -137,7 +139,15 @@ static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COU
         .required_capabilities = ESP8266_FW_WIFI_AP},
     [ESP8266_CMD_CWDHCPS][ESP8266_AT_SET] = {.supported = true,
         .required_capabilities = ESP8266_FW_WIFI_AP,
-        .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK}
+        .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK},
+    [ESP8266_CMD_CWHOSTNAME][ESP8266_AT_SET] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_STA, .effects = ESP8266_AT_EFFECT_WIFI},
+    [ESP8266_CMD_CWHOSTNAME][ESP8266_AT_QUERY] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_STA},
+    [ESP8266_CMD_CIPDNS][ESP8266_AT_SET] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_STA, .effects = ESP8266_AT_EFFECT_NETWORK},
+    [ESP8266_CMD_CIPDNS][ESP8266_AT_QUERY] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_STA}
 #endif
 #if ESP8266_ENABLE_NETWORK
     , [ESP8266_CMD_CIPMUX][ESP8266_AT_QUERY] = {.supported = true,
@@ -342,7 +352,7 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
 #if ESP8266_ENABLE_WIFI
     if (owner == 8u) {
         const uint32_t optional = ESP8266_FW_PERSISTENCE | ESP8266_FW_WIFI_STA |
-            ESP8266_FW_WIFI_SCAN | ESP8266_FW_WIFI_AP | ESP8266_FW_WIFI_STA_AP;
+            ESP8266_FW_WIFI_SCAN | ESP8266_FW_WIFI_AP | ESP8266_FW_WIFI_STA_AP | ESP8266_FW_DNS;
         f->profile.capabilities.known |= optional;
         f->profile.capabilities.supported |= optional;
     }
@@ -389,6 +399,9 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
         config.features |= ESP8266_FEATURE_WIFI;
 #if ESP8266_ENABLE_WIFI_STA
         config.features |= ESP8266_FEATURE_WIFI_STA;
+#if ESP8266_ENABLE_DNS
+        config.features |= ESP8266_FEATURE_DNS;
+#endif
 #endif
 #if ESP8266_ENABLE_WIFI_SCAN
         config.features |= ESP8266_FEATURE_WIFI_SCAN;
@@ -1044,6 +1057,81 @@ static void wifi_wire(fixture_t *f, const char *wire, const char *reply)
 }
 
 #if ESP8266_ENABLE_WIFI_STA
+static void wifi_hostname_case(fixture_t *f, size_t rx, size_t tx)
+{
+    esp8266_transaction_id_t id = 99u;
+    static const char *const invalid[] = {"", "-host", "host-", "a.b", "a_b", "a\r", "a,b",
+        "123456789012345678901234567890123"};
+    for (size_t i = 0u; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        const esp8266_const_buffer_t name = {(const uint8_t *)invalid[i], strlen(invalid[i])};
+        assert(esp8266_wifi_set_hostname(&f->h, &name, &id) == ESP8266_ERROR_INVALID_ARG && id == 99u);
+    }
+    uint8_t bytes[] = "esp-node-01";
+    const esp8266_const_buffer_t name = {bytes, sizeof(bytes) - 1u};
+    wifi_wire(f, "AT+CWHOSTNAME=\"esp-node-01\"\r\n", "OK\r\n");
+    assert(esp8266_wifi_set_hostname(&f->h, &name, &id) == ESP8266_PENDING);
+    memset(bytes, 'x', sizeof(bytes) - 1u);
+    esp8266_transaction_result_t r = wifi_result(f, rx, tx, id);
+    assert(r.status == ESP8266_OK && !r.hostname_valid);
+    wifi_wire(f, "AT+CWHOSTNAME?\r\n", "+CWHOSTNAME:esp-node-01\r\nOK\r\n");
+    assert(esp8266_wifi_query_hostname(&f->h, &id) == ESP8266_PENDING);
+    r = wifi_result(f, rx, tx, id);
+    assert(r.status == ESP8266_OK && r.hostname_valid && r.hostname.length == 11u &&
+        !memcmp(r.hostname.bytes, "esp-node-01", 11u));
+    wifi_wire(f, "AT+CWHOSTNAME?\r\n", "+CWHOSTNAME:\"esp-node-01\"\r\nERROR\r\n");
+    assert(esp8266_wifi_query_hostname(&f->h, &id) == ESP8266_PENDING);
+    r = wifi_result(f, rx, tx, id);
+    assert(r.status == ESP8266_ERROR_FIRMWARE && !r.hostname_valid);
+}
+
+#if ESP8266_ENABLE_DNS
+static void wifi_dns_case(fixture_t *f, size_t rx, size_t tx)
+{
+    const esp8266_dns_config_t config = {
+        .manual = true, .server_count = 3u,
+        .servers = {{{192u, 0u, 2u, 1u}}, {{198u, 51u, 100u, 2u}}, {{203u, 0u, 113u, 3u}}}
+    };
+    esp8266_transaction_id_t id = 99u;
+    for (unsigned int i = 0u; i < 6u; ++i) {
+        esp8266_dns_config_t bad = config;
+        switch (i) {
+        case 0u: bad.server_count = 0u; break;
+        case 1u: bad.server_count = 4u; break;
+        case 2u: bad.manual = false; break;
+        case 3u: bad.servers[1] = bad.servers[0]; break;
+        case 4u: bad.servers[0].bytes[0] = 224u; break;
+        default: bad.servers[0].bytes[0] = 0u; break;
+        }
+        assert(esp8266_wifi_configure_dns(&f->h, &bad, &id) == ESP8266_ERROR_INVALID_ARG && id == 99u);
+    }
+    const uint32_t caps = f->profile.capabilities.known;
+    f->profile.capabilities.known &= ~ESP8266_FW_DNS;
+    assert(esp8266_wifi_configure_dns(&f->h, &config, &id) == ESP8266_ERROR_UNSUPPORTED && id == 99u);
+    f->profile.capabilities.known = caps;
+    wifi_wire(f, "AT+CIPDNS=1,\"192.0.2.1\",\"198.51.100.2\",\"203.0.113.3\"\r\n", "OK\r\n");
+    assert(esp8266_wifi_configure_dns(&f->h, &config, &id) == ESP8266_PENDING);
+    esp8266_transaction_result_t r = wifi_result(f, rx, tx, id);
+    assert(r.status == ESP8266_OK && !r.dns_valid && (f->h.firmware_caps.supported & ESP8266_FW_DNS));
+    wifi_wire(f, "AT+CIPDNS?\r\n", "+CIPDNS:1,\"192.0.2.1\",\"198.51.100.2\",\"203.0.113.3\"\r\nOK\r\n");
+    assert(esp8266_wifi_query_dns(&f->h, &id) == ESP8266_PENDING);
+    r = wifi_result(f, rx, tx, id);
+    assert(r.status == ESP8266_OK && r.dns_valid && r.dns.manual &&
+        r.dns.server_count == 3u && r.dns.servers[2].bytes[3] == 3u);
+    const esp8266_dns_config_t automatic = {0};
+    wifi_wire(f, "AT+CIPDNS=0\r\n", "OK\r\n");
+    assert(esp8266_wifi_configure_dns(&f->h, &automatic, &id) == ESP8266_PENDING);
+    assert(esp8266_cancel(&f->h, id) == ESP8266_PENDING);
+    r = wifi_result(f, rx, tx, id);
+    assert(r.outcome == ESP8266_OUTCOME_NOT_EXECUTED && !r.dns_valid && !f->written);
+    assert(esp8266_wifi_configure_dns(&f->h, &automatic, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK);
+    wifi_wire(f, "AT+CIPDNS?\r\n", "+CIPDNS:0,\"192.0.2.1\"\r\nOK\r\n");
+    assert(esp8266_wifi_query_dns(&f->h, &id) == ESP8266_PENDING);
+    r = wifi_result(f, rx, tx, id);
+    assert(r.status == ESP8266_OK && r.dns_valid && !r.dns.manual && r.dns.server_count == 1u);
+}
+#endif
+
 static void wifi_sta_query_case(fixture_t *f, size_t rx, size_t tx)
 {
     esp8266_transaction_id_t id = 99u;
@@ -1392,6 +1480,10 @@ static void test_wifi_mode(void)
             wifi_join_case(&f, rx, tx);
             wifi_ipv4_case(&f, rx, tx);
             wifi_sta_query_case(&f, rx, tx);
+            wifi_hostname_case(&f, rx, tx);
+#if ESP8266_ENABLE_DNS
+            wifi_dns_case(&f, rx, tx);
+#endif
 #if ESP8266_ENABLE_WIFI_SCAN
             wifi_scan_case(&f, rx, tx);
 #endif

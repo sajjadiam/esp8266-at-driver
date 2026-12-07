@@ -177,7 +177,7 @@ for cc in gcc clang; do
 done
 # Wi-Fi-only typed API must not depend on either CUSTOM_AT or network.
 for cc in gcc clang; do
-    defs='-DESP8266_ENABLE_TCP=0 -DESP8266_ENABLE_CUSTOM_AT=0 -DESP8266_ENABLE_WIFI_SCAN=1'
+    defs='-DESP8266_ENABLE_TCP=0 -DESP8266_ENABLE_CUSTOM_AT=0 -DESP8266_ENABLE_WIFI_SCAN=1 -DESP8266_ENABLE_DNS=1'
     build_core
     printf '%s wifi_typed bootstrap_process: ' "$cc"
     "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_bootstrap_process.c -o "$build/test"

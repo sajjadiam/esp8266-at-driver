@@ -541,6 +541,21 @@ typedef struct {
     esp8266_static_ipv4_config_t static_ip; /**< Static values. */
     esp8266_ip_mode_t mode; /**< Assignment mode. */
 } esp8266_station_ipv4_config_t;
+#if ESP8266_ENABLE_WIFI_STA
+/** @brief Station hostname, length-delimited (no NUL required). */
+typedef struct {
+    uint8_t bytes[32]; /**< Hostname octets. */
+    size_t length; /**< Valid octets. */
+} esp8266_hostname_t;
+#if ESP8266_ENABLE_DNS
+/** @brief IPv4 DNS policy or observed DNS servers. */
+typedef struct {
+    esp8266_ipv4_t servers[3]; /**< Explicit or observed server addresses. */
+    size_t server_count; /**< Number of addresses, 0..3. */
+    bool manual; /**< Manual configuration selected. */
+} esp8266_dns_config_t;
+#endif
+#endif
 /** @brief SoftAP DHCP configuration. */
 typedef struct {
     esp8266_ipv4_t start_address; /**< First lease address. */
@@ -806,6 +821,14 @@ typedef struct {
     esp8266_wifi_mode_t interface_mode; /**< STATION or SOFTAP for valid query data. */
     bool interface_ipv4_valid; /**< IPv4 result belongs to this completed query. */
     bool interface_mac_valid; /**< MAC result belongs to this completed query. */
+#endif
+#if ESP8266_ENABLE_WIFI_STA
+    esp8266_hostname_t hostname; /**< Observed station hostname. */
+    bool hostname_valid; /**< Valid only on successful hostname query. */
+#if ESP8266_ENABLE_DNS
+    esp8266_dns_config_t dns; /**< Observed DNS policy and addresses. */
+    bool dns_valid; /**< Valid only on successful DNS query. */
+#endif
 #endif
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
     esp8266_connection_handle_t connection; /**< New socket identity if valid. */
@@ -1218,6 +1241,11 @@ typedef struct {
 #if ESP8266_ENABLE_WIFI_STA
     uint8_t wifi_evidence; /**< Ordered association and IPv4 evidence. */
     bool wifi_error_seen; /**< One CWJAP failure detail. */
+    esp8266_hostname_t hostname_candidate; /**< Staged hostname response. */
+#if ESP8266_ENABLE_DNS
+    esp8266_dns_config_t dns_candidate; /**< Staged DNS response. */
+    bool dns_seen; /**< Exactly one DNS response. */
+#endif
 #endif
 #endif
 #if ESP8266_ENABLE_NETWORK
@@ -1897,6 +1925,35 @@ esp8266_status_t esp8266_wifi_qualify_sta_ipv4(
 esp8266_status_t esp8266_wifi_query_sta_mac(
     esp8266_handle_t *handle, esp8266_transaction_id_t *transaction_id);
 
+/** @brief Set volatile station hostname (1..32 ASCII letters/digits/hyphens).
+ * @details No leading/trailing hyphen; no automatic reconnect or DHCP renewal.
+ *     Requires current station-capable mode and existing Wi-Fi admission guards.
+ */
+esp8266_status_t esp8266_wifi_set_hostname(
+    esp8266_handle_t *handle, const esp8266_const_buffer_t *name,
+    esp8266_transaction_id_t *transaction_id);
+
+/** @brief Query hostname; inspect hostname_valid and hostname in terminal result. */
+esp8266_status_t esp8266_wifi_query_hostname(
+    esp8266_handle_t *handle, esp8266_transaction_id_t *transaction_id);
+
+#if ESP8266_ENABLE_DNS
+/** @brief Configure IPv4 DNS policy for the device resolver.
+ * @details Manual requires 1..3 distinct unicast IPv4 addresses; auto requires
+ *     zero addresses. Requires STA and DNS features, profile attestation and
+ *     SYSSTORE=0. Omitted manual slots are firmware-defined. No implicit DHCP
+ *     renewal; OK does not prove DNS reachability or future server selection.
+ */
+esp8266_status_t esp8266_wifi_configure_dns(
+    esp8266_handle_t *handle, const esp8266_dns_config_t *config,
+    esp8266_transaction_id_t *transaction_id);
+
+/** @brief Query IPv4 DNS policy; inspect dns_valid and dns in terminal result.
+ * @details Auto policy can report addresses; IPv6 or malformed response faults.
+ */
+esp8266_status_t esp8266_wifi_query_dns(
+    esp8266_handle_t *handle, esp8266_transaction_id_t *transaction_id);
+#endif
 #endif
 #if ESP8266_ENABLE_WIFI_AP
 /**
