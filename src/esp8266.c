@@ -1756,7 +1756,9 @@ static bool esp8266_submit_storage_valid(
 enum {
     ESP8266_WIFI_OBS_NONE = 0,
     ESP8266_WIFI_OBS_VOLATILE,
-    ESP8266_WIFI_OBS_MODE
+    ESP8266_WIFI_OBS_MODE,
+    ESP8266_WIFI_OBS_JOIN,
+    ESP8266_WIFI_OBS_LEAVE
 };
 #endif
 
@@ -1962,6 +1964,15 @@ static esp8266_status_t esp8266_wifi_admit(
             return ESP8266_ERROR_BUSY;
         }
 #endif
+        if (observation == ESP8266_WIFI_OBS_JOIN || observation == ESP8266_WIFI_OBS_LEAVE) {
+            if (!(h->config.features & ESP8266_FEATURE_WIFI_STA)) {
+                return ESP8266_ERROR_UNSUPPORTED;
+            }
+            if (h->wifi.mode != ESP8266_WIFI_MODE_STATION &&
+                h->wifi.mode != ESP8266_WIFI_MODE_STA_AP) {
+                return ESP8266_ERROR_INVALID_STATE;
+            }
+        }
         const uint32_t capability = mode == ESP8266_WIFI_MODE_STATION ? ESP8266_FW_WIFI_STA :
             mode == ESP8266_WIFI_MODE_SOFTAP ? ESP8266_FW_WIFI_AP :
             mode == ESP8266_WIFI_MODE_STA_AP ? ESP8266_FW_WIFI_STA | ESP8266_FW_WIFI_AP |
@@ -1970,9 +1981,13 @@ static esp8266_status_t esp8266_wifi_admit(
             return ESP8266_ERROR_UNSUPPORTED;
         }
     }
-    const esp8266_command_request_t rule = {.id = command, .type = ESP8266_AT_SET};
-    if (!esp8266_submit_rule_valid(h, &cmd, &rule,
-        command == ESP8266_CMD_SYSSTORE ? "AT+SYSSTORE" : "AT+CWMODE")) {
+    const esp8266_command_request_t rule = {
+        .id = command, .type = command == ESP8266_CMD_CWQAP ? ESP8266_AT_EXECUTE : ESP8266_AT_SET
+    };
+    const char *stem = command == ESP8266_CMD_SYSSTORE ? "AT+SYSSTORE" :
+        command == ESP8266_CMD_CWJAP ? "AT+CWJAP" :
+        command == ESP8266_CMD_CWQAP ? "AT+CWQAP" : "AT+CWMODE";
+    if (!esp8266_submit_rule_valid(h, &cmd, &rule, stem)) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
     esp8266_transaction_context_t next = {
@@ -2023,6 +2038,97 @@ esp8266_status_t esp8266_wifi_set_mode(
         ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
         ESP8266_WIFI_OBS_MODE, mode, id);
 }
+
+#if ESP8266_ENABLE_WIFI_STA
+/* Volatile byte stores keep credential erasure observable to the C implementation. */
+static void esp8266_wifi_erase(uint8_t *data, size_t length)
+{
+    volatile uint8_t *p = data;
+    for (size_t i = 0u; i < length; ++i) {
+        p[i] = 0u;
+    }
+}
+
+static bool esp8266_wifi_credential(const esp8266_const_buffer_t *s, size_t maximum,
+                                    bool ascii, bool empty)
+{
+    if ((!s->length && !empty) || s->length > maximum || (s->length && !s->data)) {
+        return false;
+    }
+    for (size_t i = 0u; i < s->length; ++i) {
+        const uint8_t b = s->data[i];
+        if (b < 0x20u || b == 0x7fu || (ascii && b > 0x7eu)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Caller proves the worst-case doubled length before encoding. */
+static size_t esp8266_wifi_quote(uint8_t *text, const esp8266_const_buffer_t *s)
+{
+    size_t n = 0u;
+    text[n++] = '"';
+    for (size_t i = 0u; i < s->length; ++i) {
+        const uint8_t b = s->data[i];
+        if (b == '"' || b == ',' || b == '\\') {
+            text[n++] = '\\';
+        }
+        text[n++] = b;
+    }
+    text[n++] = '"';
+    return n;
+}
+
+esp8266_status_t esp8266_wifi_join(
+    esp8266_handle_t *h, const esp8266_station_config_t *config,
+    esp8266_transaction_id_t *id)
+{
+    if (!h || !config || !id ||
+        !esp8266_wifi_credential(&config->ssid, 32u, false, false) ||
+        !esp8266_wifi_credential(&config->password, 64u, true, true)) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (h->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    /* Maximum 192 escaped bytes + quotes, separators, MAC and NUL. */
+    uint8_t text[228];
+    size_t n = sizeof("AT+CWJAP=") - 1u;
+    esp8266_build_copy(text, (const uint8_t *)"AT+CWJAP=", n);
+    n += esp8266_wifi_quote(text + n, &config->ssid);
+    text[n++] = ',';
+    n += esp8266_wifi_quote(text + n, &config->password);
+    if (config->use_bssid) {
+        static const char hex[] = "0123456789abcdef";
+        text[n++] = ',';
+        text[n++] = '"';
+        for (size_t i = 0u; i < sizeof(config->bssid.bytes); ++i) {
+            const uint8_t b = config->bssid.bytes[i];
+            if (i) {
+                text[n++] = ':';
+            }
+            text[n++] = (uint8_t)hex[b >> 4];
+            text[n++] = (uint8_t)hex[b & 0x0fu];
+        }
+        text[n++] = '"';
+    }
+    text[n] = 0u;
+    const esp8266_status_t status = esp8266_wifi_admit(h, (const char *)text,
+        ESP8266_CMD_CWJAP, ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
+        ESP8266_WIFI_OBS_JOIN, ESP8266_WIFI_MODE_STATION, id);
+    esp8266_wifi_erase(text, sizeof(text));
+    return status;
+}
+
+esp8266_status_t esp8266_wifi_leave(
+    esp8266_handle_t *h, esp8266_transaction_id_t *id)
+{
+    return esp8266_wifi_admit(h, "AT+CWQAP", ESP8266_CMD_CWQAP,
+        ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
+        ESP8266_WIFI_OBS_LEAVE, ESP8266_WIFI_MODE_STATION, id);
+}
+#endif
 #endif
 #endif
 
@@ -3228,6 +3334,15 @@ static void esp8266_wifi_publish(esp8266_handle_t *h, const esp8266_transaction_
         h->network.table_valid = false;
 #endif
     }
+    if (t->wifi_observation == ESP8266_WIFI_OBS_JOIN ||
+        t->wifi_observation == ESP8266_WIFI_OBS_LEAVE) {
+        h->wifi.station = outcome != ESP8266_OUTCOME_SUCCEEDED ? ESP8266_WIFI_STATE_UNKNOWN :
+            t->wifi_observation == ESP8266_WIFI_OBS_JOIN ? ESP8266_WIFI_STATE_GOT_IP :
+            ESP8266_WIFI_STATE_DISCONNECTED;
+#if ESP8266_ENABLE_NETWORK
+        h->network.table_valid = false;
+#endif
+    }
     if (outcome == ESP8266_OUTCOME_UNKNOWN) {
         h->wifi.volatile_config = false;
     }
@@ -3281,6 +3396,24 @@ esp8266_status_t esp8266_transaction_publish(
     if (t->wifi_observation) {
         esp8266_wifi_publish(handle, t, decision->outcome);
     }
+#if ESP8266_ENABLE_WIFI_STA
+    if (t->wifi_observation == ESP8266_WIFI_OBS_JOIN) {
+        const esp8266_workspace_t *w = &handle->config.workspace;
+        /* Port write_tx copy-accepts; it must not retain this source pointer. */
+        esp8266_wifi_erase(w->command.data, w->command.capacity);
+        esp8266_wifi_erase(w->line.data, w->line.capacity);
+        /* Preserve unread bytes on a live session; erase discarded/consumed storage. */
+        if (decision->outcome == ESP8266_OUTCOME_UNKNOWN ||
+            handle->parser.chunk_offset > handle->parser.chunk_length ||
+            handle->parser.chunk_length > w->rx_chunk.capacity) {
+            esp8266_wifi_erase(w->rx_chunk.data, w->rx_chunk.capacity);
+        } else {
+            esp8266_wifi_erase(w->rx_chunk.data, handle->parser.chunk_offset);
+            esp8266_wifi_erase(w->rx_chunk.data + handle->parser.chunk_length,
+                w->rx_chunk.capacity - handle->parser.chunk_length);
+        }
+    }
+#endif
 #endif
     if (decision->outcome == ESP8266_OUTCOME_UNKNOWN ||
         decision->status == ESP8266_ERROR_SEND_FAILED) {
@@ -5708,6 +5841,24 @@ static esp8266_status_t esp8266_ready_line(
         return ESP8266_PENDING;
     }
 #endif
+#if ESP8266_ENABLE_WIFI_STA
+    esp8266_transaction_context_t *wifi = &h->transaction;
+    if (h->terminal.state == ESP8266_MAILBOX_RESERVED &&
+        (wifi->wifi_observation == ESP8266_WIFI_OBS_JOIN ||
+         wifi->wifi_observation == ESP8266_WIFI_OBS_LEAVE) &&
+        wifi->state == ESP8266_TRANSACTION_WAIT_RESPONSE) {
+        if (response.kind == ESP8266_RESPONSE_WIFI_DISCONNECT) {
+            wifi->wifi_evidence = 0u;
+        } else if (response.kind == ESP8266_RESPONSE_WIFI_CONNECTED) {
+            wifi->wifi_evidence = 1u;
+        } else if (response.kind == ESP8266_RESPONSE_WIFI_GOT_IP) {
+            if (wifi->wifi_observation == ESP8266_WIFI_OBS_JOIN && wifi->wifi_evidence != 1u) {
+                return ESP8266_ERROR_PROTOCOL;
+            }
+            wifi->wifi_evidence = 2u;
+        }
+    }
+#endif
     const esp8266_status_t urc = esp8266_urc_dispatch(h, &response, now);
     if (urc != ESP8266_ERROR_NO_DATA) {
 #if ESP8266_ENABLE_NETWORK
@@ -5760,6 +5911,17 @@ static esp8266_status_t esp8266_ready_line(
             }
 #if ESP8266_ENABLE_WIFI
             if (t->wifi_observation) {
+#if ESP8266_ENABLE_WIFI_STA
+                /* Documented CWJAP failure detail precedes ERROR; never store credentials. */
+                if (t->wifi_observation == ESP8266_WIFI_OBS_JOIN && !t->wifi_error_seen &&
+                    line->length == 8u && line->data[7] >= '0' && line->data[7] <= '9') {
+                    const esp8266_const_buffer_t prefix = {line->data, 7u};
+                    if (esp8266_submit_equals(&prefix, "+CWJAP:")) {
+                        t->wifi_error_seen = true;
+                        return ESP8266_PENDING;
+                    }
+                }
+#endif
                 return ESP8266_ERROR_PROTOCOL;
             }
 #endif
@@ -5776,6 +5938,14 @@ static esp8266_status_t esp8266_ready_line(
     if (decision.outcome == ESP8266_OUTCOME_UNKNOWN) {
         return decision.status;
     }
+#if ESP8266_ENABLE_WIFI_STA
+    if (decision.outcome == ESP8266_OUTCOME_SUCCEEDED &&
+        ((t->wifi_observation == ESP8266_WIFI_OBS_JOIN &&
+          (t->wifi_evidence != 2u || t->wifi_error_seen)) ||
+         (t->wifi_observation == ESP8266_WIFI_OBS_LEAVE && t->wifi_evidence))) {
+        return ESP8266_ERROR_PROTOCOL;
+    }
+#endif
 #if ESP8266_ENABLE_NETWORK
     if (decision.outcome == ESP8266_OUTCOME_SUCCEEDED &&
         ((t->network_observation == ESP8266_NET_OBS_MUX ||

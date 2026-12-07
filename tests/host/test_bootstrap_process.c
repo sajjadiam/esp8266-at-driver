@@ -73,7 +73,9 @@ static const char *const stems[] = {
     [ESP8266_CMD_AT] = "AT", [ESP8266_CMD_GMR] = "AT+GMR"
 #if ESP8266_ENABLE_WIFI
     , [ESP8266_CMD_SYSSTORE] = "AT+SYSSTORE",
-    [ESP8266_CMD_CWMODE] = "AT+CWMODE"
+    [ESP8266_CMD_CWMODE] = "AT+CWMODE",
+    [ESP8266_CMD_CWJAP] = "AT+CWJAP",
+    [ESP8266_CMD_CWQAP] = "AT+CWQAP"
 #endif
 #if ESP8266_ENABLE_NETWORK
     , [ESP8266_CMD_CIPMUX] = "AT+CIPMUX",
@@ -96,6 +98,12 @@ static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COU
         .required_capabilities = ESP8266_FW_BASE_AT, .effects = ESP8266_AT_EFFECT_PERSISTENT},
     [ESP8266_CMD_CWMODE][ESP8266_AT_SET] = {.supported = true,
         .required_capabilities = ESP8266_FW_BASE_AT,
+        .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK},
+    [ESP8266_CMD_CWJAP][ESP8266_AT_SET] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_STA,
+        .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK},
+    [ESP8266_CMD_CWQAP][ESP8266_AT_EXECUTE] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_STA,
         .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK}
 #endif
 #if ESP8266_ENABLE_NETWORK
@@ -995,6 +1003,42 @@ static void wifi_wire(fixture_t *f, const char *wire, const char *reply)
     f->written = f->read_offset = f->read_length = 0u;
 }
 
+#if ESP8266_ENABLE_WIFI_STA
+static void wifi_join_case(fixture_t *f, size_t rx, size_t tx)
+{
+    uint8_t ssid[] = {'a', ',', '"', '\\'};
+    uint8_t password[] = "12345678";
+    const esp8266_station_config_t config = {
+        .ssid = {ssid, sizeof(ssid)}, .password = {password, sizeof(password) - 1u},
+        .bssid = {{0x02u, 0x01u, 0x02u, 0x03u, 0x04u, 0x05u}}, .use_bssid = true
+    };
+    const char *wire = "AT+CWJAP=\"a\\,\\\"\\\\\",\"12345678\",\"02:01:02:03:04:05\"\r\n";
+    esp8266_transaction_id_t id = 99u;
+    esp8266_station_config_t bad = config;
+    bad.ssid = (esp8266_const_buffer_t){(const uint8_t *)"a\r", 2u};
+    assert(esp8266_wifi_join(&f->h, &bad, &id) == ESP8266_ERROR_INVALID_ARG && id == 99u);
+    wifi_wire(f, wire, "+CWJAP:2\r\nERROR\r\n");
+    assert(esp8266_wifi_join(&f->h, &config, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_ERROR_FIRMWARE);
+    assert(f->h.wifi.station == ESP8266_WIFI_STATE_UNKNOWN);
+    for (size_t i = 0u; i < sizeof(f->identity); ++i) {
+        assert(!f->identity[i]);
+    }
+    wifi_wire(f, wire, "WIFI CONNECTED\r\nWIFI GOT IP\r\nOK\r\n");
+    assert(esp8266_wifi_join(&f->h, &config, &id) == ESP8266_PENDING);
+    memset(password, 'x', sizeof(password) - 1u);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK);
+    assert(f->h.wifi.station == ESP8266_WIFI_STATE_GOT_IP);
+    for (size_t i = 0u; i < sizeof(f->identity); ++i) {
+        assert(!f->identity[i]);
+    }
+    wifi_wire(f, "AT+CWQAP\r\n", "WIFI DISCONNECT\r\nOK\r\n");
+    assert(esp8266_wifi_leave(&f->h, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK);
+    assert(f->h.wifi.station == ESP8266_WIFI_STATE_DISCONNECTED);
+}
+#endif
+
 static void test_wifi_mode(void)
 {
     for (size_t rx = 1u; rx <= 4u; ++rx) {
@@ -1023,6 +1067,7 @@ static void test_wifi_mode(void)
             assert(wifi_result(&f, rx, tx, id).status == ESP8266_OK);
             assert(f.h.wifi.mode == ESP8266_WIFI_MODE_STATION);
             assert(f.h.firmware_caps.supported & ESP8266_FW_WIFI_STA);
+            wifi_join_case(&f, rx, tx);
 #endif
             wifi_wire(&f, "AT+CWMODE=0\r\n", "OK\r\n");
             assert(esp8266_wifi_set_mode(&f.h, ESP8266_WIFI_MODE_DISABLED, &id) == ESP8266_PENDING);

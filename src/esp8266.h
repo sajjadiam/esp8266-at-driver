@@ -1190,6 +1190,10 @@ typedef struct {
 #if ESP8266_ENABLE_WIFI
     uint8_t wifi_observation; /**< Typed Wi-Fi command kind, zero if none. */
     esp8266_wifi_mode_t wifi_mode; /**< Candidate mode; publish only after terminal OK. */
+#if ESP8266_ENABLE_WIFI_STA
+    uint8_t wifi_evidence; /**< Ordered association and IPv4 evidence. */
+    bool wifi_error_seen; /**< One CWJAP failure detail. */
+#endif
 #endif
 #if ESP8266_ENABLE_NETWORK
     uint8_t network_observation; /**< Exact qualified network command kind, zero if none. */
@@ -1788,6 +1792,11 @@ esp8266_status_t esp8266_wifi_set_mode(
  *
  * @details No automatic persistent writes; profile validates and escapes credentials.
  *     Reject any credential that cannot be represented losslessly in the selected grammar.
+ *     Requires volatile policy and known station-capable mode; SSID 1..32 bytes,
+ *     password 0..64 printable ASCII bytes. CONNECTED, GOT IP and OK required.
+ *     Driver-owned command staging is erased on terminal publication. Caller
+ *     owns erasure of original credentials and port/firmware copies.
+ *     Configure command/overall deadlines for the firmware's association timeout.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] config Join inputs copied into command staging.
  * @param[out] transaction_id Accepted ID; unchanged on rejection.
@@ -1803,7 +1812,9 @@ esp8266_status_t esp8266_wifi_join(
 /**
  * @brief Requests station disconnection.
  *
- * @details Does not stop SoftAP implicitly.
+ * @details Does not stop SoftAP implicitly. Requires volatile policy and known
+ *     station-capable mode. Join/leave reject previously used socket slots and
+ *     invalidate the socket census after execution.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[out] transaction_id Accepted ID; unchanged on rejection.
  * @return ESP8266_PENDING on admission, or an error.
