@@ -15,3 +15,5 @@ These tests exercise portable core behavior with deterministic host callbacks, n
 ## CI regression correction
 
 Run 47800657170 failed in all three jobs at setup_policy/esp8266_init. Enabling CUSTOM_AT in the full lifecycle fixture requires nonzero prompt_ms and send_result_ms under esp8266_timeouts_valid, even for this AT-only scenario. Supply both in the fixture; keep production validation and all assertions unchanged. Fresh CI required.
+
+Run 47806374575 then failed in the shared step helper: the physical recovery one-callback/no-RX invariant had incorrectly been applied to READY idle retirement. READY intentionally performs a positive-capacity empty RX observation before the independent idle query. Split the assertion by pre-step lifecycle: retain the original no-RX/no-TX rule for physical/bootstrap paths; require exactly one empty RX observation, no TX, no actuator and no abort for READY retirement. No production changes.

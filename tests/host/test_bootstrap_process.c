@@ -285,13 +285,22 @@ static esp8266_status_t step(fixture_t *f, size_t rx, size_t tx, size_t events)
     const unsigned int reads = f->rx_calls;
     const unsigned int writes = f->tx_calls;
     const unsigned int physical = f->physical_calls + f->idle_calls + f->abort_calls;
+    const unsigned int controls = f->physical_calls, aborts = f->abort_calls;
+    const esp8266_state_t before = f->h.state;
     const esp8266_status_t status = esp8266_process(&f->h, &budget, &work);
     assert(work.rx_bytes <= rx && work.tx_bytes <= tx && work.events <= events);
     assert(work.transitions == 1u && work.tx_bytes == f->written - written);
     assert(f->rx_calls - reads <= 1u && f->tx_calls - writes <= 1u);
     assert(f->physical_calls + f->idle_calls + f->abort_calls - physical <= 1u);
     if (f->physical_calls + f->idle_calls + f->abort_calls != physical) {
-        assert(f->rx_calls == reads && f->tx_calls == writes);
+        assert(f->tx_calls == writes);
+        if (before == ESP8266_STATE_READY) {
+            /* READY retirement follows a successful positive-capacity empty RX read. */
+            assert(f->physical_calls == controls && f->abort_calls == aborts);
+            assert(rx && f->rx_calls == reads + 1u && work.rx_bytes == 0u);
+        } else {
+            assert(f->rx_calls == reads);
+        }
     }
     ++f->now;
     return status;
