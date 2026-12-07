@@ -15,7 +15,7 @@ build_core() {
     done
 }
 for cc in gcc clang; do
-    for mode in default minimal full udp tls no_table; do
+    for mode in default minimal full udp tls no_table typed_network; do
         case "$mode" in
             default) defs='' ;;
             minimal) defs=$minimal ;;
@@ -23,6 +23,7 @@ for cc in gcc clang; do
             udp) defs='-DESP8266_ENABLE_TCP=0 -DESP8266_ENABLE_UDP=1' ;;
             tls) defs='-DESP8266_ENABLE_TCP=0 -DESP8266_ENABLE_TLS=1' ;;
             no_table) defs='-DESP8266_ENABLE_DEFAULT_COMMAND_TABLE=0' ;;
+            typed_network) defs='-DESP8266_ENABLE_CUSTOM_AT=0' ;;
         esac
         build_core
         printf '%s %s: ' "$cc" "$mode"

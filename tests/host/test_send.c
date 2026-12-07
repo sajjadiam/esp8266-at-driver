@@ -7,7 +7,7 @@
 #include "esp8266_transaction.h"
 #include "esp8266_parser.h"
 
-#if ESP8266_ENABLE_CUSTOM_AT && (ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS)
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
 #define NOW (UINT32_MAX - UINT32_C(2))
 #define CAPS (ESP8266_FW_BASE_AT | ESP8266_FW_NORMAL_MODE | ESP8266_FW_TCP_CLIENT | \
               ESP8266_FW_TLS_CLIENT | ESP8266_FW_MULTI_CONNECTION)
@@ -104,7 +104,7 @@ static esp8266_status_t provider(void *context, uint32_t offset,
 }
 #endif
 
-static void setup(fixture_t *f, esp8266_tx_mode_t mode)
+static void setup_admission(fixture_t *f, esp8266_tx_mode_t mode, bool typed)
 {
     *f = (fixture_t){0};
     memcpy(f->borrowed, payload, sizeof(payload));
@@ -121,7 +121,7 @@ static void setup(fixture_t *f, esp8266_tx_mode_t mode)
     h->session_id = 5u;
     h->next_transaction_id = 1u;
     h->firmware_caps = (esp8266_firmware_caps_t){CAPS, CAPS};
-    h->config.features = ESP8266_FEATURE_CUSTOM_AT;
+    h->config.features = typed ? 0u : ESP8266_FEATURE_CUSTOM_AT;
     h->config.workspace.line = (esp8266_buffer_t){f->line, sizeof(f->line)};
     h->config.workspace.command = (esp8266_buffer_t){f->command, sizeof(f->command)};
     h->config.workspace.rx_chunk = (esp8266_buffer_t){f->rx, sizeof(f->rx)};
@@ -162,8 +162,32 @@ static void setup(fixture_t *f, esp8266_tx_mode_t mode)
     }
 #endif
     esp8266_transaction_id_t id;
-    assert(esp8266_submit(h, &c, &id) == ESP8266_PENDING && id == 1u);
+#if ESP8266_ENABLE_CUSTOM_AT
+    if (!typed) {
+        assert(esp8266_submit(h, &c, &id) == ESP8266_PENDING && id == 1u);
+    } else
+#endif
+    {
+        const esp8266_send_request_t request = {
+            .payload = c.payload, .tx_mode = c.tx_mode
+#if ESP8266_ENABLE_TX_STREAM
+            , .provider = c.provider, .provider_context = c.provider_context,
+            .stream_length = c.stream_length
+#endif
+        };
+        esp8266_connection_handle_t stale = f->links[0].handle;
+        ++stale.generation;
+        id = 99u;
+        assert(esp8266_send(h, &stale, &request, &id) == ESP8266_ERROR_CONNECTION_LOST);
+        assert(id == 99u && !f->calls && !f->providers);
+        assert(esp8266_send(h, &f->links[0].handle, &request, &id) == ESP8266_PENDING && id == 1u);
+    }
     assert(!f->providers && !f->calls);
+}
+
+static void setup(fixture_t *f, esp8266_tx_mode_t mode)
+{
+    setup_admission(f, mode, !ESP8266_ENABLE_CUSTOM_AT);
 }
 
 static esp8266_transaction_decision_t response(fixture_t *f, esp8266_response_kind_t kind)
@@ -255,7 +279,7 @@ static void test_executor(esp8266_tx_mode_t mode)
         for (size_t tx = 1u; tx <= 4u; ++tx) {
             for (unsigned int fail = 0u; fail < 2u; ++fail) {
                 fixture_t f;
-                setup(&f, mode);
+                setup_admission(&f, mode, true);
                 f.executor = true;
                 f.send_fail = fail != 0u;
                 f.limit = 2u;
@@ -390,7 +414,7 @@ static void test_provider_errors(void)
 
 int main(void)
 {
-#if ESP8266_ENABLE_CUSTOM_AT && (ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS)
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
     test_modes(ESP8266_TX_BORROWED);
     test_executor(ESP8266_TX_BORROWED);
     test_rejections();

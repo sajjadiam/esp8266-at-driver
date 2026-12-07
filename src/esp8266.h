@@ -1186,7 +1186,7 @@ typedef struct {
      */
     bool wire_exposed;
     bool echo_seen; /**< One exact command echo after complete TX. */
-#if ESP8266_ENABLE_NETWORK && ESP8266_ENABLE_CUSTOM_AT
+#if ESP8266_ENABLE_NETWORK
     uint8_t network_observation; /**< Exact qualified network command kind, zero if none. */
     uint8_t network_value; /**< Candidate wire value; published only after qualified OK. */
     bool network_seen; /**< Exactly one expected mode response observed. */
@@ -1866,7 +1866,7 @@ esp8266_status_t esp8266_wifi_scan(
  * @details Successful socket identity is returned in the terminal result, even without the
  *     event queue. ESP-04B2 supports TCP client, DNS/IPv4 text, default local port,
  *     active RX with prebound linear/ring storage, known mux and CIPDINFO=0, and a
- *     qualified empty table. Requires CUSTOM_AT compiled/enabled and matching profile
+ *     qualified empty table. Requires matching profile
  *     rules. CONNECT then OK required; data before terminal qualification fails closed.
  *     Closed slots may be reused only after all buffered bytes are drained; generation
  *     increments without wrap. TLS/UDP and passive opening remain unsupported.
@@ -1948,10 +1948,26 @@ esp8266_status_t esp8266_configure_rx(
     const esp8266_rx_config_t *config
 );
 
+/** @brief One typed network qualification transaction. */
+typedef enum {
+    ESP8266_NETWORK_PROBE_MUX = 0,
+    ESP8266_NETWORK_PROBE_RX_MODE,
+    ESP8266_NETWORK_PROBE_EMPTY_TABLE,
+    ESP8266_NETWORK_PROBE_DINFO_OFF
+} esp8266_network_probe_t;
+
+/** @brief Probe one network setting or establish an empty table/CIPDINFO=0.
+ * @details Requires matching profile rule; no raw CUSTOM_AT feature required.
+ *     Consume each terminal result and retire TX before the next request.
+ */
+esp8266_status_t esp8266_qualify_network(
+    esp8266_handle_t *handle, esp8266_network_probe_t probe,
+    esp8266_transaction_id_t *transaction_id);
+
 /**
  * @brief Requests receive grammar change.
  *
- * @details Only at a profile-proven boundary.
+ * @details Only at a profile-proven boundary and pristine empty socket table.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] mode Requested firmware receive mode.
  * @param[out] transaction_id Accepted ID; unchanged on rejection.
@@ -1967,7 +1983,7 @@ esp8266_status_t esp8266_set_receive_mode(
 /**
  * @brief Requests multiplexing change.
  *
- * @details Requires no open links and a profile-proven boundary.
+ * @details Requires a pristine qualified empty socket table and clean boundary.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] mode Requested multiplexing mode.
  * @param[out] transaction_id Accepted ID; unchanged on rejection.
