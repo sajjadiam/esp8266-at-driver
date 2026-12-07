@@ -605,7 +605,8 @@ typedef enum {
     ESP8266_RX_STORAGE_NONE = 0, /**< No receive storage. */
     ESP8266_RX_STORAGE_LINEAR, /**< Linear buffer. */
     ESP8266_RX_STORAGE_RING, /**< Circular buffer. */
-    ESP8266_RX_STORAGE_APPLICATION /**< Synchronous sink. */
+    ESP8266_RX_STORAGE_APPLICATION, /**< Synchronous sink. */
+    ESP8266_RX_STORAGE_DATAGRAM /**< Complete UDP payload arena and descriptor queue. */
 } esp8266_rx_storage_mode_t;
 /** @brief Overflow handling; never silently lose bytes. */
 typedef enum {
@@ -1235,7 +1236,11 @@ typedef struct {
     bool table_valid; /**< Connection table valid. */
     bool remote_info_known; /**< Observed CIPDINFO setting, not a requested default. */
     bool remote_info; /**< Observed CIPDINFO=1. */
-    esp8266_connection_handle_t rx_target; /**< Current binary stream frame owner. */
+    esp8266_connection_handle_t rx_target; /**< Current binary frame owner. */
+#if ESP8266_ENABLE_UDP
+    esp8266_datagram_t udp_stage; /**< Unpublished datagram metadata. */
+    size_t udp_written; /**< Unpublished bytes in free payload arena. */
+#endif
 } esp8266_network_context_t;
 /** @brief Private physical recovery progress. */
 typedef enum {
@@ -2080,8 +2085,11 @@ esp8266_status_t esp8266_send_datagram(
 /**
  * @brief Consumes one complete datagram.
  *
- * @details On short buffer report required length in info.length and do not consume. Reject
- *     unsupported grammar.
+ * @details On short buffer report required length in info.length and do not consume.
+ *     Active RX requires explicitly qualified UDP datagram boundaries, and a prebound
+ *     DATAGRAM arena. A zero-length packet can be consumed with an empty destination.
+ *     A pending frame blocks reads of its target; remote IPv4 metadata is optional.
+ *     Destination must be disjoint from bound storage. No UART I/O.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] connection Current identity from the same instance and initialization.
  * @param[in,out] datagram Destination and metadata.
