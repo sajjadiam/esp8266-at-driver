@@ -1286,7 +1286,7 @@ esp8266_status_t esp8266_build_command(
 /* =========================================================================
  * API 06: esp8266_submit
  * ========================================================================= */
-#if ESP8266_ENABLE_CUSTOM_AT || ESP8266_ENABLE_NETWORK
+#if ESP8266_ENABLE_CUSTOM_AT || ESP8266_ENABLE_NETWORK || ESP8266_ENABLE_WIFI
 
 /* Admission is separate from processing; no UART observation occurs here. */
 static esp8266_status_t esp8266_submit_validate(
@@ -1752,6 +1752,14 @@ static bool esp8266_submit_storage_valid(
     return true;
 }
 
+#if ESP8266_ENABLE_WIFI
+enum {
+    ESP8266_WIFI_OBS_NONE = 0,
+    ESP8266_WIFI_OBS_VOLATILE,
+    ESP8266_WIFI_OBS_MODE
+};
+#endif
+
 /* Prepare a complete transaction descriptor without changing the instance or user buffers. */
 static esp8266_status_t esp8266_submit_prepare(
     const esp8266_handle_t *handle,
@@ -1774,6 +1782,14 @@ static esp8266_status_t esp8266_submit_prepare(
         return ESP8266_ERROR_INVALID_ARG;
     }
     if (command->completion == ESP8266_COMPLETION_OK_ERROR) {
+#if ESP8266_ENABLE_WIFI
+        /* Only typed admission can assign this observation after rule validation. */
+        if (next->wifi_observation) {
+            next->command = *command;
+            return esp8266_submit_timeouts(handle, &next->command) ?
+                ESP8266_OK : ESP8266_ERROR_INVALID_ARG;
+        }
+#endif
 #if ESP8266_ENABLE_NETWORK
         next->network_observation = esp8266_net_form(handle, command);
         if (!next->network_observation && !esp8266_submit_read_valid(handle, command)) {
@@ -1904,6 +1920,108 @@ esp8266_status_t esp8266_submit(
         return status;
     }
     return esp8266_submit_admit(handle, &next, transaction_id);
+}
+#endif
+
+#if ESP8266_ENABLE_WIFI
+/* Wi-Fi mutations share the single mailbox and never bypass profile rules. */
+static esp8266_status_t esp8266_wifi_admit(
+    esp8266_handle_t *h, const char *text, esp8266_command_id_t command,
+    uint32_t effects, uint8_t observation, esp8266_wifi_mode_t mode,
+    esp8266_transaction_id_t *id)
+{
+    size_t n = 0u;
+    while (text[n]) {
+        ++n;
+    }
+    const esp8266_command_t cmd = {
+        .command = {(const uint8_t *)text, n}, .effects = effects
+    };
+    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+    if (!(h->config.features & ESP8266_FEATURE_WIFI) ||
+        h->profile->family != ESP8266_FIRMWARE_ESP_AT ||
+        (h->profile->grammar != ESP8266_GRAMMAR_ESP_AT_2_2 &&
+         h->profile->grammar != ESP8266_GRAMMAR_ESP_AT_2_3)) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    const uint32_t profile = h->profile->capabilities.known & h->profile->capabilities.supported;
+    if (observation == ESP8266_WIFI_OBS_VOLATILE) {
+        if (!(profile & ESP8266_FW_PERSISTENCE)) {
+            return ESP8266_ERROR_UNSUPPORTED;
+        }
+    } else {
+        if (!h->wifi.volatile_config) {
+            return ESP8266_ERROR_INVALID_STATE;
+        }
+#if ESP8266_ENABLE_NETWORK
+        /* Do not invalidate an application-owned identity or unread buffer implicitly. */
+        if (h->config.network.connections.capacity && !esp8266_net_pristine(h)) {
+            return ESP8266_ERROR_BUSY;
+        }
+#endif
+        const uint32_t capability = mode == ESP8266_WIFI_MODE_STATION ? ESP8266_FW_WIFI_STA :
+            mode == ESP8266_WIFI_MODE_SOFTAP ? ESP8266_FW_WIFI_AP :
+            mode == ESP8266_WIFI_MODE_STA_AP ? ESP8266_FW_WIFI_STA | ESP8266_FW_WIFI_AP |
+            ESP8266_FW_WIFI_STA_AP : 0u;
+        if ((profile & capability) != capability) {
+            return ESP8266_ERROR_UNSUPPORTED;
+        }
+    }
+    const esp8266_command_request_t rule = {.id = command, .type = ESP8266_AT_SET};
+    if (!esp8266_submit_rule_valid(h, &cmd, &rule,
+        command == ESP8266_CMD_SYSSTORE ? "AT+SYSSTORE" : "AT+CWMODE")) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    esp8266_transaction_context_t next = {
+        .wifi_observation = observation, .wifi_mode = mode
+    };
+    status = esp8266_submit_prepare(h, &cmd, &next, false);
+    return status == ESP8266_OK ? esp8266_submit_admit(h, &next, id) : status;
+}
+
+esp8266_status_t esp8266_wifi_prepare_volatile(
+    esp8266_handle_t *h, esp8266_transaction_id_t *id)
+{
+    return esp8266_wifi_admit(h, "AT+SYSSTORE=0", ESP8266_CMD_SYSSTORE,
+        ESP8266_AT_EFFECT_PERSISTENT, ESP8266_WIFI_OBS_VOLATILE, ESP8266_WIFI_MODE_UNKNOWN, id);
+}
+
+esp8266_status_t esp8266_wifi_set_mode(
+    esp8266_handle_t *h, esp8266_wifi_mode_t mode, esp8266_transaction_id_t *id)
+{
+    if (!h || !id) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    const char *text;
+    uint32_t required = ESP8266_FEATURE_WIFI;
+    switch (mode) {
+    case ESP8266_WIFI_MODE_DISABLED: text = "AT+CWMODE=0"; break;
+    case ESP8266_WIFI_MODE_STATION:
+        text = "AT+CWMODE=1,0";
+        required |= ESP8266_FEATURE_WIFI_STA;
+        break;
+    case ESP8266_WIFI_MODE_SOFTAP:
+        text = "AT+CWMODE=2";
+        required |= ESP8266_FEATURE_WIFI_AP;
+        break;
+    case ESP8266_WIFI_MODE_STA_AP:
+        text = "AT+CWMODE=3,0";
+        required |= ESP8266_FEATURE_WIFI_STA | ESP8266_FEATURE_WIFI_AP;
+        break;
+    default: return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (h->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if ((h->config.features & required) != required) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    return esp8266_wifi_admit(h, text, ESP8266_CMD_CWMODE,
+        ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
+        ESP8266_WIFI_OBS_MODE, mode, id);
 }
 #endif
 #endif
@@ -2683,6 +2801,9 @@ static bool esp8266_terminal_decision_valid(
 static void esp8266_terminal_invalidate(esp8266_handle_t *handle, esp8266_time_t now)
 {
     handle->synchronized = false;
+#if ESP8266_ENABLE_WIFI
+    handle->wifi.volatile_config = false;
+#endif
     if (handle->state == ESP8266_STATE_READY) {
         handle->state = ESP8266_STATE_UNSYNCHRONIZED;
     }
@@ -3067,6 +3188,52 @@ static void esp8266_net_publish(esp8266_handle_t *h, const esp8266_transaction_c
 }
 #endif
 
+#if ESP8266_ENABLE_WIFI
+/* Terminal success is the only authority for mode and volatile policy. */
+static void esp8266_wifi_publish(esp8266_handle_t *h, const esp8266_transaction_context_t *t,
+                                 esp8266_outcome_t outcome)
+{
+    if (outcome == ESP8266_OUTCOME_NOT_EXECUTED) {
+        return;
+    }
+    if (t->wifi_observation == ESP8266_WIFI_OBS_VOLATILE) {
+        h->wifi.volatile_config = outcome == ESP8266_OUTCOME_SUCCEEDED;
+        if (h->wifi.volatile_config) {
+            h->firmware_caps.known |= ESP8266_FW_PERSISTENCE;
+            h->firmware_caps.supported |= ESP8266_FW_PERSISTENCE;
+        }
+    } else if (t->wifi_observation == ESP8266_WIFI_OBS_MODE) {
+        if (outcome != ESP8266_OUTCOME_SUCCEEDED) {
+            h->wifi.mode = ESP8266_WIFI_MODE_UNKNOWN;
+            h->wifi.station = ESP8266_WIFI_STATE_UNKNOWN;
+            h->wifi.ap = ESP8266_AP_STATE_UNKNOWN;
+        } else {
+            const esp8266_wifi_mode_t mode = t->wifi_mode;
+            h->wifi.mode = mode;
+            const bool sta = mode == ESP8266_WIFI_MODE_STATION || mode == ESP8266_WIFI_MODE_STA_AP;
+            const bool ap = mode == ESP8266_WIFI_MODE_SOFTAP || mode == ESP8266_WIFI_MODE_STA_AP;
+            h->wifi.station = sta ? ESP8266_WIFI_STATE_UNKNOWN : ESP8266_WIFI_STATE_DISABLED;
+            h->wifi.ap = ap ? ESP8266_AP_STATE_UNKNOWN : ESP8266_AP_STATE_DISABLED;
+            uint32_t cap = sta ? ESP8266_FW_WIFI_STA : 0u;
+            if (ap) {
+                cap |= ESP8266_FW_WIFI_AP;
+            }
+            if (sta && ap) {
+                cap |= ESP8266_FW_WIFI_STA_AP;
+            }
+            h->firmware_caps.known |= cap;
+            h->firmware_caps.supported |= cap;
+        }
+#if ESP8266_ENABLE_NETWORK
+        h->network.table_valid = false;
+#endif
+    }
+    if (outcome == ESP8266_OUTCOME_UNKNOWN) {
+        h->wifi.volatile_config = false;
+    }
+}
+#endif
+
 esp8266_status_t esp8266_transaction_publish(
     esp8266_handle_t *handle,
     const esp8266_transaction_decision_t *decision,
@@ -3108,6 +3275,11 @@ esp8266_status_t esp8266_transaction_publish(
 #if ESP8266_ENABLE_NETWORK
     if (decision->outcome == ESP8266_OUTCOME_SUCCEEDED && t->network_observation) {
         esp8266_net_publish(handle, t);
+    }
+#endif
+#if ESP8266_ENABLE_WIFI
+    if (t->wifi_observation) {
+        esp8266_wifi_publish(handle, t, decision->outcome);
     }
 #endif
     if (decision->outcome == ESP8266_OUTCOME_UNKNOWN ||
@@ -5586,6 +5758,11 @@ static esp8266_status_t esp8266_ready_line(
                 t->state != ESP8266_TRANSACTION_WAIT_RESPONSE) {
                 return ESP8266_ERROR_PROTOCOL;
             }
+#if ESP8266_ENABLE_WIFI
+            if (t->wifi_observation) {
+                return ESP8266_ERROR_PROTOCOL;
+            }
+#endif
 #if ESP8266_ENABLE_NETWORK
             const esp8266_status_t evidence = esp8266_net_line(t, line);
             if (evidence != ESP8266_PENDING) {

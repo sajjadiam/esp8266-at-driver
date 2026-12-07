@@ -31,8 +31,10 @@ typedef struct {
     bool tail;
     bool invalid_tx;
     bool public_command;
-#if ESP8266_ENABLE_NETWORK
+#if ESP8266_ENABLE_NETWORK || ESP8266_ENABLE_WIFI
     const char *net_wire, *net_reply;
+#endif
+#if ESP8266_ENABLE_NETWORK
     esp8266_connection_t links[2];
 #if ESP8266_ENABLE_UDP
     uint8_t udp_rx[2][16];
@@ -69,6 +71,10 @@ typedef struct {
 
 static const char *const stems[] = {
     [ESP8266_CMD_AT] = "AT", [ESP8266_CMD_GMR] = "AT+GMR"
+#if ESP8266_ENABLE_WIFI
+    , [ESP8266_CMD_SYSSTORE] = "AT+SYSSTORE",
+    [ESP8266_CMD_CWMODE] = "AT+CWMODE"
+#endif
 #if ESP8266_ENABLE_NETWORK
     , [ESP8266_CMD_CIPMUX] = "AT+CIPMUX",
     [ESP8266_CMD_CIPRECVMODE] = "AT+CIPRECVMODE",
@@ -81,10 +87,17 @@ static const char *const stems[] = {
 #endif
 };
 static const uint8_t command[] = "AT\r\nAT+GMR\r\n";
-#if ESP8266_ENABLE_CUSTOM_AT || ESP8266_ENABLE_NETWORK
+#if ESP8266_ENABLE_CUSTOM_AT || ESP8266_ENABLE_NETWORK || ESP8266_ENABLE_WIFI
 static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COUNT] = {
     [ESP8266_CMD_AT][ESP8266_AT_EXECUTE] = {.supported = true,
         .required_capabilities = ESP8266_FW_BASE_AT}
+#if ESP8266_ENABLE_WIFI
+    , [ESP8266_CMD_SYSSTORE][ESP8266_AT_SET] = {.supported = true,
+        .required_capabilities = ESP8266_FW_BASE_AT, .effects = ESP8266_AT_EFFECT_PERSISTENT},
+    [ESP8266_CMD_CWMODE][ESP8266_AT_SET] = {.supported = true,
+        .required_capabilities = ESP8266_FW_BASE_AT,
+        .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK}
+#endif
 #if ESP8266_ENABLE_NETWORK
     , [ESP8266_CMD_CIPMUX][ESP8266_AT_QUERY] = {.supported = true,
         .required_capabilities = ESP8266_FW_BASE_AT},
@@ -165,7 +178,7 @@ static esp8266_tx_result_t write_tx(void *context, const uint8_t *data, size_t l
     if (f->tx_status == ESP8266_IO_BUSY) {
         return (esp8266_tx_result_t){0u, ESP8266_IO_BUSY};
     }
-#if ESP8266_ENABLE_NETWORK
+#if ESP8266_ENABLE_NETWORK || ESP8266_ENABLE_WIFI
     if (f->net_wire) {
         const size_t total = strlen(f->net_wire);
         assert(length <= total - f->written);
@@ -280,11 +293,18 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
         .grammar = ESP8266_GRAMMAR_ESP_AT_2_3
     };
     f->registry[0] = &f->profile;
-#if ESP8266_ENABLE_CUSTOM_AT || ESP8266_ENABLE_NETWORK
-    if (owner == 4u || owner == 5u || owner == 6u || owner == 7u) {
+#if ESP8266_ENABLE_CUSTOM_AT || ESP8266_ENABLE_NETWORK || ESP8266_ENABLE_WIFI
+    if (owner == 4u || owner == 5u || owner == 6u || owner == 7u || owner == 8u) {
         f->profile.rules = rules;
         f->profile.rule_count = ESP8266_CMD_COUNT;
     }
+#if ESP8266_ENABLE_WIFI
+    if (owner == 8u) {
+        const uint32_t optional = ESP8266_FW_PERSISTENCE | ESP8266_FW_WIFI_STA;
+        f->profile.capabilities.known |= optional;
+        f->profile.capabilities.supported |= optional;
+    }
+#endif
 #if ESP8266_ENABLE_NETWORK
     if (owner == 5u || owner == 6u) {
         const uint32_t optional = ESP8266_FW_MULTI_CONNECTION | ESP8266_FW_ACTIVE_RX |
@@ -322,6 +342,14 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
         .recovery = {.methods = methods ? methods : &f->method,
             .method_count = methods ? count : 1u, .max_attempts = attempts, .backoff_ms = backoff}
     };
+#if ESP8266_ENABLE_WIFI
+    if (owner == 8u) {
+        config.features |= ESP8266_FEATURE_WIFI;
+#if ESP8266_ENABLE_WIFI_STA
+        config.features |= ESP8266_FEATURE_WIFI_STA;
+#endif
+    }
+#endif
 #if ESP8266_ENABLE_CUSTOM_AT
     if (owner == 4u || owner == 5u) {
         config.features |= ESP8266_FEATURE_CUSTOM_AT;
@@ -853,7 +881,7 @@ static void test_auto_recovery(void)
 }
 #endif
 
-#if ESP8266_ENABLE_CUSTOM_AT || ESP8266_ENABLE_NETWORK
+#if ESP8266_ENABLE_CUSTOM_AT || ESP8266_ENABLE_NETWORK || ESP8266_ENABLE_WIFI
 /* Public API only for lifecycle transitions; fake backend owns wire simulation. */
 static void lifecycle_ready(fixture_t *f, size_t rx, size_t tx)
 {
@@ -939,6 +967,73 @@ static void test_full_lifecycle(void)
                 assert(esp8266_deinit(&f.h) == ESP8266_OK);
                 assert(f.h.state == ESP8266_STATE_UNINITIALIZED);
             }
+        }
+    }
+}
+#endif
+
+#if ESP8266_ENABLE_WIFI
+static esp8266_transaction_result_t wifi_result(fixture_t *f, size_t rx, size_t tx,
+                                                 esp8266_transaction_id_t id)
+{
+    for (size_t i = 0u; i < 160u && f->h.terminal.state != ESP8266_MAILBOX_PENDING; ++i) {
+        const esp8266_status_t status = step(f, rx, tx, 0u);
+        assert(status == ESP8266_OK || status == ESP8266_PENDING);
+    }
+    esp8266_transaction_result_t r;
+    assert(esp8266_take_result(&f->h, &r) == ESP8266_OK && r.transaction_id == id);
+    if (f->h.state == ESP8266_STATE_READY) {
+        assert(step(f, rx, tx, 0u) == ESP8266_OK && !f->h.tx_quiescence_required);
+    }
+    return r;
+}
+
+static void wifi_wire(fixture_t *f, const char *wire, const char *reply)
+{
+    f->net_wire = wire;
+    f->net_reply = reply;
+    f->written = f->read_offset = f->read_length = 0u;
+}
+
+static void test_wifi_mode(void)
+{
+    for (size_t rx = 1u; rx <= 4u; ++rx) {
+        for (size_t tx = 1u; tx <= 4u; ++tx) {
+            fixture_t f;
+            setup_policy(&f, 8u, ESP8266_RECOVERY_RESET, UINT32_MAX - 100u,
+                         false, NULL, 0u, 1u, 0u);
+            lifecycle_ready(&f, rx, tx);
+            assert(!f.h.wifi.volatile_config && f.h.wifi.mode == ESP8266_WIFI_MODE_UNKNOWN);
+            esp8266_transaction_id_t id = 99u;
+            assert(esp8266_wifi_set_mode(&f.h, ESP8266_WIFI_MODE_DISABLED, &id) ==
+                ESP8266_ERROR_INVALID_STATE && id == 99u);
+            wifi_wire(&f, "AT+SYSSTORE=0\r\n", "ERROR\r\n");
+            assert(esp8266_wifi_prepare_volatile(&f.h, &id) == ESP8266_PENDING);
+            assert(wifi_result(&f, rx, tx, id).status == ESP8266_ERROR_FIRMWARE);
+            assert(!f.h.wifi.volatile_config);
+            wifi_wire(&f, "AT+SYSSTORE=0\r\n", "OK\r\n");
+            assert(esp8266_wifi_prepare_volatile(&f.h, &id) == ESP8266_PENDING);
+            assert(!f.h.wifi.volatile_config);
+            assert(wifi_result(&f, rx, tx, id).status == ESP8266_OK);
+            assert(f.h.wifi.volatile_config);
+#if ESP8266_ENABLE_WIFI_STA
+            wifi_wire(&f, "AT+CWMODE=1,0\r\n", "OK\r\n");
+            assert(esp8266_wifi_set_mode(&f.h, ESP8266_WIFI_MODE_STATION, &id) == ESP8266_PENDING);
+            assert(f.h.wifi.mode == ESP8266_WIFI_MODE_UNKNOWN);
+            assert(wifi_result(&f, rx, tx, id).status == ESP8266_OK);
+            assert(f.h.wifi.mode == ESP8266_WIFI_MODE_STATION);
+            assert(f.h.firmware_caps.supported & ESP8266_FW_WIFI_STA);
+#endif
+            wifi_wire(&f, "AT+CWMODE=0\r\n", "OK\r\n");
+            assert(esp8266_wifi_set_mode(&f.h, ESP8266_WIFI_MODE_DISABLED, &id) == ESP8266_PENDING);
+            assert(wifi_result(&f, rx, tx, id).status == ESP8266_OK);
+            assert(f.h.wifi.mode == ESP8266_WIFI_MODE_DISABLED &&
+                f.h.wifi.station == ESP8266_WIFI_STATE_DISABLED);
+            wifi_wire(&f, "AT+SYSSTORE=0\r\n", "OK\r\n");
+            assert(esp8266_wifi_prepare_volatile(&f.h, &id) == ESP8266_PENDING);
+            assert(esp8266_cancel(&f.h, id) == ESP8266_PENDING);
+            assert(wifi_result(&f, rx, tx, id).outcome == ESP8266_OUTCOME_NOT_EXECUTED);
+            assert(f.h.wifi.volatile_config);
         }
     }
 }
@@ -1602,6 +1697,9 @@ int main(void)
         test_failures();
         test_abort_policy();
         test_retry_policy();
+#if ESP8266_ENABLE_WIFI
+        test_wifi_mode();
+#endif
 #if ESP8266_ENABLE_CUSTOM_AT
         test_full_lifecycle();
 #endif

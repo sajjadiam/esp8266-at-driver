@@ -1187,6 +1187,10 @@ typedef struct {
      */
     bool wire_exposed;
     bool echo_seen; /**< One exact command echo after complete TX. */
+#if ESP8266_ENABLE_WIFI
+    uint8_t wifi_observation; /**< Typed Wi-Fi command kind, zero if none. */
+    esp8266_wifi_mode_t wifi_mode; /**< Candidate mode; publish only after terminal OK. */
+#endif
 #if ESP8266_ENABLE_NETWORK
     uint8_t network_observation; /**< Exact qualified network command kind, zero if none. */
     uint8_t network_value; /**< Candidate wire value; published only after qualified OK. */
@@ -1228,6 +1232,7 @@ typedef struct {
     esp8266_wifi_mode_t mode; /**< Observed mode. */
     esp8266_wifi_state_t station; /**< Station state. */
     esp8266_ap_state_t ap; /**< AP state. */
+    bool volatile_config; /**< SYSSTORE=0 acknowledged in the current session. */
 } esp8266_wifi_context_t;
 /** @brief Private network state. */
 typedef struct {
@@ -1749,10 +1754,21 @@ esp8266_status_t esp8266_reset_statistics(esp8266_handle_t *handle);
 
 #endif
 #if ESP8266_ENABLE_WIFI
+/** @brief Establish volatile AT configuration (SYSSTORE=0) for this session.
+ * @details Explicit operation; never restores SYSSTORE=1 or writes credentials.
+ *     Required before typed persistent-capable Wi-Fi set commands. Consuming OK
+ *     establishes the policy; recovery or uncertain execution revokes it.
+ */
+esp8266_status_t esp8266_wifi_prepare_volatile(
+    esp8266_handle_t *handle, esp8266_transaction_id_t *transaction_id);
+
 /**
  * @brief Requests Wi-Fi mode change.
  *
- * @details Profile and state validate before admission.
+ * @details Requires acknowledged SYSSTORE=0, matching profile and instance role.
+ *     Station-capable modes disable automatic association on mode change.
+ *     No implicit disposal of socket identities; a mode mutation invalidates the
+ *     socket table. Association state remains unknown until wire observation.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] mode Requested mode.
  * @param[out] transaction_id Accepted ID; unchanged on rejection.
