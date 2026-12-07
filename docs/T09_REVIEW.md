@@ -11,3 +11,7 @@ Extend existing T04 send tests with 32 process-driven sequences per compiled TX 
 ## Limits
 
 These tests exercise portable core behavior with deterministic host callbacks, not hardware timing or actual ESP-AT releases. No full binary RX routing, Wi-Fi/network negotiation, real profile identity or board backend is supplied. CI of this commit still needs verification. T09 completion requires passing all host and configuration jobs. Continue with qualified network RX/TX integration and public Wi-Fi/transport APIs.
+
+## CI regression correction
+
+Run 47800657170 failed in all three jobs at setup_policy/esp8266_init. Enabling CUSTOM_AT in the full lifecycle fixture requires nonzero prompt_ms and send_result_ms under esp8266_timeouts_valid, even for this AT-only scenario. Supply both in the fixture; keep production validation and all assertions unchanged. Fresh CI required.
