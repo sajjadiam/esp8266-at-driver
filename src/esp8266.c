@@ -1364,6 +1364,76 @@ static bool esp8266_submit_equals(const esp8266_const_buffer_t *text, const char
     return i == text->length && literal[i] == '\0';
 }
 
+
+#if ESP8266_ENABLE_NETWORK
+/* Network qualification uses exact approved forms, never arbitrary state effects. */
+enum {
+    ESP8266_NET_OBS_NONE = 0,
+    ESP8266_NET_OBS_MUX,
+    ESP8266_NET_OBS_RX_MODE,
+    ESP8266_NET_OBS_CENSUS,
+    ESP8266_NET_OBS_DINFO
+};
+
+static bool esp8266_net_pristine(const esp8266_handle_t *h)
+{
+    const esp8266_connection_storage_t *s = &h->config.network.connections;
+    if (!s->data || !s->capacity) {
+        return false;
+    }
+    for (size_t i = 0u; i < s->capacity; ++i) {
+        const esp8266_connection_t *c = &s->data[i];
+        if (c->handle.session_id || c->handle.generation || c->buffered_rx_bytes ||
+            c->state != ESP8266_CONNECTION_UNKNOWN) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static uint8_t esp8266_net_form(const esp8266_handle_t *h, const esp8266_command_t *cmd)
+{
+    static const struct {
+        const char *text, *stem;
+        esp8266_command_id_t id;
+        esp8266_at_command_type_t form;
+        uint32_t effects;
+        uint8_t observation;
+    } forms[] = {
+        {"AT+CIPMUX?", "AT+CIPMUX", ESP8266_CMD_CIPMUX, ESP8266_AT_QUERY,
+            ESP8266_AT_EFFECT_NONE, ESP8266_NET_OBS_MUX},
+        {"AT+CIPRECVMODE?", "AT+CIPRECVMODE", ESP8266_CMD_CIPRECVMODE, ESP8266_AT_QUERY,
+            ESP8266_AT_EFFECT_NONE, ESP8266_NET_OBS_RX_MODE},
+        {"AT+CIPSTATE?", "AT+CIPSTATE", ESP8266_CMD_CIPSTATE, ESP8266_AT_QUERY,
+            ESP8266_AT_EFFECT_NONE, ESP8266_NET_OBS_CENSUS},
+        {"AT+CIPDINFO=0", "AT+CIPDINFO", ESP8266_CMD_CIPDINFO, ESP8266_AT_SET,
+            ESP8266_AT_EFFECT_PARSER, ESP8266_NET_OBS_DINFO}
+    };
+    if (!(h->config.features & (ESP8266_FEATURE_TCP | ESP8266_FEATURE_TLS |
+                                ESP8266_FEATURE_UDP)) ||
+        (h->profile->grammar != ESP8266_GRAMMAR_ESP_AT_2_3 &&
+         h->profile->grammar != ESP8266_GRAMMAR_ESP_AT_2_2) ||
+        cmd->completion != ESP8266_COMPLETION_OK_ERROR) {
+        return ESP8266_NET_OBS_NONE;
+    }
+    for (size_t i = 0u; i < sizeof(forms) / sizeof(forms[0]); ++i) {
+        if (esp8266_submit_equals(&cmd->command, forms[i].text)) {
+            const esp8266_command_request_t request = {.id = forms[i].id, .type = forms[i].form};
+            if (cmd->effects != forms[i].effects ||
+                !esp8266_submit_rule_valid(h, cmd, &request, forms[i].stem)) {
+                return ESP8266_NET_OBS_NONE;
+            }
+            if (forms[i].observation == ESP8266_NET_OBS_DINFO &&
+                (!h->network.table_valid || !esp8266_net_pristine(h))) {
+                return ESP8266_NET_OBS_NONE;
+            }
+            return forms[i].observation;
+        }
+    }
+    return ESP8266_NET_OBS_NONE;
+}
+#endif
+
 /* Deliberately small read-only allowlist; state-changing forms need dedicated validators. */
 static bool esp8266_submit_read_valid(
     const esp8266_handle_t *handle,
@@ -1663,7 +1733,12 @@ static esp8266_status_t esp8266_submit_prepare(
         return ESP8266_ERROR_INVALID_ARG;
     }
     if (command->completion == ESP8266_COMPLETION_OK_ERROR) {
+#if ESP8266_ENABLE_NETWORK
+        next->network_observation = esp8266_net_form(handle, command);
+        if (!next->network_observation && !esp8266_submit_read_valid(handle, command)) {
+#else
         if (!esp8266_submit_read_valid(handle, command)) {
+#endif
             return ESP8266_ERROR_UNSUPPORTED;
         }
     } else {
@@ -2298,6 +2373,67 @@ esp8266_status_t esp8266_urc_dispatch(
 /* =========================================================================
  * Internal T05: esp8266_transaction_publish
  * ========================================================================= */
+
+#if ESP8266_ENABLE_NETWORK && ESP8266_ENABLE_CUSTOM_AT
+/* Promote only a profile-authorized capability that this command demonstrated. */
+static void esp8266_net_cap(esp8266_handle_t *h, uint32_t cap)
+{
+    if ((h->profile->capabilities.known & h->profile->capabilities.supported & cap) == cap) {
+        h->firmware_caps.known |= cap;
+        h->firmware_caps.supported |= cap;
+    }
+}
+
+static void esp8266_net_publish(esp8266_handle_t *h, const esp8266_transaction_context_t *t)
+{
+    if (t->network_conflict) {
+        h->network.table_valid = false;
+        return;
+    }
+    switch (t->network_observation) {
+    case ESP8266_NET_OBS_MUX: {
+        if (!t->network_seen) {
+            return;
+        }
+        const esp8266_connection_mode_t mode = t->network_value ?
+            ESP8266_CONNECTION_MODE_MULTIPLE : ESP8266_CONNECTION_MODE_SINGLE;
+        if (h->network.mode != ESP8266_CONNECTION_MODE_UNKNOWN && h->network.mode != mode) {
+            h->network.table_valid = false;
+        }
+        h->network.mode = mode;
+        if (t->network_value) {
+            esp8266_net_cap(h, ESP8266_FW_MULTI_CONNECTION);
+        }
+        break;
+    }
+    case ESP8266_NET_OBS_RX_MODE: {
+        if (!t->network_seen) {
+            return;
+        }
+        const esp8266_rx_mode_t mode = t->network_value ?
+            ESP8266_RX_MODE_PASSIVE : ESP8266_RX_MODE_ACTIVE;
+        if (h->network.rx_mode != ESP8266_RX_MODE_UNKNOWN && h->network.rx_mode != mode) {
+            h->network.table_valid = false;
+        }
+        h->network.rx_mode = mode;
+        esp8266_net_cap(h, t->network_value ? ESP8266_FW_PASSIVE_RX_TCP : ESP8266_FW_ACTIVE_RX);
+        break;
+    }
+    case ESP8266_NET_OBS_CENSUS:
+        if (esp8266_net_pristine(h)) {
+            h->network.table_valid = true;
+        }
+        break;
+    case ESP8266_NET_OBS_DINFO:
+        h->network.remote_info_known = true;
+        h->network.remote_info = false;
+        break;
+    default:
+        break;
+    }
+}
+#endif
+
 esp8266_status_t esp8266_transaction_publish(
     esp8266_handle_t *handle,
     const esp8266_transaction_decision_t *decision,
@@ -2329,6 +2465,11 @@ esp8266_status_t esp8266_transaction_publish(
         .bytes_confirmed = confirmed ? t->payload_offset : 0u,
         .bytes_confirmed_valid = confirmed
     };
+#if ESP8266_ENABLE_NETWORK && ESP8266_ENABLE_CUSTOM_AT
+    if (decision->outcome == ESP8266_OUTCOME_SUCCEEDED && t->network_observation) {
+        esp8266_net_publish(handle, t);
+    }
+#endif
     if (decision->outcome == ESP8266_OUTCOME_UNKNOWN ||
         decision->status == ESP8266_ERROR_SEND_FAILED) {
         esp8266_terminal_invalidate(handle, now);
@@ -4687,6 +4828,41 @@ static esp8266_status_t esp8266_ready_information(
     return ESP8266_PENDING;
 }
 
+
+#if ESP8266_ENABLE_NETWORK && ESP8266_ENABLE_CUSTOM_AT
+/* Capture response evidence without allocating response storage or trusting OK alone. */
+static esp8266_status_t esp8266_net_line(esp8266_transaction_context_t *t,
+                                        const esp8266_const_buffer_t *line)
+{
+    const char *zero = NULL, *one = NULL;
+    switch (t->network_observation) {
+    case ESP8266_NET_OBS_MUX:
+        zero = "+CIPMUX:0";
+        one = "+CIPMUX:1";
+        break;
+    case ESP8266_NET_OBS_RX_MODE:
+        zero = "+CIPRECVMODE:0";
+        one = "+CIPRECVMODE:1";
+        break;
+    case ESP8266_NET_OBS_CENSUS:
+        /* Any record (or unfamiliar information) prohibits empty-table proof. */
+        t->network_conflict = true;
+        return ESP8266_PENDING;
+    case ESP8266_NET_OBS_DINFO:
+        return ESP8266_ERROR_PROTOCOL;
+    default:
+        return ESP8266_PENDING;
+    }
+    if (t->network_seen ||
+        (!esp8266_submit_equals(line, zero) && !esp8266_submit_equals(line, one))) {
+        return ESP8266_ERROR_PROTOCOL;
+    }
+    t->network_seen = true;
+    t->network_value = esp8266_submit_equals(line, one) ? 1u : 0u;
+    return ESP8266_PENDING;
+}
+#endif
+
 static esp8266_status_t esp8266_ready_line(
     esp8266_handle_t *h, const esp8266_const_buffer_t *line, esp8266_time_t now
 )
@@ -4698,6 +4874,11 @@ static esp8266_status_t esp8266_ready_line(
     }
     const esp8266_status_t urc = esp8266_urc_dispatch(h, &response, now);
     if (urc != ESP8266_ERROR_NO_DATA) {
+#if ESP8266_ENABLE_NETWORK && ESP8266_ENABLE_CUSTOM_AT
+        if (h->terminal.state == ESP8266_MAILBOX_RESERVED && h->transaction.network_observation) {
+            h->transaction.network_conflict = true;
+        }
+#endif
         return urc == ESP8266_OK ? ESP8266_PENDING : urc;
     }
     if (h->terminal.state != ESP8266_MAILBOX_RESERVED) {
@@ -4731,6 +4912,12 @@ static esp8266_status_t esp8266_ready_line(
                 t->state != ESP8266_TRANSACTION_WAIT_RESPONSE) {
                 return ESP8266_ERROR_PROTOCOL;
             }
+#if ESP8266_ENABLE_NETWORK && ESP8266_ENABLE_CUSTOM_AT
+            const esp8266_status_t evidence = esp8266_net_line(t, line);
+            if (evidence != ESP8266_PENDING) {
+                return evidence;
+            }
+#endif
             return esp8266_ready_information(t, line);
         }
         return ESP8266_PENDING;
@@ -4738,6 +4925,13 @@ static esp8266_status_t esp8266_ready_line(
     if (decision.outcome == ESP8266_OUTCOME_UNKNOWN) {
         return decision.status;
     }
+#if ESP8266_ENABLE_NETWORK && ESP8266_ENABLE_CUSTOM_AT
+    if (decision.outcome == ESP8266_OUTCOME_SUCCEEDED &&
+        ((t->network_observation == ESP8266_NET_OBS_MUX ||
+          t->network_observation == ESP8266_NET_OBS_RX_MODE) && !t->network_seen)) {
+        return ESP8266_ERROR_PROTOCOL;
+    }
+#endif
     /* Classification/qualification may take time; expired evidence cannot publish. */
     now = h->port->required.now_ms(h->port->context);
     const esp8266_status_t stop = esp8266_ready_stop(h, now);

@@ -31,6 +31,10 @@ typedef struct {
     bool tail;
     bool invalid_tx;
     bool public_command;
+#if ESP8266_ENABLE_NETWORK && ESP8266_ENABLE_CUSTOM_AT
+    const char *net_wire, *net_reply;
+    esp8266_connection_t links[2];
+#endif
     bool inactive;
     bool retired;
     bool qualified;
@@ -53,12 +57,28 @@ typedef struct {
 
 static const char *const stems[] = {
     [ESP8266_CMD_AT] = "AT", [ESP8266_CMD_GMR] = "AT+GMR"
+#if ESP8266_ENABLE_NETWORK && ESP8266_ENABLE_CUSTOM_AT
+    , [ESP8266_CMD_CIPMUX] = "AT+CIPMUX",
+    [ESP8266_CMD_CIPRECVMODE] = "AT+CIPRECVMODE",
+    [ESP8266_CMD_CIPSTATE] = "AT+CIPSTATE",
+    [ESP8266_CMD_CIPDINFO] = "AT+CIPDINFO"
+#endif
 };
 static const uint8_t command[] = "AT\r\nAT+GMR\r\n";
 #if ESP8266_ENABLE_CUSTOM_AT
 static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COUNT] = {
     [ESP8266_CMD_AT][ESP8266_AT_EXECUTE] = {.supported = true,
         .required_capabilities = ESP8266_FW_BASE_AT}
+#if ESP8266_ENABLE_NETWORK
+    , [ESP8266_CMD_CIPMUX][ESP8266_AT_QUERY] = {.supported = true,
+        .required_capabilities = ESP8266_FW_BASE_AT},
+    [ESP8266_CMD_CIPRECVMODE][ESP8266_AT_QUERY] = {.supported = true,
+        .required_capabilities = ESP8266_FW_BASE_AT},
+    [ESP8266_CMD_CIPSTATE][ESP8266_AT_QUERY] = {.supported = true,
+        .required_capabilities = ESP8266_FW_BASE_AT},
+    [ESP8266_CMD_CIPDINFO][ESP8266_AT_SET] = {.supported = true,
+        .required_capabilities = ESP8266_FW_BASE_AT, .effects = ESP8266_AT_EFFECT_PARSER}
+#endif
 };
 #endif
 static const char identity[] =
@@ -114,6 +134,18 @@ static esp8266_tx_result_t write_tx(void *context, const uint8_t *data, size_t l
     if (f->tx_status == ESP8266_IO_BUSY) {
         return (esp8266_tx_result_t){0u, ESP8266_IO_BUSY};
     }
+#if ESP8266_ENABLE_NETWORK && ESP8266_ENABLE_CUSTOM_AT
+    if (f->net_wire) {
+        const size_t total = strlen(f->net_wire);
+        assert(length <= total - f->written);
+        assert(memcmp(data, f->net_wire + f->written, length) == 0);
+        f->written += length;
+        if (f->written == total) {
+            enqueue_text(f, f->net_reply);
+        }
+        return (esp8266_tx_result_t){length, f->tx_status};
+    }
+#endif
     assert(length <= sizeof(f->wire) - f->written);
     assert(memcmp(data, command + f->written, length) == 0);
     memcpy(f->wire + f->written, data, length);
@@ -218,10 +250,20 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
     };
     f->registry[0] = &f->profile;
 #if ESP8266_ENABLE_CUSTOM_AT
-    if (owner == 4u) {
+    if (owner == 4u || owner == 5u) {
         f->profile.rules = rules;
         f->profile.rule_count = ESP8266_CMD_COUNT;
     }
+#if ESP8266_ENABLE_NETWORK
+    if (owner == 5u) {
+        const uint32_t optional = ESP8266_FW_MULTI_CONNECTION | ESP8266_FW_ACTIVE_RX |
+            ESP8266_FW_PASSIVE_RX_TCP;
+        f->profile.capabilities.known |= optional;
+        f->profile.capabilities.supported |= optional;
+        f->profile.limits.max_connections = 2u;
+        f->profile.limits.max_frame_length = 32u;
+    }
+#endif
 #endif
     esp8266_config_t config = {
         .uart = {.baud_rate = 115200u, .data_bits = 8u},
@@ -238,9 +280,23 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
             .method_count = methods ? count : 1u, .max_attempts = attempts, .backoff_ms = backoff}
     };
 #if ESP8266_ENABLE_CUSTOM_AT
-    if (owner == 4u) {
+    if (owner == 4u || owner == 5u) {
         config.features |= ESP8266_FEATURE_CUSTOM_AT;
     }
+#if ESP8266_ENABLE_NETWORK
+    if (owner == 5u) {
+#if ESP8266_ENABLE_TCP
+        config.features |= ESP8266_FEATURE_TCP;
+#elif ESP8266_ENABLE_TLS
+        config.features |= ESP8266_FEATURE_TLS;
+#else
+        config.features |= ESP8266_FEATURE_UDP;
+#endif
+        config.network.connections = (esp8266_connection_storage_t){f->links, 2u};
+        config.network.max_rx_chunk_size = 8u;
+        config.network.max_tx_chunk_size = 8u;
+    }
+#endif
 #endif
 #if ESP8266_ENABLE_AUTO_RECOVERY
     if (owner == 3u) {
@@ -798,6 +854,110 @@ static void test_full_lifecycle(void)
 }
 #endif
 
+#if ESP8266_ENABLE_NETWORK && ESP8266_ENABLE_CUSTOM_AT
+static void net_setup(fixture_t *f, esp8266_time_t now, size_t rx, size_t tx)
+{
+    setup_policy(f, 5u, ESP8266_RECOVERY_RESET, now, false, NULL, 0u, 1u, 0u);
+    lifecycle_ready(f, rx, tx);
+    assert(f->h.network.mode == ESP8266_CONNECTION_MODE_UNKNOWN);
+    assert(f->h.network.rx_mode == ESP8266_RX_MODE_UNKNOWN);
+    assert(!f->h.network.table_valid && !f->h.network.remote_info_known);
+    assert(!(f->h.firmware_caps.known &
+        (ESP8266_FW_ACTIVE_RX | ESP8266_FW_MULTI_CONNECTION | ESP8266_FW_PASSIVE_RX_TCP)));
+}
+
+static esp8266_status_t net_command(fixture_t *f, const char *wire, const char *reply,
+                                   uint32_t effects, size_t rx, size_t tx)
+{
+    f->net_wire = wire;
+    f->net_reply = reply;
+    f->written = f->read_offset = f->read_length = 0u;
+    const esp8266_command_t cmd = {
+        .command = {(const uint8_t *)wire, strlen(wire) - 2u}, .effects = effects
+    };
+    esp8266_transaction_id_t id = 0u;
+    const esp8266_status_t admitted = esp8266_submit(&f->h, &cmd, &id);
+    if (admitted != ESP8266_PENDING) {
+        return admitted;
+    }
+    const esp8266_network_context_t before = f->h.network;
+    const uint32_t prior_caps = f->h.firmware_caps.known;
+    for (unsigned int i = 0u; i < 120u && f->h.terminal.state != ESP8266_MAILBOX_PENDING; ++i) {
+        const esp8266_status_t s = step(f, rx, tx, 0u);
+        if (s != ESP8266_OK && s != ESP8266_PENDING) {
+            assert(f->h.state == ESP8266_STATE_FAULT);
+            break;
+        }
+        if (f->h.terminal.state == ESP8266_MAILBOX_RESERVED) {
+            assert(f->h.network.mode == before.mode && f->h.network.rx_mode == before.rx_mode);
+            assert(f->h.network.remote_info_known == before.remote_info_known);
+            assert(f->h.firmware_caps.known == prior_caps);
+        }
+    }
+    assert(f->h.terminal.state == ESP8266_MAILBOX_PENDING);
+    esp8266_transaction_result_t result;
+    assert(esp8266_take_result(&f->h, &result) == ESP8266_OK && result.transaction_id == id);
+    if (f->h.state == ESP8266_STATE_READY) {
+        assert(step(f, rx, tx, 0u) == ESP8266_OK && !f->h.tx_quiescence_required);
+    }
+    return result.status;
+}
+
+static void test_network_qualification(void)
+{
+    for (size_t rx = 1u; rx <= 4u; ++rx) {
+        for (size_t tx = 1u; tx <= 4u; ++tx) {
+            for (unsigned int variant = 0u; variant < 2u; ++variant) {
+                fixture_t f;
+                net_setup(&f, variant ? UINT32_MAX - 100u : 7u, rx, tx);
+                assert(net_command(&f, "AT+CIPDINFO=0\r\n", "OK\r\n",
+                    ESP8266_AT_EFFECT_PARSER, rx, tx) == ESP8266_ERROR_UNSUPPORTED);
+                assert(!f.written);
+                assert(net_command(&f, "AT+CIPMUX?\r\n", variant ? "+CIPMUX:1\r\nOK\r\n" :
+                    "+CIPMUX:0\r\nOK\r\n", 0u, rx, tx) == ESP8266_OK);
+                assert(f.h.network.mode == (variant ? ESP8266_CONNECTION_MODE_MULTIPLE :
+                    ESP8266_CONNECTION_MODE_SINGLE));
+                assert(net_command(&f, "AT+CIPRECVMODE?\r\n", variant ? "+CIPRECVMODE:1\r\nOK\r\n" :
+                    "+CIPRECVMODE:0\r\nOK\r\n", 0u, rx, tx) == ESP8266_OK);
+                assert(f.h.network.rx_mode == (variant ? ESP8266_RX_MODE_PASSIVE : ESP8266_RX_MODE_ACTIVE));
+                assert(f.h.firmware_caps.supported & (variant ? ESP8266_FW_PASSIVE_RX_TCP : ESP8266_FW_ACTIVE_RX));
+                assert(!f.h.network.table_valid && !f.h.network.remote_info_known);
+                assert(net_command(&f, "AT+CIPSTATE?\r\n", "OK\r\n", 0u, rx, tx) == ESP8266_OK);
+                assert(f.h.network.table_valid && !f.h.network.remote_info_known);
+                assert(net_command(&f, "AT+CIPDINFO=0\r\n", "OK\r\n",
+                    ESP8266_AT_EFFECT_PARSER, rx, tx) == ESP8266_OK);
+                assert(f.h.network.remote_info_known && !f.h.network.remote_info);
+                assert(f.h.network.table_valid && f.h.session_id == 1u);
+            }
+        }
+    }
+
+    fixture_t f;
+    net_setup(&f, 0u, 4u, 4u);
+    assert(net_command(&f, "AT+CIPSTATE?\r\n",
+        "+CIPSTATE:0,\"TCP\",\"192.0.2.1\",80,1234,0\r\nOK\r\n", 0u, 4u, 4u) == ESP8266_OK);
+    assert(!f.h.network.table_valid && !f.links[0].handle.generation);
+    assert(net_command(&f, "AT+CIPSTATE?\r\n", "WIFI CONNECTED\r\nOK\r\n", 0u, 4u, 4u) == ESP8266_OK);
+    assert(!f.h.network.table_valid);
+    assert(net_command(&f, "AT+CIPMUX?\r\n", "ERROR\r\n", 0u, 4u, 4u) == ESP8266_ERROR_FIRMWARE);
+    assert(f.h.network.mode == ESP8266_CONNECTION_MODE_UNKNOWN);
+    assert(net_command(&f, "AT+CIPMUX?\r\n", "OK\r\n", 0u, 4u, 4u) == ESP8266_ERROR_PROTOCOL);
+    assert(f.h.state == ESP8266_STATE_FAULT);
+
+    net_setup(&f, 0u, 4u, 4u);
+    assert(net_command(&f, "AT+CIPRECVMODE?\r\n", "+CIPRECVMODE:0\r\n+CIPRECVMODE:1\r\nOK\r\n",
+        0u, 4u, 4u) == ESP8266_ERROR_PROTOCOL);
+    assert(f.h.state == ESP8266_STATE_FAULT);
+    assert(!(f.h.firmware_caps.known & ESP8266_FW_ACTIVE_RX));
+
+    net_setup(&f, 0u, 4u, 4u);
+    assert(net_command(&f, "AT+CIPSTATE?\r\n", "OK\r\n", 0u, 4u, 4u) == ESP8266_OK);
+    assert(net_command(&f, "AT+CIPDINFO=0\r\n", "ERROR\r\n", ESP8266_AT_EFFECT_PARSER,
+        4u, 4u) == ESP8266_ERROR_FIRMWARE);
+    assert(!f.h.network.remote_info_known);
+}
+#endif
+
 int main(void)
 {
     if (ESP8266_ENABLE_PROFILE_ESP_AT_2_3) {
@@ -807,6 +967,9 @@ int main(void)
         test_retry_policy();
 #if ESP8266_ENABLE_CUSTOM_AT
         test_full_lifecycle();
+#if ESP8266_ENABLE_NETWORK
+        test_network_qualification();
+#endif
 #endif
 #if ESP8266_ENABLE_AUTO_RECOVERY
         test_auto_recovery();

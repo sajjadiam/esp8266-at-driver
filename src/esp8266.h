@@ -1186,6 +1186,12 @@ typedef struct {
      */
     bool wire_exposed;
     bool echo_seen; /**< One exact command echo after complete TX. */
+#if ESP8266_ENABLE_NETWORK && ESP8266_ENABLE_CUSTOM_AT
+    uint8_t network_observation; /**< Exact qualified network command kind, zero if none. */
+    uint8_t network_value; /**< Candidate wire value; published only after qualified OK. */
+    bool network_seen; /**< Exactly one expected mode response observed. */
+    bool network_conflict; /**< Unsolicited report or nonempty socket census. */
+#endif
     bool cancel_requested; /**< Cancellation pending. */
     bool phase_deadline_valid; /**< Phase armed. */
     bool overall_deadline_valid; /**< Overall armed. */
@@ -1537,8 +1543,13 @@ esp8266_status_t esp8266_build_command(
  *
  * @details Copies text, appends CR/LF and reserves terminal slot before returning. Rejects
  *     unknown effects or grammar. This increment admits only qualified read-only AT forms and
- *     fixed-length TCP/TLS CIPSEND in normal mode. Raw mutations, UDP sends, passthrough and
- *     custom completion are unsupported. For sends, process must revalidate the captured target
+ *     fixed-length TCP/TLS CIPSEND in normal mode. With network compiled/enabled,
+ *     exact CIPMUX?, CIPRECVMODE?, CIPSTATE? qualify observations; CIPDINFO=0
+ *     with parser effect is allowed only after a pristine empty socket census.
+ *     All forms require matching profile rules and exact canonical stems. Evidence
+ *     commits only after terminal OK; ambiguous URCs or nonempty census invalidate
+ *     the table, and no existing socket is adopted. Other raw mutations, UDP sends,
+ *     passthrough and custom completion are unsupported. For sends, process must revalidate the captured target
  *     generation, pending UART faults and the command boundary before the first TX. Timeout
  *     overrides are resolved at admission; TX and overall deadlines start at admission.
  *     The earlier deadline expires first.
