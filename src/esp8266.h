@@ -421,7 +421,7 @@ typedef struct {
     const esp8266_command_rule_t (*rules)[ESP8266_AT_TYPE_COUNT]; /**< Per-form rules. */
     size_t rule_count; /**< Number of command rows. */
     esp8266_firmware_limits_t limits; /**< Qualified limits. */
-    esp8266_version_t version; /**< Qualified version. */
+    esp8266_version_t version; /**< Qualified binary release version (ESP-AT Bin version). */
     esp8266_const_buffer_t identity; /**< Exact profile-defined identity signature. */
     esp8266_firmware_caps_t capabilities; /**< Documented capabilities, subject to detection. */
     esp8266_firmware_family_t family; /**< Firmware family. */

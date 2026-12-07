@@ -128,4 +128,32 @@ esp8266_at_probe_result_t esp8266_bootstrap_gmr_step(
     size_t max_tx
 );
 
+/** @brief Unpublished exact-profile match and directly observed capability evidence. */
+typedef struct {
+    const esp8266_profile_t *profile;
+    esp8266_firmware_caps_t observed;
+} esp8266_profile_candidate_t;
+
+/**
+ * @brief Match a complete current GMR candidate against the immutable registry.
+ * @param[in] handle Admitted bootstrap owner, AT/GMR completed, not synchronized.
+ * @param[in] now Fresh time; admission deadline must not have expired.
+ * @param[out] candidate Disjoint result; unchanged on rejection.
+ * @details Exact full metadata bytes and binary release version required.
+ *     AUTO/ESP_AT select ESP_AT profiles; CUSTOM selects explicitly provisioned
+ *     custom profiles reusing a compiled ESP-AT grammar. NONOS not qualified yet.
+ *     Multiple eligible exact signatures are configuration errors even if identical
+ *     pointers. No fabricated built-in release identities. Declared capabilities
+ *     must include observed base AT, version query and normal mode; optional
+ *     capabilities remain unverified. No I/O, clock, handle mutation or session commit.
+ *     Caller must recheck time and RX trust before committing.
+ * @return OK for one valid candidate, UNSUPPORTED for no eligible match,
+ *     INVALID_CONFIG for ambiguous or inconsistent exact match, TIMEOUT on expiry.
+ */
+esp8266_status_t esp8266_bootstrap_profile_match(
+    const esp8266_handle_t *handle,
+    esp8266_time_t now,
+    esp8266_profile_candidate_t *candidate
+);
+
 #endif /* ESP8266_RECOVERY_H */

@@ -3819,3 +3819,142 @@ esp8266_status_t esp8266_gmr_line(
     context->seen |= bit;
     return ESP8266_PENDING;
 }
+
+/* =========================================================================
+ * Internal T08C4: exact pre-profile identity qualification
+ * ========================================================================= */
+
+static bool esp8266_profile_version_equal(
+    const esp8266_version_t *a, const esp8266_version_t *b
+)
+{
+    return a->major == b->major && a->minor == b->minor &&
+        a->patch == b->patch && a->revision == b->revision;
+}
+
+static bool esp8266_profile_identity_equal(
+    const esp8266_const_buffer_t *identity, const esp8266_gmr_context_t *gmr
+)
+{
+    if (!identity->data || identity->length != gmr->used) {
+        return false;
+    }
+    for (size_t i = 0u; i < gmr->used; ++i) {
+        if (identity->data[i] != gmr->identity.data[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* A policy choice never substitutes for observed family and exact identity. */
+static bool esp8266_profile_policy_match(
+    esp8266_profile_selection_t selection, const esp8266_profile_t *profile
+)
+{
+    if (selection == ESP8266_PROFILE_CUSTOM) {
+        return ESP8266_ENABLE_CUSTOM_PROFILE && profile->family == ESP8266_FIRMWARE_CUSTOM;
+    }
+    return (selection == ESP8266_PROFILE_AUTO || selection == ESP8266_PROFILE_ESP_AT) &&
+        profile->family == ESP8266_FIRMWARE_ESP_AT;
+}
+
+esp8266_status_t esp8266_bootstrap_profile_match(
+    const esp8266_handle_t *h, esp8266_time_t now,
+    esp8266_profile_candidate_t *candidate
+)
+{
+    if (!h || !candidate) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (h->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    const esp8266_recovery_context_t *r = &h->recovery;
+    const esp8266_gmr_context_t *g = &r->gmr;
+    const bool start = esp8266_probe_start_owner(h);
+    if (!h->port || h->synchronized || h->terminal.state != ESP8266_MAILBOX_EMPTY ||
+        h->transaction.state != ESP8266_TRANSACTION_IDLE ||
+        h->parser.state != ESP8266_PARSER_TEXT || h->parser.cr_pending ||
+        h->parser.line_length || h->parser.frame_remaining || h->parser.frame_deadline_valid ||
+        h->parser.header_quoted ||
+        r->at_probe_phase != ESP8266_AT_PROBE_DONE ||
+        r->at_probe_offset != sizeof(esp8266_probe_at) ||
+        r->gmr_probe_phase != ESP8266_AT_PROBE_DONE ||
+        r->gmr_probe_offset != sizeof(esp8266_probe_gmr) || g->phase != ESP8266_GMR_DONE ||
+        !g->identity.data || g->identity.data != h->config.workspace.command.data ||
+        g->identity.capacity != h->config.workspace.command.capacity ||
+        !g->used || g->used > g->identity.capacity ||
+        h->parser.chunk_offset > h->parser.chunk_length ||
+        h->parser.chunk_length > h->config.workspace.rx_chunk.capacity) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (h->state == ESP8266_STATE_PROBING) {
+        if (!start || h->config.attach_mode != ESP8266_ATTACH_CLEAN_SESSION ||
+            h->session_id || h->fault.latched) {
+            return ESP8266_ERROR_INVALID_STATE;
+        }
+    } else if (h->state == ESP8266_STATE_RECOVERING) {
+        if ((!start && !r->deadline_valid) ||
+            r->physical_phase != ESP8266_PHYSICAL_DONE ||
+            r->boot_phase != ESP8266_BOOT_QUALIFIED) {
+            return ESP8266_ERROR_INVALID_STATE;
+        }
+    } else {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (esp8266_pending_due(now, start ? h->start_deadline_ms : r->deadline_ms, true)) {
+        return ESP8266_ERROR_TIMEOUT;
+    }
+
+    /* Legacy/custom grammars need independent evidence; do not infer from version. */
+    const uint8_t required = ESP8266_GMR_AT_VERSION | ESP8266_GMR_SDK_VERSION |
+        ESP8266_GMR_COMPILE | ESP8266_GMR_BIN_VERSION;
+    if (g->info.family != ESP8266_FIRMWARE_ESP_AT || !g->esp8266_marker ||
+        (g->seen & required) != required || !g->info.at_version_valid ||
+        !g->info.sdk_version_valid || !g->info.binary_version_valid) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    if (!esp8266_features_valid(h->config.features, h->port->capabilities)) {
+        return ESP8266_ERROR_INVALID_CONFIG;
+    }
+
+    const esp8266_profile_registry_t *registry = &h->config.profile_registry;
+    if (!esp8266_storage_valid(registry->profiles, registry->count, sizeof(*registry->profiles))) {
+        return ESP8266_ERROR_INVALID_CONFIG;
+    }
+    const esp8266_profile_t *match = NULL;
+    for (size_t i = 0u; i < registry->count; ++i) {
+        const esp8266_profile_t *p = registry->profiles[i];
+        if (!p) {
+            return ESP8266_ERROR_INVALID_CONFIG;
+        }
+        if (!esp8266_profile_policy_match(h->config.profile, p) ||
+            !esp8266_profile_identity_equal(&p->identity, g)) {
+            continue;
+        }
+        if (match) {
+            return ESP8266_ERROR_INVALID_CONFIG;
+        }
+        match = p;
+    }
+    if (!match) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+
+    const uint32_t observed = ESP8266_FW_BASE_AT | ESP8266_FW_VERSION_QUERY |
+        ESP8266_FW_NORMAL_MODE;
+    if (!esp8266_profile_valid(match) ||
+        (match->grammar != ESP8266_GRAMMAR_ESP_AT_2_3 &&
+         match->grammar != ESP8266_GRAMMAR_ESP_AT_2_2) ||
+        !esp8266_profile_version_equal(&match->version, &g->info.binary_version) ||
+        match->limits.max_command_length < sizeof(esp8266_probe_gmr) ||
+        (match->capabilities.supported & observed) != observed) {
+        return ESP8266_ERROR_INVALID_CONFIG;
+    }
+    /* These are the only firmware capabilities independently observed so far. */
+    *candidate = (esp8266_profile_candidate_t){
+        .profile = match, .observed = { .known = observed, .supported = observed }
+    };
+    return ESP8266_OK;
+}
