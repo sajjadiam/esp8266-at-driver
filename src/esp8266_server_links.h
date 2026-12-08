@@ -8,6 +8,41 @@
 
 #if ESP8266_ENABLE_TCP_SERVER
 
+/* Accepted sockets are usable only after verified setup (or graceful stop).
+ * The private listener proof is deliberately distinct from the reserved
+ * public software capability. No proof is inferred from the socket role alone.
+ */
+static inline bool esp8266_server_socket_ready(
+    const esp8266_handle_t *h, const esp8266_connection_t *c)
+{
+    const esp8266_server_state_t *s = &h->network.server;
+    const uint32_t cap = ESP8266_FW_BASE_AT | ESP8266_FW_NORMAL_MODE |
+        ESP8266_FW_MULTI_CONNECTION | ESP8266_FW_ACTIVE_RX;
+    const esp8266_connection_storage_t *storage = &h->config.network.connections;
+    return c && h->state == ESP8266_STATE_READY && h->synchronized &&
+        !h->fault.latched && h->network.table_valid && h->session_id &&
+        s->session_id == h->session_id && s->inbound_owned && !s->executor_active &&
+        s->limit_confirmed && s->timeout_confirmed && s->port && s->max_connections &&
+        ((s->phase == ESP8266_SERVER_LISTENING && s->listener == ESP8266_LISTENER_ACTIVE) ||
+         (s->phase == ESP8266_SERVER_STOPPED && s->listener == ESP8266_LISTENER_ABSENT)) &&
+        h->profile && h->profile->family == ESP8266_FIRMWARE_ESP_AT &&
+        h->profile->grammar == ESP8266_GRAMMAR_ESP_AT_2_3 &&
+        (h->profile->capabilities.known & h->profile->capabilities.supported &
+         ESP8266_FW_TCP_SERVER) &&
+        (h->firmware_caps.known & h->firmware_caps.supported & cap) == cap &&
+        (h->config.features & ESP8266_FEATURE_TCP) &&
+        h->network.mode == ESP8266_CONNECTION_MODE_MULTIPLE &&
+        h->network.rx_mode == ESP8266_RX_MODE_ACTIVE &&
+        h->network.remote_info_known && !h->network.remote_info &&
+        c->handle.session_id == h->session_id && c->handle.generation &&
+        c->handle.link_id < h->profile->limits.max_connections &&
+        storage->data && c->handle.link_id < storage->capacity &&
+        c == &storage->data[c->handle.link_id] &&
+        c->role == ESP8266_ROLE_SERVER_ACCEPTED && c->transport == ESP8266_TRANSPORT_TCP &&
+        !c->rx_data_lost &&
+        (c->state == ESP8266_CONNECTION_OPEN || c->state == ESP8266_CONNECTION_CLOSED);
+}
+
 /* CLOSED records are reusable only after all RX bytes and frame ownership
  * have been retired. No callback, I/O or event publication in this helper.
  */

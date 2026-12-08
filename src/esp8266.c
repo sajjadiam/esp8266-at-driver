@@ -1310,9 +1310,10 @@ esp8266_status_t esp8266_build_command(
 static esp8266_status_t esp8266_submit_validate(
     const esp8266_handle_t *handle,
     const esp8266_command_t *command,
-    const esp8266_transaction_id_t *id, bool raw
+    const esp8266_transaction_id_t *id, bool raw, bool accepted_socket
 )
 {
+    (void)accepted_socket;
     if (!handle || !command || !id || !command->command.data || !command->command.length ||
         !esp8266_storage_valid(command->payload.data, command->payload.length, 1u) ||
         !esp8266_storage_valid(command->response.data, command->response.capacity, 1u)) {
@@ -1322,9 +1323,9 @@ static esp8266_status_t esp8266_submit_validate(
         return ESP8266_ERROR_NOT_INITIALIZED;
     }
 #if ESP8266_ENABLE_TCP_SERVER
-    /* Until accepted-link operation qualification, no unrelated command may
-     * run in a server-owned session. Recovery still uses its own admission. */
-    if (handle->network.server.inbound_owned) {
+    /* Only typed send/close after identity and listener proof can bypass
+     * server exclusivity. Raw AT and other commands never receive this permit. */
+    if (handle->network.server.inbound_owned && !accepted_socket) {
         return ESP8266_ERROR_BUSY;
     }
 #endif
@@ -1693,17 +1694,21 @@ static bool esp8266_submit_send_target(
                 (handle->config.features & ESP8266_FEATURE_TCP);
             const bool tls = ESP8266_ENABLE_TLS && connection->transport == ESP8266_TRANSPORT_TLS &&
                 (handle->config.features & ESP8266_FEATURE_TLS);
-            const uint32_t capability = tcp ?
-                (connection->role == ESP8266_ROLE_SERVER_ACCEPTED ? ESP8266_FW_TCP_SERVER :
-                 ESP8266_FW_TCP_CLIENT) : ESP8266_FW_TLS_CLIENT;
-            if ((!tcp && !tls) ||
-                (connection->role == ESP8266_ROLE_SERVER_ACCEPTED &&
-                 !(handle->config.features & ESP8266_FEATURE_TCP_SERVER)) ||
-                (connection->role != ESP8266_ROLE_CLIENT &&
-                 (!tcp || connection->role != ESP8266_ROLE_SERVER_ACCEPTED)) ||
-                (handle->firmware_caps.known & capability) != capability ||
-                (handle->firmware_caps.supported & capability) != capability) {
+            if (connection->role == ESP8266_ROLE_SERVER_ACCEPTED) {
+#if ESP8266_ENABLE_TCP_SERVER
+                if (!tcp || !esp8266_server_socket_ready(handle, connection)) {
+                    return false;
+                }
+#else
                 return false;
+#endif
+            } else {
+                const uint32_t capability = tcp ? ESP8266_FW_TCP_CLIENT : ESP8266_FW_TLS_CLIENT;
+                if ((!tcp && !tls) || connection->role != ESP8266_ROLE_CLIENT ||
+                    (handle->firmware_caps.known & capability) != capability ||
+                    (handle->firmware_caps.supported & capability) != capability) {
+                    return false;
+                }
             }
         }
         *target = connection->handle;
@@ -2059,7 +2064,7 @@ esp8266_status_t esp8266_submit(
     esp8266_transaction_id_t *transaction_id
 )
 {
-    esp8266_status_t status = esp8266_submit_validate(handle, command, transaction_id, true);
+    esp8266_status_t status = esp8266_submit_validate(handle, command, transaction_id, true, false);
     if (status != ESP8266_OK) {
 #if ESP8266_ENABLE_STATISTICS
         if (status == ESP8266_ERROR_BUSY) {
@@ -2091,7 +2096,7 @@ static esp8266_status_t esp8266_wifi_admit(
     const esp8266_command_t cmd = {
         .command = {(const uint8_t *)text, n}, .effects = effects
     };
-    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false);
+    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false, false);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -2667,7 +2672,7 @@ static esp8266_status_t esp8266_scan_admit(
     esp8266_handle_t *h, const esp8266_command_t *cmd, bool prepare,
     esp8266_transaction_id_t *id)
 {
-    esp8266_status_t status = esp8266_submit_validate(h, cmd, id, false);
+    esp8266_status_t status = esp8266_submit_validate(h, cmd, id, false, false);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -2882,7 +2887,19 @@ static esp8266_status_t esp8266_net_admit(
     esp8266_handle_t *h, const esp8266_command_t *cmd, size_t slot,
     bool opening, esp8266_transport_t transport, esp8266_transaction_id_t *id)
 {
-    esp8266_status_t status = esp8266_submit_validate(h, cmd, id, false);
+    bool accepted_socket = false;
+#if ESP8266_ENABLE_TCP_SERVER
+    if (!opening) {
+        const esp8266_connection_t *c = &h->config.network.connections.data[slot];
+        if (c->role == ESP8266_ROLE_SERVER_ACCEPTED) {
+            accepted_socket = esp8266_server_socket_ready(h, c);
+            if (!accepted_socket) {
+                return ESP8266_ERROR_INVALID_STATE;
+            }
+        }
+    }
+#endif
+    esp8266_status_t status = esp8266_submit_validate(h, cmd, id, false, accepted_socket);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -2904,6 +2921,9 @@ static esp8266_status_t esp8266_net_admit(
         .command = *cmd, .network_slot = slot, .network_value = (uint8_t)transport,
         .network_observation = opening ? ESP8266_NET_OBS_CONNECT : ESP8266_NET_OBS_CLOSE
     };
+    if (!opening) {
+        next.target = h->config.network.connections.data[slot].handle;
+    }
     if (!esp8266_submit_timeouts(h, &next.command)) {
         return ESP8266_ERROR_INVALID_CONFIG;
     }
@@ -2925,6 +2945,11 @@ esp8266_status_t esp8266_connect(
     if (esp8266_operation_busy(h)) {
         return ESP8266_ERROR_BUSY;
     }
+#if ESP8266_ENABLE_TCP_SERVER
+    if (h->network.server.inbound_owned) {
+        return ESP8266_ERROR_BUSY;
+    }
+#endif
     const bool tcp = ESP8266_ENABLE_TCP && request->transport == ESP8266_TRANSPORT_TCP;
     const bool udp = ESP8266_ENABLE_UDP && request->transport == ESP8266_TRANSPORT_UDP;
     if ((!tcp && !udp) || !h->profile || !h->network.remote_info_known ||
@@ -3084,7 +3109,7 @@ esp8266_status_t esp8266_qualify_network(
     const esp8266_command_t cmd = {
         .command = {(const uint8_t *)text, n}, .effects = effects
     };
-    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false);
+    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false, false);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -3111,7 +3136,7 @@ static esp8266_status_t esp8266_net_set_mode(
             mux ? sizeof("AT+CIPMUX=0") - 1u : sizeof("AT+CIPRECVMODE=0") - 1u},
         .effects = ESP8266_AT_EFFECT_PARSER | ESP8266_AT_EFFECT_NETWORK
     };
-    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false);
+    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false, false);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -3202,7 +3227,11 @@ static esp8266_status_t esp8266_net_send(
         .stream_length = request->stream_length
 #endif
     };
-    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false);
+    bool accepted_socket = false;
+#if ESP8266_ENABLE_TCP_SERVER
+    accepted_socket = !datagram && esp8266_server_socket_ready(h, c);
+#endif
+    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false, accepted_socket);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -6962,12 +6991,20 @@ static esp8266_status_t esp8266_ready_line(
          */
         if (!opening && h->network.server.inbound_owned &&
             (response.kind == ESP8266_RESPONSE_CONNECT || response.link_id != link)) {
+            /* The closing slot remains reserved until its terminal record.
+             * A same-ID reconnect would make the in-flight close ambiguous. */
+            if (response.kind == ESP8266_RESPONSE_CONNECT && response.link_id == link) {
+                return ESP8266_ERROR_CONNECTION_LOST;
+            }
             const esp8266_status_t status = esp8266_urc_dispatch(h, &response, now);
             return status == ESP8266_OK && h->network.table_valid ?
                 ESP8266_PENDING : ESP8266_ERROR_CONNECTION_LOST;
         }
 #endif
         if (owned->state != ESP8266_TRANSACTION_WAIT_RESPONSE ||
+            (!opening && (owned->target.session_id != slot->handle.session_id ||
+             owned->target.generation != slot->handle.generation ||
+             owned->target.link_id != slot->handle.link_id)) ||
             !response.link_id_valid || response.link_id != link || owned->network_seen ||
             response.kind != (opening ? ESP8266_RESPONSE_CONNECT : ESP8266_RESPONSE_CLOSED)) {
             return ESP8266_ERROR_PROTOCOL;
@@ -7156,6 +7193,14 @@ static esp8266_status_t esp8266_ready_line(
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
     if (t->network_observation == ESP8266_NET_OBS_CONNECT ||
         t->network_observation == ESP8266_NET_OBS_CLOSE) {
+        if (t->network_observation == ESP8266_NET_OBS_CLOSE) {
+            const esp8266_connection_t *c = &h->config.network.connections.data[t->network_slot];
+            if (t->target.session_id != c->handle.session_id ||
+                t->target.generation != c->handle.generation ||
+                t->target.link_id != c->handle.link_id) {
+                return ESP8266_ERROR_CONNECTION_LOST;
+            }
+        }
         if (t->network_conflict || !h->network.table_valid ||
             (decision.outcome == ESP8266_OUTCOME_SUCCEEDED && !t->network_seen) ||
             (decision.outcome != ESP8266_OUTCOME_SUCCEEDED && t->network_seen)) {
@@ -7367,7 +7412,7 @@ esp8266_status_t esp8266_pull_rx(esp8266_handle_t *h,
     const esp8266_command_t cmd = {
         .command = {text, n}, .effects = ESP8266_AT_EFFECT_NETWORK
     };
-    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false);
+    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false, false);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -7494,6 +7539,12 @@ esp8266_status_t esp8266_read(
     if (!esp8266_stream_transport(h, c)) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
+#if ESP8266_ENABLE_TCP_SERVER
+    if ((c->role == ESP8266_ROLE_SERVER_ACCEPTED || h->network.server.inbound_owned) &&
+        !esp8266_server_socket_ready(h, c)) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+#endif
 #if ESP8266_ENABLE_TCP && ESP8266_ENABLE_PASSIVE_RX && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
     if (esp8266_pull_active(h) && esp8266_stream_identity_equal(connection, &h->transaction.target)) {
         return ESP8266_ERROR_BUSY;
@@ -7729,6 +7780,17 @@ static esp8266_status_t esp8266_stream_header(esp8266_handle_t *h,
     }
 #else
     (void)now;
+#endif
+#if ESP8266_ENABLE_TCP_SERVER
+    /* CLOSED has been observed, but the close transaction still owns the
+     * slot until OK. No later binary frame can belong to that old socket. */
+    if (c->role == ESP8266_ROLE_SERVER_ACCEPTED &&
+        h->terminal.state == ESP8266_MAILBOX_RESERVED &&
+        h->transaction.network_observation == ESP8266_NET_OBS_CLOSE &&
+        h->transaction.network_seen &&
+        h->transaction.target.link_id == c->handle.link_id) {
+        return ESP8266_ERROR_CONNECTION_LOST;
+    }
 #endif
     if (h->network.remote_info) {
         return ESP8266_ERROR_PROTOCOL;

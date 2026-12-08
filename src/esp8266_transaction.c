@@ -3,6 +3,9 @@
  * @brief Bounded command and normal-mode send execution (T03/T04).
  */
 #include "esp8266_transaction.h"
+#if ESP8266_ENABLE_TCP_SERVER
+#include "esp8266_server_links.h"
+#endif
 
 /* Require current ownership and a live, trusted session. */
 static esp8266_status_t esp8266_transaction_check(
@@ -87,14 +90,17 @@ static bool esp8266_send_transport_valid(
         (handle->config.features & ESP8266_FEATURE_TCP);
     const bool tls = ESP8266_ENABLE_TLS && connection->transport == ESP8266_TRANSPORT_TLS &&
         (handle->config.features & ESP8266_FEATURE_TLS);
-    const bool server = connection->role == ESP8266_ROLE_SERVER_ACCEPTED;
-    if ((!tcp && !tls) || (connection->role != ESP8266_ROLE_CLIENT && !server) ||
-        (server && (!tcp || !ESP8266_ENABLE_TCP_SERVER ||
-         !(handle->config.features & ESP8266_FEATURE_TCP_SERVER)))) {
+    if (connection->role == ESP8266_ROLE_SERVER_ACCEPTED) {
+#if ESP8266_ENABLE_TCP_SERVER
+        return tcp && esp8266_server_socket_ready(handle, connection);
+#else
+        return false;
+#endif
+    }
+    if ((!tcp && !tls) || connection->role != ESP8266_ROLE_CLIENT) {
         return false;
     }
-    const uint32_t cap = tcp ? (server ? ESP8266_FW_TCP_SERVER : ESP8266_FW_TCP_CLIENT) :
-        ESP8266_FW_TLS_CLIENT;
+    const uint32_t cap = tcp ? ESP8266_FW_TCP_CLIENT : ESP8266_FW_TLS_CLIENT;
     return (handle->firmware_caps.known & cap) && (handle->firmware_caps.supported & cap);
 }
 

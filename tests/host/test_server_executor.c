@@ -13,26 +13,34 @@
 static const char *const stems[ESP8266_CMD_COUNT] = {
     [ESP8266_CMD_CIPSERVER] = "AT+CIPSERVER",
     [ESP8266_CMD_CIPSERVERMAXCONN] = "AT+CIPSERVERMAXCONN",
-    [ESP8266_CMD_CIPSTO] = "AT+CIPSTO"
+    [ESP8266_CMD_CIPSTO] = "AT+CIPSTO",
+    [ESP8266_CMD_CIPSEND] = "AT+CIPSEND",
+    [ESP8266_CMD_CIPCLOSE] = "AT+CIPCLOSE"
 };
 static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COUNT] = {
     [ESP8266_CMD_CIPSERVER][ESP8266_AT_QUERY] = {.supported = true},
     [ESP8266_CMD_CIPSERVER][ESP8266_AT_SET] = SET_RULE,
     [ESP8266_CMD_CIPSERVERMAXCONN][ESP8266_AT_SET] = SET_RULE,
-    [ESP8266_CMD_CIPSTO][ESP8266_AT_SET] = SET_RULE
+    [ESP8266_CMD_CIPSTO][ESP8266_AT_SET] = SET_RULE,
+    [ESP8266_CMD_CIPCLOSE][ESP8266_AT_SET] = SET_RULE,
+    [ESP8266_CMD_CIPSEND][ESP8266_AT_SET] = {.supported = true,
+        .effects = ESP8266_AT_EFFECT_NETWORK, .completion = ESP8266_COMPLETION_PROMPT_SEND}
 };
 static const esp8266_profile_t profile = {
     .commands = {stems, ESP8266_CMD_COUNT}, .rules = rules, .rule_count = ESP8266_CMD_COUNT,
     .capabilities = {CAPS | ESP8266_FW_TCP_SERVER, CAPS | ESP8266_FW_TCP_SERVER},
-    .limits = {.max_connections = 5u, .max_command_length = 64u, .max_frame_length = 16u},
+    .limits = {.max_connections = 5u, .max_command_length = 64u, .max_frame_length = 16u, .max_send_length = 16u},
     .family = ESP8266_FIRMWARE_ESP_AT, .grammar = ESP8266_GRAMMAR_ESP_AT_2_3
 };
 static const char *const commands[] = {
     "AT+CIPSERVER?\r\n", "AT+CIPSERVERMAXCONN=2\r\n",
-    "AT+CIPSERVER=1,8080\r\n", "AT+CIPSTO=60\r\n"
+    "AT+CIPSERVER=1,8080\r\n", "AT+CIPSTO=60\r\n",
+    "AT+CIPSEND=4,3\r\n", "xyz", "AT+CIPCLOSE=4\r\n"
 };
 static const char *const responses[] = {
-    "+CIPSERVER:0\r\nOK\r\n", "OK\r\n", "4,CONNECT\r\n+IPD,4,3:abc\r\nOK\r\n", "OK\r\n"
+    "+CIPSERVER:0\r\nOK\r\n", "OK\r\n", "4,CONNECT\r\n+IPD,4,3:abc\r\nOK\r\n", "OK\r\n",
+    "1,CONNECT\r\n+IPD,1,2:uv\r\nOK\r\n>", "\r\nSEND OK\r\n",
+    "1,CLOSED\r\n4,CLOSED\r\nOK\r\n"
 };
 typedef struct {
     esp8266_handle_t h;
@@ -42,7 +50,7 @@ typedef struct {
     const char *incoming;
     size_t read_offset, written, phase;
     esp8266_time_t now;
-    bool silence, present;
+    bool silence, present, reuse_during_close;
 } fixture_t;
 
 static uint32_t clock_now(void *context)
@@ -84,6 +92,9 @@ static esp8266_tx_result_t write_tx(void *context, const uint8_t *data, size_t l
         assert(!f->incoming);
         if (!f->silence) {
             f->incoming = f->present && !f->phase ? "+CIPSERVER:1,80\r\nOK\r\n" : responses[f->phase];
+            if (f->reuse_during_close && f->phase == 6u) {
+                f->incoming = "4,CLOSED\r\n4,CONNECT\r\nOK\r\n";
+            }
         }
         f->written = 0u;
         ++f->phase;
@@ -118,7 +129,8 @@ static void setup(fixture_t *f)
     h->config.workspace.command = (esp8266_buffer_t){f->wire, sizeof(f->wire)};
     h->config.workspace.rx_chunk = (esp8266_buffer_t){f->chunk, sizeof(f->chunk)};
     h->config.timeouts = (esp8266_timeout_config_t){
-        .tx_ms = 100u, .command_ms = 100u, .overall_ms = 100u, .frame_ms = 50u
+        .tx_ms = 100u, .command_ms = 100u, .overall_ms = 100u, .frame_ms = 50u,
+        .prompt_ms = 100u, .send_result_ms = 100u
     };
     h->config.network.connections = (esp8266_connection_storage_t){f->links, 5u};
     h->config.network.max_rx_chunk_size = sizeof(f->chunk);
@@ -189,6 +201,102 @@ static void test_lifecycle(void)
     }
 }
 
+/* Run the real public socket operations after private setup completes. */
+static void retire(fixture_t *f)
+{
+    for (unsigned int i = 0u; i < 100u && f->h.tx_quiescence_required; ++i) {
+        step(f, 4u, 4u);
+    }
+    assert(!f->h.tx_quiescence_required);
+}
+
+static void setup_listener(fixture_t *f)
+{
+    setup(f);
+    assert(esp8266_server_execute_start(&f->h, &config, 60u, 500u) == ESP8266_PENDING);
+    for (unsigned int i = 0u; i < 400u && f->h.network.server.executor_active; ++i) {
+        step(f, 4u, 4u);
+    }
+    assert(f->h.network.server.executor_status == ESP8266_OK);
+    retire(f);
+}
+
+static esp8266_transaction_result_t socket_result(fixture_t *f, bool fault)
+{
+    const esp8266_budget_t budget = {3u, 2u, 1u, 0u};
+    for (unsigned int i = 0u; i < 400u && f->h.terminal.state != ESP8266_MAILBOX_PENDING; ++i) {
+        esp8266_work_t work;
+        const esp8266_status_t status = esp8266_process(&f->h, &budget, &work);
+        assert(work.rx_bytes <= budget.max_rx_bytes && work.tx_bytes <= budget.max_tx_bytes);
+        assert(status == ESP8266_OK || status == ESP8266_PENDING ||
+            (fault && status == ESP8266_ERROR_CONNECTION_LOST));
+    }
+    esp8266_transaction_result_t result;
+    assert(esp8266_take_result(&f->h, &result) == ESP8266_OK);
+    return result;
+}
+
+static void test_socket_operations(void)
+{
+    fixture_t f;
+    setup_listener(&f);
+    const esp8266_connection_handle_t first = f.links[4].handle;
+    uint8_t bytes[4];
+    esp8266_buffer_t dest = {bytes, sizeof(bytes)};
+    size_t count = 0u;
+    assert(esp8266_read(&f.h, &first, &dest, &count) == ESP8266_OK);
+    assert(count == 3u && !memcmp(bytes, "abc", 3u));
+    const esp8266_send_request_t request = {
+        .payload = {(const uint8_t *)"xyz", 3u}, .tx_mode = ESP8266_TX_BORROWED
+    };
+    esp8266_transaction_id_t id = 99u;
+    esp8266_connection_handle_t stale = first;
+    ++stale.generation;
+    assert(esp8266_send(&f.h, &stale, &request, &id) == ESP8266_ERROR_CONNECTION_LOST);
+    assert(id == 99u);
+    assert(esp8266_disconnect(&f.h, &stale, &id) == ESP8266_ERROR_CONNECTION_LOST);
+    assert(id == 99u);
+    const esp8266_connect_request_t outgoing = {0};
+    assert(esp8266_connect(&f.h, &outgoing, &id) == ESP8266_ERROR_BUSY);
+    assert(esp8266_qualify_network(&f.h, ESP8266_NETWORK_PROBE_MUX, &id) == ESP8266_ERROR_BUSY);
+    assert(id == 99u);
+    assert(esp8266_send(&f.h, &first, &request, &id) == ESP8266_PENDING && id == 5u);
+    esp8266_transaction_result_t result = socket_result(&f, false);
+    assert(result.status == ESP8266_OK && result.transaction_id == id);
+    assert(result.bytes_confirmed_valid && result.bytes_confirmed == 3u);
+    assert(f.links[1].state == ESP8266_CONNECTION_OPEN);
+    retire(&f);
+    assert(esp8266_disconnect(&f.h, &first, &id) == ESP8266_PENDING && id == 6u);
+    result = socket_result(&f, false);
+    assert(result.status == ESP8266_OK && result.transaction_id == id);
+    assert(f.links[4].state == ESP8266_CONNECTION_CLOSED);
+    assert(f.links[1].state == ESP8266_CONNECTION_CLOSED && f.h.network.table_valid);
+    const esp8266_connection_handle_t second = f.links[1].handle;
+    assert(esp8266_read(&f.h, &second, &dest, &count) == ESP8266_OK);
+    assert(count == 2u && !memcmp(bytes, "uv", 2u));
+    assert(esp8266_send(&f.h, &first, &request, &id) == ESP8266_ERROR_CONNECTION_LOST);
+}
+
+static void test_close_reuse_conflict(void)
+{
+    fixture_t f;
+    setup_listener(&f);
+    const esp8266_connection_handle_t first = f.links[4].handle;
+    const esp8266_send_request_t request = {
+        .payload = {(const uint8_t *)"xyz", 3u}, .tx_mode = ESP8266_TX_BORROWED
+    };
+    esp8266_transaction_id_t id;
+    assert(esp8266_send(&f.h, &first, &request, &id) == ESP8266_PENDING);
+    assert(socket_result(&f, false).status == ESP8266_OK);
+    retire(&f);
+    f.reuse_during_close = true;
+    assert(esp8266_disconnect(&f.h, &first, &id) == ESP8266_PENDING);
+    const esp8266_transaction_result_t result = socket_result(&f, true);
+    assert(result.transaction_id == id && result.outcome == ESP8266_OUTCOME_UNKNOWN);
+    assert(!f.h.network.table_valid && f.links[4].handle.generation == first.generation);
+    assert(f.links[4].buffered_rx_bytes == 3u && !memcmp(f.rx[4], "abc", 3u));
+}
+
 static void test_rejections(void)
 {
     fixture_t f;
@@ -226,6 +334,8 @@ int main(void)
     test_rx_probe();
     test_lifecycle();
     test_rejections();
+    test_socket_operations();
+    test_close_reuse_conflict();
     puts("PASS (server READY executor)");
 #else
     puts("PASS (server READY executor excluded)");
