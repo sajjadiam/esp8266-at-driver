@@ -147,6 +147,21 @@ int main(void)
         test_queue(capacity);
     }
     test_copy_and_failure();
+    {
+        fixture_t f = {0};
+        uint8_t memory[16];
+        esp8266_buffered_port_t b = {0};
+        esp8266_buffered_port_config_t config = {
+            .context = &f, .enter = enter, .leave = leave, .now_ms = now_ms,
+            .rx = memory, .rx_capacity = 8u, .tx = memory + 7u, .tx_capacity = 8u
+        };
+        assert(!esp8266_buffered_port_init(&b, &config) && !b.port.context);
+        config.tx = memory + 8u;
+        assert(esp8266_buffered_port_init(&b, &config));
+        config.tx = (uint8_t *)&b;
+        assert(!esp8266_buffered_port_init(&b, &config));
+        assert(b.port.context == &b && b.tx.data == memory + 8u);
+    }
     puts("buffered port: PASS");
     return 0;
 }

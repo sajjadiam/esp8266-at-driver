@@ -3,6 +3,7 @@
  * @brief Bounded copy-accept UART backend with explicit physical TX retirement.
  */
 #include "esp8266_buffered_port.h"
+#include "esp8266_span.h"
 
 /* Queue geometry is established at init; wrap without integer addition overflow. */
 static size_t esp8266_buffered_write(
@@ -95,7 +96,9 @@ bool esp8266_buffered_port_init(
 {
     if (!backend || !config || !config->enter || !config->leave || !config->now_ms ||
         !config->rx || !config->rx_capacity || !config->tx || !config->tx_capacity ||
-        config->rx == config->tx) {
+        !esp8266_span_disjoint(config->rx, config->rx_capacity, config->tx, config->tx_capacity) ||
+        !esp8266_span_disjoint(config->rx, config->rx_capacity, backend, sizeof(*backend)) ||
+        !esp8266_span_disjoint(config->tx, config->tx_capacity, backend, sizeof(*backend))) {
         return false;
     }
     *backend = (esp8266_buffered_port_t){

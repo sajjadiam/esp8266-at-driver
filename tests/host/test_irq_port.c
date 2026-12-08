@@ -103,6 +103,9 @@ static void setup(fixture_t *f, size_t budget)
         .staging = f->staging, .staging_capacity = sizeof(f->staging),
         .rx_budget = budget, .tx_budget = budget
     };
+    esp8266_irq_port_config_t bad = config;
+    bad.staging = f->tx + 1u;
+    assert(!esp8266_irq_port_init(&f->b, &bad) && !f->b.port.context);
     assert(esp8266_irq_port_init(&f->b, &config));
 }
 

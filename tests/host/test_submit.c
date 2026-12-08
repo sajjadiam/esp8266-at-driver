@@ -143,6 +143,24 @@ static void reject(fixture_t *f, const esp8266_command_t *c, esp8266_status_t ex
     assert(memcmp(before, f, sizeof(*f)) == 0);
 }
 
+static void test_partial_aliases(void)
+{
+    fixture_t f;
+    setup(&f);
+    esp8266_command_t c = read_command(&f);
+    c.response = (esp8266_buffer_t){f.line + 1u, sizeof(f.line) - 1u};
+    reject(&f, &c, ESP8266_ERROR_INVALID_ARG);
+    c = read_command(&f);
+    memcpy(f.wire + 1u, "AT+GMR", 6u);
+    c.command = (esp8266_const_buffer_t){f.wire + 1u, 6u};
+    reject(&f, &c, ESP8266_ERROR_INVALID_ARG);
+    memcpy(f.wire, "AT+GMR", 6u);
+    c.command = (esp8266_const_buffer_t){f.wire, 6u};
+    esp8266_transaction_id_t id = 0u;
+    assert(esp8266_submit(&f.handle, &c, &id) == ESP8266_PENDING);
+    assert(id == 1u && !memcmp(f.wire, "AT+GMR\r\n", 8u));
+}
+
 static void test_admission(void)
 {
     fixture_t f;
@@ -442,6 +460,7 @@ int main(void)
 {
 #if ESP8266_ENABLE_CUSTOM_AT
     test_admission();
+    test_partial_aliases();
     test_forms();
     test_validation();
     test_boundaries();

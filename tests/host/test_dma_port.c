@@ -108,6 +108,12 @@ static void setup(fixture_t *f, size_t budget)
         .tx_staging = f->staging, .tx_staging_capacity = sizeof(f->staging),
         .rx_budget = budget, .tx_budget = budget
     };
+    esp8266_dma_port_config_t bad = config;
+    bad.rx_scratch = f->ring + 1u;
+    assert(!esp8266_dma_port_init(&f->b, &bad) && !f->b.port.context);
+    bad = config;
+    bad.tx_staging = f->tx + 1u;
+    assert(!esp8266_dma_port_init(&f->b, &bad) && !f->b.port.context);
     assert(esp8266_dma_port_init(&f->b, &config));
 }
 

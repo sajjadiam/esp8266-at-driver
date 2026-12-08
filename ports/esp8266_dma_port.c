@@ -3,6 +3,7 @@
  * @brief Qualified circular RX and physically retired TX DMA batches.
  */
 #include "esp8266_dma_port.h"
+#include "esp8266_span.h"
 
 static esp8266_rx_result_t esp8266_dma_read_rx(
     void *context, uint8_t *destination, size_t capacity)
@@ -54,9 +55,14 @@ bool esp8266_dma_port_init(
     }
     const volatile uint8_t *const buffers[] = {config->rx_ring, config->rx_scratch,
         config->tx_staging, config->buffered.rx, config->buffered.tx};
+    const size_t capacities[] = {config->rx_ring_capacity, config->rx_scratch_capacity,
+        config->tx_staging_capacity, config->buffered.rx_capacity, config->buffered.tx_capacity};
     for (size_t i = 0u; i < sizeof(buffers) / sizeof(buffers[0]); ++i) {
+        if (!esp8266_span_disjoint(buffers[i], capacities[i], backend, sizeof(*backend))) {
+            return false;
+        }
         for (size_t j = 0u; j < i; ++j) {
-            if (buffers[i] == buffers[j]) {
+            if (!esp8266_span_disjoint(buffers[i], capacities[i], buffers[j], capacities[j])) {
                 return false;
             }
         }

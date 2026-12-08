@@ -3,6 +3,7 @@
  * @brief Bounded RX/TXE/TC interrupt service with explicit TX ownership.
  */
 #include "esp8266_irq_port.h"
+#include "esp8266_span.h"
 
 /* Owner callbacks delegate queue ownership; a software pend closes the idle race. */
 static esp8266_rx_result_t esp8266_irq_read_rx(
@@ -47,7 +48,15 @@ bool esp8266_irq_port_init(
 {
     if (!backend || !config || !config->staging || !config->staging_capacity ||
         !config->rx_budget || !config->tx_budget ||
-        config->staging == config->buffered.rx || config->staging == config->buffered.tx ||
+        !esp8266_span_disjoint(config->staging, config->staging_capacity,
+                                config->buffered.rx, config->buffered.rx_capacity) ||
+        !esp8266_span_disjoint(config->staging, config->staging_capacity,
+                                config->buffered.tx, config->buffered.tx_capacity) ||
+        !esp8266_span_disjoint(config->staging, config->staging_capacity, backend, sizeof(*backend)) ||
+        !esp8266_span_disjoint(config->buffered.rx, config->buffered.rx_capacity,
+                                backend, sizeof(*backend)) ||
+        !esp8266_span_disjoint(config->buffered.tx, config->buffered.tx_capacity,
+                                backend, sizeof(*backend)) ||
         !config->ops.read_byte || !config->ops.tx_ready || !config->ops.write_byte ||
         !config->ops.tx_complete || !config->ops.select_tx_irq || !config->ops.pend) {
         return false;

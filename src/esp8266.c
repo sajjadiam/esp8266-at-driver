@@ -8,6 +8,7 @@
 #include "esp8266_urc.h"
 #include "esp8266_recovery.h"
 #include "esp8266_gmr.h"
+#include "esp8266_span.h"
 
 #if ESP8266_ENABLE_DEFAULT_COMMAND_TABLE
 /* Default ESP-AT 2.3 stems; presence does not establish support. */
@@ -164,17 +165,24 @@ static bool esp8266_workspace_valid(const esp8266_config_t *config)
     const esp8266_workspace_t *work = &config->workspace;
     if (!work->line.data || !work->line.capacity || !work->command.data ||
         work->command.capacity < 4u || !work->rx_chunk.data || !work->rx_chunk.capacity ||
-        work->line.data == work->command.data || work->line.data == work->rx_chunk.data ||
-        work->command.data == work->rx_chunk.data) {
+        !esp8266_span_disjoint(work->line.data, work->line.capacity,
+                                work->command.data, work->command.capacity) ||
+        !esp8266_span_disjoint(work->line.data, work->line.capacity,
+                                work->rx_chunk.data, work->rx_chunk.capacity) ||
+        !esp8266_span_disjoint(work->command.data, work->command.capacity,
+                                work->rx_chunk.data, work->rx_chunk.capacity)) {
         return false;
     }
 #if ESP8266_ENABLE_TX_COPY || ESP8266_ENABLE_TX_STREAM
     const uint32_t tx = ESP8266_FEATURE_TX_COPY | ESP8266_FEATURE_TX_STREAM;
     if (!esp8266_storage_valid(work->tx_chunk.data, work->tx_chunk.capacity, 1u) ||
         ((config->features & tx) && !work->tx_chunk.data) ||
-        (work->tx_chunk.data && (work->tx_chunk.data == work->line.data ||
-         work->tx_chunk.data == work->command.data ||
-         work->tx_chunk.data == work->rx_chunk.data))) {
+        !esp8266_span_disjoint(work->tx_chunk.data, work->tx_chunk.capacity,
+                                work->line.data, work->line.capacity) ||
+        !esp8266_span_disjoint(work->tx_chunk.data, work->tx_chunk.capacity,
+                                work->command.data, work->command.capacity) ||
+        !esp8266_span_disjoint(work->tx_chunk.data, work->tx_chunk.capacity,
+                                work->rx_chunk.data, work->rx_chunk.capacity)) {
         return false;
     }
 #endif
@@ -1727,28 +1735,35 @@ static bool esp8266_submit_timeouts(
         esp8266_interval_valid(o->overall_timeout_ms, true);
 }
 
-/* Reject obvious aliases; arbitrary partial overlap remains a caller precondition. */
+/* Reject declared overlapping spans before staging; object validity is a precondition. */
 static bool esp8266_submit_storage_valid(
     const esp8266_handle_t *handle,
     const esp8266_command_t *command
 )
 {
     const esp8266_workspace_t *w = &handle->config.workspace;
-    const uint8_t *p = command->payload.data;
-    const uint8_t *r = command->response.data;
-    if ((p && (p == w->command.data || p == w->line.data || p == w->rx_chunk.data ||
-               p == r || p == command->command.data)) ||
-        (r && (r == w->command.data || r == w->line.data || r == w->rx_chunk.data ||
-               r == command->command.data)) ||
-        command->command.data == w->line.data || command->command.data == w->rx_chunk.data) {
-        return false;
-    }
+    const esp8266_const_buffer_t text = command->command;
+    const esp8266_const_buffer_t payload = command->payload;
+    const esp8266_buffer_t response = command->response;
+    const esp8266_buffer_t work[] = {w->command, w->line, w->rx_chunk
 #if ESP8266_ENABLE_TX_COPY || ESP8266_ENABLE_TX_STREAM
-    if (w->tx_chunk.data && (p == w->tx_chunk.data || r == w->tx_chunk.data ||
-        command->command.data == w->tx_chunk.data)) {
+        , w->tx_chunk
+#endif
+    };
+    if (!esp8266_span_disjoint(payload.data, payload.length, response.data, response.capacity) ||
+        !esp8266_span_disjoint(payload.data, payload.length, text.data, text.length) ||
+        !esp8266_span_disjoint(response.data, response.capacity, text.data, text.length)) {
         return false;
     }
-#endif
+    for (size_t j = 0u; j < sizeof(work) / sizeof(work[0]); ++j) {
+        if (!esp8266_span_disjoint(payload.data, payload.length, work[j].data, work[j].capacity) ||
+            !esp8266_span_disjoint(response.data, response.capacity, work[j].data, work[j].capacity) ||
+            /* Exact command-workspace base is the sole supported in-place form. */
+            (!(j == 0u && text.data == work[j].data) &&
+             !esp8266_span_disjoint(text.data, text.length, work[j].data, work[j].capacity))) {
+            return false;
+        }
+    }
     return true;
 }
 

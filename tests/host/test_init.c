@@ -363,6 +363,21 @@ int main(void)
     test_lifecycle();
     test_capabilities();
     test_invalid();
+    {
+        uint8_t memory[3][32];
+        esp8266_config_t config = test_config(memory);
+        const esp8266_port_t port = test_port();
+        config.workspace.command = (esp8266_buffer_t){memory[0] + 1u, 31u};
+        reject(&config, &port);
+        config = test_config(memory);
+        config.workspace.line = (esp8266_buffer_t){memory[1] + 1u, 31u};
+        reject(&config, &port);
+#if ESP8266_ENABLE_TX_COPY || ESP8266_ENABLE_TX_STREAM
+        config = test_config(memory);
+        config.workspace.tx_chunk = (esp8266_buffer_t){memory[2] + 1u, 31u};
+        reject(&config, &port);
+#endif
+    }
     test_recovery();
     test_missing_optional();
 #if ESP8266_ENABLE_PROFILE_ESP_AT_2_3
