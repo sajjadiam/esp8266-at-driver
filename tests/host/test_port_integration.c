@@ -236,6 +236,10 @@ static void test_lifecycle(size_t rx, size_t tx, uint32_t now)
 
 int main(void)
 {
+    if (!ESP8266_ENABLE_PROFILE_ESP_AT_2_3) {
+        puts("port integration: SKIP (ESP-AT 2.3 profile disabled)");
+        return 0;
+    }
     for (size_t rx = 1u; rx <= 4u; rx += 3u) {
         for (size_t tx = 1u; tx <= 4u; tx += 3u) {
             test_lifecycle(rx, tx, 7u);
