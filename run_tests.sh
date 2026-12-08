@@ -3,6 +3,9 @@ set -eu
 cd "$(dirname "$0")"
 # HIL checker tests are synthetic evidence only.
 PYTHONDONTWRITEBYTECODE=1 python3 tools/hil/test_hil_check.py
+# Native resource inventory; not a target memory or WCET claim.
+PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/test_resource_report.py
+PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/resource_report.py
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT HUP INT TERM
 flags='-std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wundef -Werror'
