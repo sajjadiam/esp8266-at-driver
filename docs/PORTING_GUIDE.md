@@ -57,3 +57,32 @@ have been made.
 Hardware references:
 [Espressif boot straps](https://docs.espressif.com/projects/esptool/en/latest/esp8266/advanced-topics/boot-mode-selection.html);
 [ST UART DMA completion explanation](https://community.st.com/stm32-mcus-60/faq-stm32-hal-uart-driver-api-and-callbacks-29).
+
+## Interrupt UART adapter (ESP-06B1)
+
+Use esp8266_irq_port_init and bind only the outer port. The optional buffered
+CMake target also builds this adapter. The MCU must supply six bounded hooks:
+read one byte/error observation, TX ready, write one byte, physical TX complete,
+select TX IRQ source, and software-pend service. Call esp8266_irq_port_service
+from one non-reentrant UART ISR. RX/error interrupts remain independently enabled.
+The owner never manipulates hardware TX interrupt enables. Every positive TX
+acceptance pends service, including when TX IRQs were disabled. This avoids
+the empty-queue disable vs enqueue race with the stated single-core contract.
+Platform pend must survive concurrent assertion and never invoke ISR inline.
+
+For STM32-like peripherals, map TX ready to TXE/TXFNF, completion to TC, and
+select mutually exclusive TXEIE/TXFTIE vs TCIE as applicable. Read and clear
+RXNE/RXFNE and ORE/FE/NE/PE according to the exact reference manual; some
+families use SR/DR reads, others ISR/RDR/ICR. Map overrun to OVERRUN|LOSS,
+and framing/noise/parity to their respective flags. No generic register
+clearing recipe is safe across all variants. TC evidence must be invalidated
+by each write, and enabling an asserted source must schedule service.
+RX service is budgeted; if budget is exhausted it software-pends another IRQ.
+A staged batch stops feeding bytes on observed fault, then retires only on
+physical TC (or immediately when no byte has been written). Pending queued TX
+is retained until external proven shutdown. Staging is erased at retirement.
+Shutdown requires externally stopped producers and physical retirement, not
+merely disabled interrupt enables. No physical recovery capabilities advertised.
+This is a portable IRQ engine, not a compiled STM32/AVR register adapter.
+See the exact MCU reference manual, e.g.
+[ST RM0091](https://www.st.com/resource/en/reference_manual/rm0091-stm32f0x1stm32f0x2stm32f0x8-advanced-armbased-32bit-mcus-stmicroelectronics.pdf).
