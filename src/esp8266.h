@@ -2295,38 +2295,10 @@ esp8266_status_t esp8266_receive_datagram(
 );
 
 #endif
-#if ESP8266_ENABLE_TCP_SERVER
-/**
- * @brief Requests server start.
- *
- * @details Requires representable connection storage and profile-supported multiplexing.
- * @param[in,out] handle Initialized owner instance unless specified.
- * @param[in] config Server limits and transport.
- * @param[out] transaction_id Accepted ID; unchanged on rejection.
- * @return ESP8266_PENDING on admission, or an error.
- * @note Serialized owner only; never from an ISR or a driver callback.
+/* TCP server lifecycle APIs are reserved until inbound link ownership,
+ * admission, receive routing and shutdown have a complete implementation.
+ * See docs/COMMAND_COVERAGE.md. Do not expose unresolved declarations.
  */
-esp8266_status_t esp8266_server_start(
-    esp8266_handle_t *handle,
-    const esp8266_server_config_t *config,
-    esp8266_transaction_id_t *transaction_id
-);
-
-/**
- * @brief Requests server stop.
- *
- * @details Existing link handling follows verified profile behavior.
- * @param[in,out] handle Initialized owner instance unless specified.
- * @param[out] transaction_id Accepted ID; unchanged on rejection.
- * @return ESP8266_PENDING on admission, or an error.
- * @note Serialized owner only; never from an ISR or a driver callback.
- */
-esp8266_status_t esp8266_server_stop(
-    esp8266_handle_t *handle,
-    esp8266_transaction_id_t *transaction_id
-);
-
-#endif
 /**
  * @brief Reports immediate service needs.
  *

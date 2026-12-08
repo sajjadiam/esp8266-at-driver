@@ -1,6 +1,6 @@
 # Proposed public API and hardware port contract
 
-Status: architecture approved on 2026-12-05; ESP-01 subset implemented. Future signatures below remain design proposals, not a published ABI. The implemented headers are authoritative for the current subset.
+Status: historical architecture proposal approved on 2026-12-05. The current implemented headers (esp8266.h, esp8266_port.h and optional port headers) are authoritative. See [command coverage](COMMAND_COVERAGE.md) and the root README for current implementation boundaries. Signatures below are historical design proposals, not a current ABI reference.
 
 ## Port contract (esp8266_port.h)
 

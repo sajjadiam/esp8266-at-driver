@@ -180,6 +180,9 @@ static void test_invalid(void)
     BAD_CONFIG(uart.parity, (esp8266_parity_t)99); BAD_CONFIG(uart.stop_bits, (esp8266_stop_t)99);
     BAD_CONFIG(uart.flow, ESP8266_FLOW_RTS); BAD_CONFIG(features, UINT32_C(0x80000000));
     BAD_CONFIG(features, ESP8266_FEATURE_WIFI_STA); BAD_CONFIG(features, ESP8266_FEATURE_RX_RING);
+    /* Reserved server bit must not become operational in the full build. */
+    assert(!(ESP8266_SW_COMPILED & ESP8266_FEATURE_TCP_SERVER));
+    BAD_CONFIG(features, ESP8266_FEATURE_TCP | ESP8266_FEATURE_TCP_SERVER);
     BAD_CONFIG(workspace.line.data, NULL); BAD_CONFIG(workspace.line.capacity, 0u);
     BAD_CONFIG(workspace.command.capacity, 3u); BAD_CONFIG(workspace.rx_chunk.capacity, 0u);
     BAD_CONFIG(workspace.rx_chunk.data, memory[0]); BAD_CONFIG(timeouts.tx_ms, 0u);

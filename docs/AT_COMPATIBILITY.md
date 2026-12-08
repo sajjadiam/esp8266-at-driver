@@ -18,9 +18,9 @@ Status: documentation evidence only, not implementation or HIL support. D = docu
 | Multi-link IDs | 0..4 documented | ? | ? |
 | UART configuration | UART_CUR, UART_DEF | UART_CUR, UART_DEF | D (comparison), verify |
 | Flash persistence | command-specific and SYSSTORE | command-specific, verify | CUR/DEF variants, verify |
-| Driver implementation / HIL | none | none | none |
+| Driver implementation / HIL | profile-gated host implementation; no HIL | candidate profile; no HIL | candidate only; no HIL |
 
-First implementation target is 2.3.0.0 ESP8266; 2.2.0.0 and NONOS are candidates only. UNKNOWN must not inherit feature masks. Explicit profile selection and GMR identification must be checked against actual firmware and supported configuration; identity alone does not establish feature availability or grammar state.
+See [command coverage](COMMAND_COVERAGE.md) for current driver implementation status. First implementation target is 2.3.0.0 ESP8266; 2.2.0.0 and NONOS are candidates only. UNKNOWN must not inherit feature masks. Explicit profile selection and GMR identification must be checked against actual firmware and supported configuration; identity alone does not establish feature availability or grammar state.
 
 ## Parsing and transport notes
 
