@@ -35,12 +35,12 @@ static const esp8266_profile_t profile = {
 static const char *const commands[] = {
     "AT+CIPSERVER?\r\n", "AT+CIPSERVERMAXCONN=2\r\n",
     "AT+CIPSERVER=1,8080\r\n", "AT+CIPSTO=60\r\n",
-    "AT+CIPSEND=4,3\r\n", "xyz", "AT+CIPCLOSE=4\r\n"
+    "AT+CIPSEND=4,3\r\n", "xyz", "AT+CIPCLOSE=4\r\n", "AT+CIPSERVER=0,0\r\n"
 };
 static const char *const responses[] = {
     "+CIPSERVER:0\r\nOK\r\n", "OK\r\n", "4,CONNECT\r\n+IPD,4,3:abc\r\nOK\r\n", "OK\r\n",
     "1,CONNECT\r\n+IPD,1,2:uv\r\nOK\r\n>", "\r\nSEND OK\r\n",
-    "1,CLOSED\r\n4,CLOSED\r\nOK\r\n"
+    "1,CLOSED\r\n4,CLOSED\r\nOK\r\n", "OK\r\n"
 };
 typedef struct {
     esp8266_handle_t h;
@@ -297,6 +297,54 @@ static void test_close_reuse_conflict(void)
     assert(f.links[4].buffered_rx_bytes == 3u && !memcmp(f.rx[4], "abc", 3u));
 }
 
+static void test_graceful_stop(void)
+{
+    fixture_t f;
+    setup_listener(&f);
+    const esp8266_connection_handle_t first = f.links[4].handle;
+    /* Fixture command index is independent of the actual transaction ID. */
+    f.phase = 7u;
+    assert(esp8266_server_execute_stop(&f.h, 500u) == ESP8266_PENDING);
+    assert(esp8266_server_execute_stop(&f.h, 500u) == ESP8266_ERROR_BUSY);
+    for (unsigned int i = 0u; i < 100u && f.h.network.server.executor_active; ++i) {
+        step(&f, 4u, 4u);
+    }
+    assert(f.phase == 8u);
+    assert(f.h.network.server.phase == ESP8266_SERVER_STOPPED);
+    assert(f.h.network.server.executor_status == ESP8266_OK);
+    assert(f.h.network.server.inbound_owned && f.h.network.table_valid);
+    assert(f.links[4].state == ESP8266_CONNECTION_OPEN);
+    assert(f.links[4].handle.generation == first.generation);
+    uint8_t bytes[3];
+    esp8266_buffer_t dest = {bytes, sizeof(bytes)};
+    size_t count = 0u;
+    assert(esp8266_read(&f.h, &first, &dest, &count) == ESP8266_OK);
+    assert(count == 3u && !memcmp(bytes, "abc", 3u));
+    retire(&f);
+    assert(esp8266_server_execute_stop(&f.h, 500u) == ESP8266_ERROR_INVALID_STATE);
+}
+
+static void test_stop_deadline(void)
+{
+    for (unsigned int admitted = 0u; admitted < 2u; ++admitted) {
+        fixture_t f;
+        setup_listener(&f);
+        f.phase = 7u;
+        assert(esp8266_server_execute_stop(&f.h, 10u) == ESP8266_PENDING);
+        if (admitted) {
+            step(&f, 64u, 64u);
+            assert(f.h.transaction.server_child && !f.h.transaction.wire_exposed);
+        }
+        f.now += 10u;
+        step(&f, 64u, 64u);
+        assert(f.phase == 7u && f.h.network.table_valid);
+        assert(f.h.network.server.phase == ESP8266_SERVER_LISTENING);
+        assert(f.h.network.server.executor_status == ESP8266_ERROR_TIMEOUT);
+        assert(!f.h.network.server.executor_active);
+        assert(f.links[4].buffered_rx_bytes == 3u);
+    }
+}
+
 static void test_rejections(void)
 {
     fixture_t f;
@@ -336,6 +384,8 @@ int main(void)
     test_rejections();
     test_socket_operations();
     test_close_reuse_conflict();
+    test_graceful_stop();
+    test_stop_deadline();
     puts("PASS (server READY executor)");
 #else
     puts("PASS (server READY executor excluded)");

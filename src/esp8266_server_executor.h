@@ -13,6 +13,9 @@
 esp8266_status_t esp8266_server_execute_start(
     esp8266_handle_t *h, const esp8266_server_config_t *config,
     uint16_t timeout_s, uint32_t overall_ms);
+/* Stop accepting new sockets; preserve existing accepted identities and RX. */
+esp8266_status_t esp8266_server_execute_stop(
+    esp8266_handle_t *h, uint32_t overall_ms);
 #endif
 
 #endif /* ESP8266_SERVER_EXECUTOR_H */

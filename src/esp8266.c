@@ -2005,10 +2005,48 @@ esp8266_status_t esp8266_server_execute_start(
     return ESP8266_PENDING;
 }
 
+esp8266_status_t esp8266_server_execute_stop(
+    esp8266_handle_t *h, uint32_t overall_ms)
+{
+    if (!h || !esp8266_server_interval_valid(overall_ms)) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (h->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (esp8266_operation_busy(h)) {
+        return ESP8266_ERROR_BUSY;
+    }
+    esp8266_server_state_t *s = &h->network.server;
+    if (!h->port || !h->port->required.now_ms ||
+        !esp8266_recovery_boundary_valid(h) || !h->network.table_valid ||
+        s->session_id != h->session_id || !s->limit_confirmed ||
+        !s->timeout_confirmed || !s->plan.stop.length) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (!h->next_transaction_id) {
+        return ESP8266_ERROR_ID_EXHAUSTED;
+    }
+    const esp8266_status_t status = esp8266_server_request_stop(s);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+    s->started_ms = h->port->required.now_ms(h->port->context);
+    s->interval_ms = overall_ms;
+    s->executor_status = ESP8266_PENDING;
+    s->executor_active = true;
+    return ESP8266_PENDING;
+}
+
 static void esp8266_server_abort_setup(esp8266_handle_t *h, esp8266_status_t status)
 {
     esp8266_server_state_t *s = &h->network.server;
-    if (s->inbound_owned) {
+    if (s->phase == ESP8266_SERVER_STOP && !s->active_id &&
+        h->network.table_valid && s->listener == ESP8266_LISTENER_ACTIVE) {
+        /* No STOP child admitted: listener remains proven active. */
+        s->phase = ESP8266_SERVER_LISTENING;
+        s->executor_active = false;
+    } else if (s->inbound_owned) {
         h->network.table_valid = false;
         esp8266_server_invalidate(s);
     } else {
@@ -4184,8 +4222,15 @@ esp8266_status_t esp8266_transaction_publish(
 #if ESP8266_ENABLE_TCP_SERVER
     if (private_child) {
         esp8266_server_state_t *s = &handle->network.server;
-        if (s->executor_active && esp8266_server_finish(s, &handle->terminal.result) == ESP8266_OK) {
-            if (s->phase == ESP8266_SERVER_LISTENING) {
+        if (s->executor_active && s->phase == ESP8266_SERVER_STOP &&
+            s->active_id == t->id && s->session_id == t->session_id &&
+            decision->outcome == ESP8266_OUTCOME_NOT_EXECUTED) {
+            s->active_id = 0u;
+            s->phase = ESP8266_SERVER_LISTENING;
+            s->executor_status = decision->status;
+            s->executor_active = false;
+        } else if (s->executor_active && esp8266_server_finish(s, &handle->terminal.result) == ESP8266_OK) {
+            if (s->phase == ESP8266_SERVER_LISTENING || s->phase == ESP8266_SERVER_STOPPED) {
                 s->executor_status = ESP8266_OK;
                 s->executor_active = false;
             } else if (s->phase == ESP8266_SERVER_BLOCKED || s->phase == ESP8266_SERVER_UNKNOWN) {
