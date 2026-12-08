@@ -2,6 +2,9 @@
  * @brief T08C6A public bootstrap executor tests.
  */
 #include "esp8266_recovery.h"
+#if ESP8266_ENABLE_TCP_SERVER
+#include "esp8266_server_executor.h"
+#endif
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -97,6 +100,11 @@ static const char *const stems[] = {
     [ESP8266_CMD_CIPCLOSE] = "AT+CIPCLOSE",
     [ESP8266_CMD_CIPRECVDATA] = "AT+CIPRECVDATA",
     [ESP8266_CMD_CIPSEND] = "AT+CIPSEND"
+#if ESP8266_ENABLE_TCP_SERVER
+    , [ESP8266_CMD_CIPSERVER] = "AT+CIPSERVER",
+    [ESP8266_CMD_CIPSERVERMAXCONN] = "AT+CIPSERVERMAXCONN",
+    [ESP8266_CMD_CIPSTO] = "AT+CIPSTO"
+#endif
 #endif
 };
 static const uint8_t command[] = "AT\r\nAT+GMR\r\n";
@@ -173,6 +181,16 @@ static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COU
     [ESP8266_CMD_CIPSEND][ESP8266_AT_SET] = {.supported = true,
         .required_capabilities = ESP8266_FW_BASE_AT | ESP8266_FW_NORMAL_MODE,
         .effects = ESP8266_AT_EFFECT_NETWORK, .completion = ESP8266_COMPLETION_PROMPT_SEND}
+#if ESP8266_ENABLE_TCP_SERVER
+    , [ESP8266_CMD_CIPSERVER][ESP8266_AT_QUERY] = {.supported = true,
+        .required_capabilities = ESP8266_FW_BASE_AT},
+    [ESP8266_CMD_CIPSERVER][ESP8266_AT_SET] = {.supported = true,
+        .required_capabilities = ESP8266_FW_BASE_AT, .effects = ESP8266_AT_EFFECT_NETWORK},
+    [ESP8266_CMD_CIPSERVERMAXCONN][ESP8266_AT_SET] = {.supported = true,
+        .required_capabilities = ESP8266_FW_BASE_AT, .effects = ESP8266_AT_EFFECT_NETWORK},
+    [ESP8266_CMD_CIPSTO][ESP8266_AT_SET] = {.supported = true,
+        .required_capabilities = ESP8266_FW_BASE_AT, .effects = ESP8266_AT_EFFECT_NETWORK}
+#endif
 #endif
 };
 #endif
@@ -360,7 +378,11 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
 #if ESP8266_ENABLE_NETWORK
     if (owner == 5u || owner == 6u) {
         const uint32_t optional = ESP8266_FW_MULTI_CONNECTION | ESP8266_FW_ACTIVE_RX |
-            ESP8266_FW_PASSIVE_RX_TCP | ESP8266_FW_TCP_CLIENT;
+            ESP8266_FW_PASSIVE_RX_TCP | ESP8266_FW_TCP_CLIENT
+#if ESP8266_ENABLE_TCP_SERVER
+            | ESP8266_FW_TCP_SERVER
+#endif
+            ;
         f->profile.capabilities.known |= optional;
         f->profile.capabilities.supported |= optional;
         f->profile.limits.max_connections = 2u;
@@ -1831,6 +1853,89 @@ static void net_socket_setup(fixture_t *f, bool multi, size_t rx, size_t tx, uin
         ESP8266_AT_EFFECT_PARSER, rx, tx) == ESP8266_OK);
 }
 
+#if ESP8266_ENABLE_TCP_SERVER
+/* Exercise parent publication with real admission, followed by the existing
+ * physical reset/bootstrap executor. Only the port and profile are synthetic.
+ */
+static void test_server_recovery_result(void)
+{
+    static const char *const wires[] = {
+        "AT+CIPSERVER?\r\n", "AT+CIPSERVERMAXCONN=2\r\n",
+        "AT+CIPSERVER=1,8080\r\n", "AT+CIPSTO=60\r\n"
+    };
+    static const char *const replies[] = {
+        "+CIPSERVER:0\r\nOK\r\n", "OK\r\n", "OK\r\n", "OK\r\n"
+    };
+    static const esp8266_server_phase_t phases[] = {
+        ESP8266_SERVER_QUERY, ESP8266_SERVER_LIMIT,
+        ESP8266_SERVER_START, ESP8266_SERVER_TIMEOUT
+    };
+    const esp8266_server_config_t config = {8080u, 2u, ESP8266_TRANSPORT_TCP};
+    for (unsigned int wrap = 0u; wrap < 2u; ++wrap) {
+        for (unsigned int stage = 0u; stage < 3u; ++stage) {
+            fixture_t f;
+            net_socket_setup(&f, true, 4u, 4u, wrap ? UINT32_MAX - 100u : 7u);
+            const esp8266_session_id_t session = f.h.session_id;
+            const esp8266_transaction_id_t first = f.h.next_transaction_id;
+            assert(esp8266_server_execute_start(&f.h, &config, 60u, 500u) == ESP8266_PENDING);
+            if (stage == 1u) {
+                f.net_wire = wires[0];
+                f.net_reply = replies[0];
+                f.written = f.read_offset = f.read_length = 0u;
+                assert(step(&f, 4u, 4u, 0u) == ESP8266_PENDING);
+                assert(f.h.transaction.server_child && !f.h.transaction.wire_exposed);
+                assert(step(&f, 4u, 1u, 0u) == ESP8266_PENDING);
+                assert(f.h.transaction.wire_exposed && f.written == 1u);
+            } else if (stage == 2u) {
+                for (size_t j = 0u; j < sizeof(wires) / sizeof(wires[0]); ++j) {
+                    f.net_wire = wires[j];
+                    f.net_reply = replies[j];
+                    f.written = f.read_offset = f.read_length = 0u;
+                    assert(f.h.network.server.phase == phases[j]);
+                    for (unsigned int i = 0u; i < 100u &&
+                         f.h.network.server.phase == phases[j]; ++i) {
+                        const esp8266_status_t status = step(&f, 4u, 4u, 0u);
+                        assert(status == ESP8266_OK || status == ESP8266_PENDING);
+                    }
+                    assert(f.h.network.server.phase != phases[j]);
+                    assert(f.written == strlen(wires[j]) && f.read_offset == f.read_length);
+                    assert(f.h.terminal.state == ESP8266_MAILBOX_EMPTY);
+                }
+                assert(f.h.network.server.phase == ESP8266_SERVER_LISTENING);
+                assert(f.h.server_result.pending && f.h.server_result.status == ESP8266_OK);
+            }
+            f.faults = ESP8266_RX_OVERRUN;
+            assert(step(&f, 0u, 4u, 0u) == ESP8266_ERROR_DATA_LOSS);
+            assert(f.h.state == ESP8266_STATE_FAULT && f.h.session_id == session);
+            assert(!f.h.network.server.session_id && f.h.terminal.state == ESP8266_MAILBOX_EMPTY);
+            const esp8266_status_t expected = stage == 2u ? ESP8266_OK : ESP8266_ERROR_DATA_LOSS;
+            const esp8266_outcome_t outcome = stage == 2u ?
+                ESP8266_OUTCOME_SUCCEEDED : ESP8266_OUTCOME_UNKNOWN;
+            assert(f.h.server_result.pending && f.h.server_result.status == expected);
+            assert(f.h.server_result.outcome == outcome);
+            f.faults = 0u;
+            f.public_command = false;
+            f.net_wire = NULL;
+            f.net_reply = NULL;
+            f.written = f.read_offset = f.read_length = 0u;
+            assert(esp8266_recover(&f.h) == ESP8266_PENDING);
+            lifecycle_ready(&f, 4u, 4u);
+            assert(f.h.session_id == session + 1u && f.h.fault.valid && !f.h.fault.latched);
+            assert(!f.h.network.server.session_id && !f.h.network.table_valid);
+            assert(esp8266_server_execute_start(&f.h, &config, 60u, 500u) == ESP8266_ERROR_BUSY);
+            esp8266_server_result_t result;
+            assert(esp8266_server_take_parent_result(&f.h, &result) == ESP8266_OK);
+            assert(result.session_id == session && result.first_child_id == first);
+            assert(result.status == expected && result.outcome == outcome && !result.stopping);
+            assert(esp8266_server_take_parent_result(&f.h, &result) == ESP8266_ERROR_NO_DATA);
+            assert(result.session_id == session && result.status == expected);
+            assert(esp8266_deinit(&f.h) == ESP8266_OK);
+        }
+    }
+}
+#endif
+
+
 #endif
 #if (ESP8266_ENABLE_TCP && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)) || ESP8266_ENABLE_UDP
 static void socket_wire(fixture_t *f, const char *wire, const char *reply)
@@ -2377,6 +2482,9 @@ int main(void)
 #if ESP8266_ENABLE_TCP && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
         test_socket_lifecycle();
         test_typed_modes();
+#if ESP8266_ENABLE_TCP_SERVER
+        test_server_recovery_result();
+#endif
 #if ESP8266_ENABLE_PASSIVE_RX
         test_passive_pull();
 #endif
