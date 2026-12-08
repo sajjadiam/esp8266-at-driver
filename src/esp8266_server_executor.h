@@ -21,6 +21,24 @@ esp8266_status_t esp8266_server_execute_stop(
  * is resolved by process using its existing wire-exposure evidence.
  */
 esp8266_status_t esp8266_server_execute_cancel(esp8266_handle_t *h);
+
+/* Consume once, even in FAULT or a later session. Failed reads leave output intact. */
+static inline esp8266_status_t esp8266_server_take_parent_result(
+    esp8266_handle_t *h, esp8266_server_result_t *result)
+{
+    if (!h || !result || result == &h->server_result) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (h->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!h->server_result.pending) {
+        return ESP8266_ERROR_NO_DATA;
+    }
+    *result = h->server_result;
+    h->server_result = (esp8266_server_result_t){0};
+    return ESP8266_OK;
+}
 #endif
 
 #endif /* ESP8266_SERVER_EXECUTOR_H */

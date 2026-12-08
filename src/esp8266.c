@@ -1966,12 +1966,50 @@ static esp8266_status_t esp8266_submit_admit(
 }
 
 #if ESP8266_ENABLE_TCP_SERVER
+/* Parent result is write-once per admission, independent of child publication. */
+static void esp8266_server_result_begin(esp8266_handle_t *h, bool stopping)
+{
+    h->server_result = (esp8266_server_result_t){
+        .session_id = h->session_id, .first_child_id = h->next_transaction_id,
+        .status = ESP8266_PENDING, .stopping = stopping
+    };
+}
+
+static void esp8266_server_result_publish(
+    esp8266_handle_t *h, esp8266_status_t status, esp8266_outcome_t outcome)
+{
+    esp8266_server_result_t *r = &h->server_result;
+    if (r->session_id && r->session_id == h->session_id &&
+        r->status == ESP8266_PENDING && !r->pending) {
+        r->status = status;
+        r->outcome = outcome;
+        r->pending = true;
+    }
+}
+
+/* Capture the original failure before resetting any network observations. */
+static void esp8266_server_session_lost(esp8266_handle_t *h, esp8266_status_t status)
+{
+    esp8266_server_state_t *s = &h->network.server;
+    esp8266_server_result_publish(h, status, ESP8266_OUTCOME_UNKNOWN);
+    if (s->session_id) {
+        const bool active = s->executor_active;
+        esp8266_server_invalidate(s);
+        if (active) {
+            s->executor_status = status;
+        }
+    }
+}
+
 esp8266_status_t esp8266_server_execute_start(
     esp8266_handle_t *h, const esp8266_server_config_t *config,
     uint16_t timeout_s, uint32_t overall_ms)
 {
     if (!h || !config || !esp8266_server_interval_valid(overall_ms)) {
         return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (h->server_result.pending) {
+        return ESP8266_ERROR_BUSY;
     }
     esp8266_server_state_t next = {0};
     esp8266_status_t status = esp8266_server_plan(h, config, timeout_s, &next.plan);
@@ -2002,6 +2040,7 @@ esp8266_status_t esp8266_server_execute_start(
     next.executor_status = ESP8266_PENDING;
     next.executor_active = true;
     h->network.server = next;
+    esp8266_server_result_begin(h, false);
     return ESP8266_PENDING;
 }
 
@@ -2014,7 +2053,7 @@ esp8266_status_t esp8266_server_execute_stop(
     if (h->state == ESP8266_STATE_UNINITIALIZED) {
         return ESP8266_ERROR_NOT_INITIALIZED;
     }
-    if (esp8266_operation_busy(h)) {
+    if (esp8266_operation_busy(h) || h->server_result.pending) {
         return ESP8266_ERROR_BUSY;
     }
     esp8266_server_state_t *s = &h->network.server;
@@ -2035,15 +2074,19 @@ esp8266_status_t esp8266_server_execute_stop(
     s->interval_ms = overall_ms;
     s->executor_status = ESP8266_PENDING;
     s->executor_active = true;
+    esp8266_server_result_begin(h, true);
     return ESP8266_PENDING;
 }
 
 static void esp8266_server_abort_setup(esp8266_handle_t *h, esp8266_status_t status)
 {
     esp8266_server_state_t *s = &h->network.server;
+    const bool not_started = !s->last_id && !s->active_id;
+    bool stop_not_admitted = false;
     if (s->phase == ESP8266_SERVER_STOP && !s->active_id &&
         h->network.table_valid && s->listener == ESP8266_LISTENER_ACTIVE) {
         /* No STOP child admitted: listener remains proven active. */
+        stop_not_admitted = true;
         s->phase = ESP8266_SERVER_LISTENING;
         s->executor_active = false;
     } else if (s->inbound_owned) {
@@ -2055,6 +2098,8 @@ static void esp8266_server_abort_setup(esp8266_handle_t *h, esp8266_status_t sta
         s->executor_active = false;
     }
     s->executor_status = status;
+    esp8266_server_result_publish(h, status, not_started || stop_not_admitted ?
+        ESP8266_OUTCOME_NOT_EXECUTED : ESP8266_OUTCOME_UNKNOWN);
 }
 
 esp8266_status_t esp8266_server_execute_cancel(esp8266_handle_t *h)
@@ -3614,6 +3659,9 @@ static bool esp8266_terminal_decision_valid(
 /* An uncertain stream must not admit another command merely because its result was taken. */
 static void esp8266_terminal_invalidate(esp8266_handle_t *handle, esp8266_time_t now)
 {
+#if ESP8266_ENABLE_TCP_SERVER
+    esp8266_server_session_lost(handle, ESP8266_ERROR_SYNC_LOST);
+#endif
     handle->synchronized = false;
 #if ESP8266_ENABLE_WIFI
     /* All Wi-Fi observations belong to the lost synchronization boundary. */
@@ -3684,9 +3732,7 @@ static esp8266_status_t esp8266_urc_table_unknown(esp8266_handle_t *handle)
 {
     handle->network.table_valid = false;
 #if ESP8266_ENABLE_TCP_SERVER
-    if (handle->network.server.session_id) {
-        esp8266_server_invalidate(&handle->network.server);
-    }
+    esp8266_server_session_lost(handle, ESP8266_ERROR_CONNECTION_LOST);
 #endif
     return esp8266_urc_send_active(handle) ? ESP8266_ERROR_CONNECTION_LOST : ESP8266_OK;
 }
@@ -4263,6 +4309,12 @@ esp8266_status_t esp8266_transaction_publish(
 #if ESP8266_ENABLE_TCP_SERVER
     if (private_child) {
         esp8266_server_state_t *s = &handle->network.server;
+        if (s->executor_active && s->active_id == t->id &&
+            s->session_id == t->session_id &&
+            handle->server_result.first_child_id == t->id &&
+            decision->outcome == ESP8266_OUTCOME_NOT_EXECUTED) {
+            esp8266_server_result_publish(handle, decision->status, ESP8266_OUTCOME_NOT_EXECUTED);
+        }
         if (s->executor_active && s->phase == ESP8266_SERVER_STOP &&
             s->active_id == t->id && s->session_id == t->session_id &&
             decision->outcome == ESP8266_OUTCOME_NOT_EXECUTED) {
@@ -4274,6 +4326,7 @@ esp8266_status_t esp8266_transaction_publish(
             if (s->phase == ESP8266_SERVER_LISTENING || s->phase == ESP8266_SERVER_STOPPED) {
                 s->executor_status = ESP8266_OK;
                 s->executor_active = false;
+                esp8266_server_result_publish(handle, ESP8266_OK, ESP8266_OUTCOME_SUCCEEDED);
             } else if (s->phase == ESP8266_SERVER_BLOCKED || s->phase == ESP8266_SERVER_UNKNOWN) {
                 esp8266_server_abort_setup(handle, decision->status == ESP8266_OK ?
                     ESP8266_ERROR_PROTOCOL : decision->status);
@@ -5096,6 +5149,9 @@ static esp8266_status_t esp8266_fault_latch_impl(
     }
     const esp8266_state_t previous = h->state;
     esp8266_fault_capture(h, observation, now);
+#if ESP8266_ENABLE_TCP_SERVER
+    esp8266_server_session_lost(h, observation->status);
+#endif
     esp8266_fault_contain(h, now);
     esp8266_status_t status = ESP8266_OK;
     if (h->terminal.state == ESP8266_MAILBOX_RESERVED) {
@@ -6113,6 +6169,10 @@ static void esp8266_commit_publish(
 )
 {
     const esp8266_state_t previous = h->state;
+#if ESP8266_ENABLE_TCP_SERVER
+    /* Defensive: a new epoch cannot silently abandon an admitted parent. */
+    esp8266_server_session_lost(h, ESP8266_ERROR_SYNC_LOST);
+#endif
 #if ESP8266_ENABLE_NETWORK
     const esp8266_network_config_t *n = &h->config.network;
     for (size_t i = 0u; i < n->connections.capacity; ++i) {

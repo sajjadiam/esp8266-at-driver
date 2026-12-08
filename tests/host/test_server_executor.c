@@ -50,7 +50,7 @@ typedef struct {
     const char *incoming;
     size_t read_offset, written, phase;
     esp8266_time_t now;
-    bool silence, present, reuse_during_close;
+    bool silence, present, reuse_during_close, uart_fault;
 } fixture_t;
 
 static uint32_t clock_now(void *context)
@@ -61,6 +61,9 @@ static uint32_t clock_now(void *context)
 static esp8266_rx_result_t read_rx(void *context, uint8_t *data, size_t capacity)
 {
     fixture_t *f = context;
+    if (f->uart_fault) {
+        return (esp8266_rx_result_t){0u, 0u, ESP8266_IO_ERROR};
+    }
     /* A status-only probe can pass NULL with zero capacity while bytes remain. */
     if (!capacity || !f->incoming) {
         return (esp8266_rx_result_t){0u, 0u, ESP8266_IO_OK};
@@ -218,6 +221,10 @@ static void setup_listener(fixture_t *f)
         step(f, 4u, 4u);
     }
     assert(f->h.network.server.executor_status == ESP8266_OK);
+    esp8266_server_result_t result;
+    assert(esp8266_server_take_parent_result(&f->h, &result) == ESP8266_OK);
+    assert(result.status == ESP8266_OK && result.outcome == ESP8266_OUTCOME_SUCCEEDED);
+    assert(result.session_id == 7u && result.first_child_id == 1u && !result.stopping);
     retire(f);
 }
 
@@ -321,6 +328,11 @@ static void test_graceful_stop(void)
     assert(esp8266_read(&f.h, &first, &dest, &count) == ESP8266_OK);
     assert(count == 3u && !memcmp(bytes, "abc", 3u));
     retire(&f);
+    assert(esp8266_server_execute_stop(&f.h, 500u) == ESP8266_ERROR_BUSY);
+    esp8266_server_result_t result;
+    assert(esp8266_server_take_parent_result(&f.h, &result) == ESP8266_OK);
+    assert(result.stopping && result.status == ESP8266_OK &&
+        result.outcome == ESP8266_OUTCOME_SUCCEEDED && result.first_child_id == 5u);
     assert(esp8266_server_execute_stop(&f.h, 500u) == ESP8266_ERROR_INVALID_STATE);
 }
 
@@ -433,6 +445,59 @@ static void test_cancel_stop(void)
     }
 }
 
+static void test_parent_result_fault(void)
+{
+    for (unsigned int stage = 0u; stage < 3u; ++stage) {
+        fixture_t f;
+        setup(&f);
+        assert(esp8266_server_execute_start(&f.h, &config, 60u, 500u) == ESP8266_PENDING);
+        esp8266_server_result_t r = {.session_id = 99u};
+        assert(esp8266_server_take_parent_result(&f.h, &r) == ESP8266_ERROR_NO_DATA);
+        assert(r.session_id == 99u);
+        if (stage) {
+            step(&f, 64u, 64u);
+        }
+        if (stage == 2u) {
+            step(&f, 64u, 1u);
+        }
+        f.uart_fault = true;
+        const esp8266_budget_t budget = {64u, 64u, 1u, 0u};
+        esp8266_work_t work;
+        assert(esp8266_process(&f.h, &budget, &work) == ESP8266_ERROR_UART);
+        assert(f.h.state == ESP8266_STATE_FAULT && !f.h.network.server.session_id);
+        assert(f.h.terminal.state == ESP8266_MAILBOX_EMPTY);
+        assert(esp8266_server_take_parent_result(&f.h, &r) == ESP8266_OK);
+        assert(r.session_id == 7u && r.first_child_id == 1u && !r.stopping);
+        assert(r.status == ESP8266_ERROR_UART && r.outcome == ESP8266_OUTCOME_UNKNOWN);
+        assert(esp8266_server_take_parent_result(&f.h, &r) == ESP8266_ERROR_NO_DATA);
+        assert(r.status == ESP8266_ERROR_UART);
+    }
+}
+
+static void test_parent_result_restart(void)
+{
+    fixture_t f;
+    setup(&f);
+    assert(esp8266_server_execute_start(&f.h, &config, 60u, 500u) == ESP8266_PENDING);
+    for (unsigned int i = 0u; i < 400u && f.h.network.server.executor_active; ++i) {
+        step(&f, 4u, 4u);
+    }
+    retire(&f);
+    assert(esp8266_server_execute_stop(&f.h, 500u) == ESP8266_ERROR_BUSY);
+    /* A later reset cannot change a completed setup into failure or erase it. */
+    f.incoming = "ready\r\n";
+    const esp8266_budget_t budget = {64u, 64u, 1u, 0u};
+    esp8266_work_t work;
+    for (unsigned int i = 0u; i < 20u && f.h.state == ESP8266_STATE_READY; ++i) {
+        const esp8266_status_t status = esp8266_process(&f.h, &budget, &work);
+        assert(status == ESP8266_OK || status == ESP8266_PENDING || status == ESP8266_ERROR_SYNC_LOST);
+    }
+    assert(f.h.state != ESP8266_STATE_READY && !f.h.network.server.session_id);
+    esp8266_server_result_t r;
+    assert(esp8266_server_take_parent_result(&f.h, &r) == ESP8266_OK);
+    assert(r.status == ESP8266_OK && r.outcome == ESP8266_OUTCOME_SUCCEEDED && r.session_id == 7u);
+}
+
 static void test_rejections(void)
 {
     fixture_t f;
@@ -476,6 +541,8 @@ int main(void)
     test_stop_deadline();
     test_parent_cancel();
     test_cancel_stop();
+    test_parent_result_fault();
+    test_parent_result_restart();
     puts("PASS (server READY executor)");
 #else
     puts("PASS (server READY executor excluded)");

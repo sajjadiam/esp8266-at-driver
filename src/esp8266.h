@@ -1370,6 +1370,16 @@ typedef struct {
     bool limit_confirmed;
     bool timeout_confirmed;
 } esp8266_server_state_t;
+
+/* Private one-result mailbox; survives network/session invalidation. */
+typedef struct {
+    esp8266_session_id_t session_id;
+    esp8266_transaction_id_t first_child_id;
+    esp8266_status_t status;
+    esp8266_outcome_t outcome;
+    bool stopping;
+    bool pending;
+} esp8266_server_result_t;
 #endif
 /** @brief Private network state. */
 typedef struct {
@@ -1498,6 +1508,9 @@ struct esp8266_handle {
 #endif
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
     esp8266_network_context_t network; /**< Network state. */
+#endif
+#if ESP8266_ENABLE_TCP_SERVER
+    esp8266_server_result_t server_result; /**< Private parent result, independent of network state. */
 #endif
 #if ESP8266_ENABLE_EVENT_QUEUE
     esp8266_event_queue_context_t event_queue; /**< Queue indices. */
