@@ -121,3 +121,34 @@ References:
 [ST UART callbacks](https://community.st.com/stm32-mcus-60/faq-stm32-hal-uart-driver-api-and-callbacks-29);
 [ST circular DMA reception](https://community.st.com/stm32-mcus-products-25/how-to-handle-variable-length-receive-data-via-uart-17601);
 [ST AN4839 cache](https://www.st.com/resource/en/application_note/an4839-level-1-cache-on-stm32f7-series-and-stm32h7-series-stmicroelectronics.pdf).
+
+## Physical recovery decorator (ESP-06B3)
+
+Wrap the selected UART descriptor using esp8266_recovery_port_init. Bind only
+the outer descriptor and use controlled-reset attach. Select exactly one
+board-qualified actuator (reset, enable or actual power switch); only that
+capability is exported. Do not select multiple recovery methods for this
+descriptor. Core retains hold/settle scheduling and deadlines. Board hooks
+prove actual electrical state and must enforce board-level timing separately.
+Normal UART reads/writes are gated until a new qualified boot. Abort is optional;
+its OK is request acceptance, not quiescence. Nested query_tx_idle is the
+physical proof. Never implement abort by simply clearing a software queue.
+
+Retire RX only while inactive: stop DMA/IRQ, retire FIFO and old queue/faults,
+reset producer epoch, arm fresh boot observation and reenable RX before OK.
+Nested adapter runtime reset must preserve the immutable descriptor and use
+stopped producers; this stage does not implement a vendor-specific rearm.
+No old callbacks or DMA writes may enter the new epoch. Release must establish
+normal flash straps and safe rail/pin state (avoid back-power through UART).
+Boot qualification must establish attributable new boot, known normal AT mode
+and command boundary, not just ready. It may inspect the nested UART directly;
+preserve command bytes and new sticky faults. The wrapper checks status-only
+before/after successful boot proof and rejects faults. It never sends an AT
+probe itself. The core owns probing after qualification.
+
+No bootloader entry, software-reset epoch, automatic GPIO polarity, rail
+monitor, DMA abort, hardware rearm or cache operations are implemented by this
+decorator. These require concrete target hardware. Do not treat modeled hook
+success as hardware qualification.
+
+Reference: https://docs.espressif.com/projects/esptool/en/latest/esp8266/advanced-topics/boot-mode-selection.html
