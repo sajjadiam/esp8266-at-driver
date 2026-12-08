@@ -1,0 +1,69 @@
+name: ESP-01S ESP-AT 2.3 firmware candidate
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/esp01s-firmware.yml'
+      - 'tools/firmware/**'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      AT_REF: 795c42d8f3ddb90544ade142433cec788711270c
+      SDK_REF: c965e03d2b7418b085c394dc98c6a0d3371c2abd
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.8'
+      - name: Check out pinned sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --branch v2.3.0.0_esp8266 --recursive https://github.com/espressif/esp-at.git upstream-at
+          test "$(git -C upstream-at rev-parse HEAD)" = "$AT_REF"
+          git clone --no-checkout https://github.com/espressif/ESP8266_RTOS_SDK.git upstream-at/esp-idf
+          git -C upstream-at/esp-idf checkout --detach "$SDK_REF"
+          git -C upstream-at/esp-idf submodule update --init --recursive
+          test "$(git -C upstream-at/esp-idf rev-parse HEAD)" = "$SDK_REF"
+      - name: Configure legacy toolchain and module
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install pip==24.3.1 setuptools==57.5.0 wheel==0.41.3
+          python -m pip install click==7.1.2 pyserial==3.5 future==0.18.3 cryptography==3.4.8 pyparsing==2.3.1 pyelftools==0.29 PyYAML==6.0.1 xlrd==2.0.1 cmake==3.22.6 ninja==1.11.1.1
+          python -m pip check
+          python -m pip freeze
+          python tools/firmware/esp01s_build.py prepare upstream-at
+      - name: Build official ESP-AT sources
+        shell: bash
+        working-directory: upstream-at
+        run: |
+          set -euo pipefail
+          export IDF_PATH="$PWD/esp-idf"
+          python esp-idf/tools/idf_tools.py --non-interactive install
+          eval "$(python esp-idf/tools/idf_tools.py --non-interactive export)"
+          xtensa-lx106-elf-gcc --version
+          cmake --version
+          python build.py build
+      - name: Validate and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tools/firmware/esp01s_build.py package upstream-at --output esp01s-candidate
+          cat esp01s-candidate/manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esp01s-esp-at-2.3.0.0-1mb-candidate
+          path: esp01s-candidate/
+          if-no-files-found: error
+          retention-days: 30
