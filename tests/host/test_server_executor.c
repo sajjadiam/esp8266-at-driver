@@ -345,6 +345,94 @@ static void test_stop_deadline(void)
     }
 }
 
+static void test_parent_cancel(void)
+{
+    fixture_t f;
+    setup(&f);
+    assert(esp8266_server_execute_cancel(NULL) == ESP8266_ERROR_INVALID_ARG);
+    assert(esp8266_server_execute_cancel(&f.h) == ESP8266_ERROR_NO_DATA);
+    assert(esp8266_server_execute_start(&f.h, &config, 60u, 500u) == ESP8266_PENDING);
+    assert(esp8266_server_execute_cancel(&f.h) == ESP8266_OK);
+    assert(f.h.network.server.executor_status == ESP8266_ERROR_CANCELED);
+    assert(f.h.network.server.phase == ESP8266_SERVER_BLOCKED);
+    assert(f.h.network.table_valid && !f.phase && f.h.next_transaction_id == 1u);
+    assert(esp8266_server_execute_cancel(&f.h) == ESP8266_ERROR_NO_DATA);
+
+    /* Admitted QUERY, no bytes sent versus partial command exposure. */
+    for (unsigned int exposed = 0u; exposed < 2u; ++exposed) {
+        setup(&f);
+        assert(esp8266_server_execute_start(&f.h, &config, 60u, 500u) == ESP8266_PENDING);
+        step(&f, 64u, 64u);
+        assert(f.h.transaction.server_child && !f.h.transaction.wire_exposed);
+        if (exposed) {
+            step(&f, 64u, 1u);
+            assert(f.h.transaction.wire_exposed && f.written == 1u);
+        }
+        const esp8266_transaction_id_t child = f.h.transaction.id;
+        assert(esp8266_cancel(&f.h, child) == ESP8266_ERROR_BUSY);
+        assert(esp8266_server_execute_cancel(&f.h) == ESP8266_PENDING);
+        assert(esp8266_server_execute_cancel(&f.h) == ESP8266_PENDING);
+        step(&f, 64u, 64u);
+        assert(!f.h.network.server.executor_active);
+        assert(f.h.network.server.executor_status == ESP8266_ERROR_CANCELED);
+        assert(f.h.synchronized == !exposed && f.h.network.table_valid == !exposed);
+        assert(!f.phase && f.written == (size_t)exposed);
+        assert(f.h.terminal.state == ESP8266_MAILBOX_EMPTY);
+    }
+
+    /* Cancel between successful children: do not run the next command. */
+    setup(&f);
+    assert(esp8266_server_execute_start(&f.h, &config, 60u, 500u) == ESP8266_PENDING);
+    for (unsigned int i = 0u; i < 100u &&
+         f.h.network.server.phase != ESP8266_SERVER_LIMIT; ++i) {
+        step(&f, 4u, 4u);
+    }
+    assert(f.h.network.server.phase == ESP8266_SERVER_LIMIT && f.phase == 1u);
+    assert(!f.h.network.server.active_id);
+    assert(esp8266_server_execute_cancel(&f.h) == ESP8266_OK);
+    assert(f.h.network.server.executor_status == ESP8266_ERROR_CANCELED);
+    retire(&f);
+    assert(f.phase == 1u && f.h.next_transaction_id == 2u);
+
+    /* An already expired parent reports timeout, not cancellation. */
+    setup(&f);
+    assert(esp8266_server_execute_start(&f.h, &config, 60u, 10u) == ESP8266_PENDING);
+    f.now += 10u;
+    assert(esp8266_server_execute_cancel(&f.h) == ESP8266_OK);
+    assert(f.h.network.server.executor_status == ESP8266_ERROR_TIMEOUT);
+}
+
+static void test_cancel_stop(void)
+{
+    for (unsigned int stage = 0u; stage < 3u; ++stage) {
+        fixture_t f;
+        setup_listener(&f);
+        f.phase = 7u;
+        assert(esp8266_server_execute_stop(&f.h, 500u) == ESP8266_PENDING);
+        if (stage) {
+            step(&f, 64u, 64u);
+        }
+        if (stage == 2u) {
+            step(&f, 64u, 1u);
+            assert(f.h.transaction.wire_exposed);
+        }
+        assert(esp8266_server_execute_cancel(&f.h) ==
+            (stage ? ESP8266_PENDING : ESP8266_OK));
+        if (stage) {
+            step(&f, 64u, 64u);
+        }
+        assert(!f.h.network.server.executor_active);
+        assert(f.h.network.server.executor_status == ESP8266_ERROR_CANCELED);
+        assert(f.h.network.server.inbound_owned);
+        assert(f.h.network.server.phase ==
+            (stage == 2u ? ESP8266_SERVER_UNKNOWN : ESP8266_SERVER_LISTENING));
+        assert(f.h.network.table_valid == (stage != 2u));
+        assert(f.links[4].state == ESP8266_CONNECTION_OPEN);
+        assert(f.links[4].buffered_rx_bytes == 3u && !memcmp(f.rx[4], "abc", 3u));
+        assert(f.phase == 7u && f.written == (stage == 2u ? 1u : 0u));
+    }
+}
+
 static void test_rejections(void)
 {
     fixture_t f;
@@ -386,6 +474,8 @@ int main(void)
     test_close_reuse_conflict();
     test_graceful_stop();
     test_stop_deadline();
+    test_parent_cancel();
+    test_cancel_stop();
     puts("PASS (server READY executor)");
 #else
     puts("PASS (server READY executor excluded)");

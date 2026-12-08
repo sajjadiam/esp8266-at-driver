@@ -16,6 +16,11 @@ esp8266_status_t esp8266_server_execute_start(
 /* Stop accepting new sockets; preserve existing accepted identities and RX. */
 esp8266_status_t esp8266_server_execute_stop(
     esp8266_handle_t *h, uint32_t overall_ms);
+/* Cancel the sole active parent, never a public socket transaction.
+ * Between children cancellation completes locally; an admitted child
+ * is resolved by process using its existing wire-exposure evidence.
+ */
+esp8266_status_t esp8266_server_execute_cancel(esp8266_handle_t *h);
 #endif
 
 #endif /* ESP8266_SERVER_EXECUTOR_H */

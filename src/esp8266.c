@@ -2057,6 +2057,47 @@ static void esp8266_server_abort_setup(esp8266_handle_t *h, esp8266_status_t sta
     s->executor_status = status;
 }
 
+esp8266_status_t esp8266_server_execute_cancel(esp8266_handle_t *h)
+{
+    if (!h) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (h->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    esp8266_server_state_t *s = &h->network.server;
+    if (!s->executor_active) {
+        return ESP8266_ERROR_NO_DATA;
+    }
+    if (!h->port || !h->port->required.now_ms ||
+        h->state != ESP8266_STATE_READY || !h->synchronized || h->fault.latched ||
+        !h->session_id || s->session_id != h->session_id) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    if (s->active_id) {
+        esp8266_transaction_context_t *t = &h->transaction;
+        if (h->terminal.state != ESP8266_MAILBOX_RESERVED || !t->server_child ||
+            t->id != s->active_id || t->session_id != s->session_id ||
+            t->state < ESP8266_TRANSACTION_COMMAND_TX ||
+            t->state > ESP8266_TRANSACTION_CANCELING) {
+            return ESP8266_ERROR_INVALID_STATE;
+        }
+        /* The normal stop step resolves timeout before cancellation and
+         * decides NOT_EXECUTED versus UNKNOWN. Never expose a child result. */
+        t->cancel_requested = true;
+        return ESP8266_PENDING;
+    }
+    if (h->terminal.state != ESP8266_MAILBOX_EMPTY ||
+        h->transaction.state != ESP8266_TRANSACTION_IDLE) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    const esp8266_time_t now = h->port->required.now_ms(h->port->context);
+    esp8266_server_abort_setup(h,
+        esp8266_server_remaining_ms(s->started_ms, s->interval_ms, now) ?
+        ESP8266_ERROR_CANCELED : ESP8266_ERROR_TIMEOUT);
+    return ESP8266_OK;
+}
+
 /* Called only after an empty RX read and successful old-TX retirement. */
 static esp8266_status_t esp8266_server_schedule_child(esp8266_handle_t *h)
 {
