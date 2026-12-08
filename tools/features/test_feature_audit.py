@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from feature_audit import BUILD_ONLY, FEATURES, RESERVED, audit, parse, switches
+from feature_audit import BUILD_ONLY, FEATURES, audit, parse, switches
 
 NAMES = set(FEATURES) | BUILD_ONLY
 
@@ -37,7 +37,9 @@ class FeatureAuditTest(unittest.TestCase):
                 lines.append(f'#define ESP8266_FEATURE_{bit} (UINT32_C(1) << {shift})')
         mask = ' | '.join(f'(ESP8266_ENABLE_{name} ? ESP8266_FEATURE_{bit} : UINT32_C(0))'
                           for name, bit in FEATURES.items()
-                          if name != omit and (leak or name not in RESERVED))
+                          if name != omit)
+        if leak:
+            mask += " | ESP8266_FEATURE_TCP_SERVER"
         lines.append(f'#define ESP8266_SW_COMPILED ({mask})')
         self.header.write_text('\n'.join(lines) + '\n')
 
@@ -47,16 +49,28 @@ class FeatureAuditTest(unittest.TestCase):
                 report = audit(self.root, cc)
                 self.assertEqual(report["status"], "PASS")
                 self.assertEqual(len(report["configurations"]), 8)
-                row = report["configurations"]["server_reserved"]
+                row = report["configurations"]["server_enabled"]
                 self.assertEqual(row["macros"]["TCP_SERVER"], 1)
-                self.assertFalse(row["compiled_mask"] & row["feature_bits"]["TCP_SERVER"])
+                self.assertTrue(row["compiled_mask"] & row["feature_bits"]["TCP_SERVER"])
+                self.assertEqual(row["compiled_mask"], row["expected_mask"])
+                default = report["configurations"]["default"]
+                self.assertFalse(default["compiled_mask"] & default["feature_bits"]["TCP_SERVER"])
 
-    def test_reserved_leak(self) -> None:
+    def test_disabled_server_leak(self) -> None:
         self.write_header(leak=True)
         report = audit(self.root, "gcc")
         self.assertEqual(report["status"], "FAIL")
-        kinds = [f["kind"] for f in report["configurations"]["full"]["findings"]]
-        self.assertIn("reserved_feature_export", kinds)
+        row = report["configurations"]["default"]
+        self.assertIn({"kind": "mask_mismatch", "unexpected_bits": row["feature_bits"]["TCP_SERVER"],
+                       "missing_bits": 0}, row["findings"])
+
+    def test_enabled_server_missing(self) -> None:
+        self.write_header(omit="TCP_SERVER")
+        report = audit(self.root, "gcc")
+        self.assertEqual(report["status"], "FAIL")
+        row = report["configurations"]["server_enabled"]
+        self.assertIn({"kind": "mask_mismatch", "unexpected_bits": 0,
+                       "missing_bits": row["feature_bits"]["TCP_SERVER"]}, row["findings"])
 
     def test_missing_bit(self) -> None:
         self.write_header(omit="WIFI")

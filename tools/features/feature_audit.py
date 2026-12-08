@@ -24,7 +24,7 @@ FEATURES = {
     "UART_RECONFIGURATION": "UART_RECONFIGURATION",
     "PERSISTENT_CONFIG": "PERSISTENT_CONFIG", "SLEEP": "SLEEP",
 }
-RESERVED = frozenset({"TCP_SERVER"})
+RESERVED: frozenset[str] = frozenset()
 BUILD_ONLY = frozenset({"DEFAULT_COMMAND_TABLE", "PROFILE_ESP_AT_2_3",
                         "PROFILE_ESP_AT_2_2", "PROFILE_NONOS_AT", "CUSTOM_PROFILE"})
 MINIMAL = ("WIFI", "TCP", "CUSTOM_AT", "DEFAULT_COMMAND_TABLE", "PROFILE_ESP_AT_2_3")
@@ -58,7 +58,7 @@ def modes(names: set[str]) -> dict[str, list[str]]:
         "tls": ["-DESP8266_ENABLE_TCP=0", "-DESP8266_ENABLE_TLS=1"],
         "no_table": ["-DESP8266_ENABLE_DEFAULT_COMMAND_TABLE=0"],
         "typed_network": ["-DESP8266_ENABLE_CUSTOM_AT=0"],
-        "server_reserved": ["-DESP8266_ENABLE_TCP=1", "-DESP8266_ENABLE_TCP_SERVER=1"],
+        "server_enabled": ["-DESP8266_ENABLE_TCP=1", "-DESP8266_ENABLE_TCP_SERVER=1"],
     }
 
 
