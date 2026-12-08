@@ -13,6 +13,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 tools/api/api_audit.py --root .
 PYTHONDONTWRITEBYTECODE=1 python3 tools/features/test_feature_audit.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/features/feature_audit.py --root . --cc gcc
 PYTHONDONTWRITEBYTECODE=1 python3 tools/features/feature_audit.py --root . --cc clang
+./run_dependency_audit.sh
+./run_p09_fuzz.sh 100000
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT HUP INT TERM
 flags='-std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wundef -Werror'
