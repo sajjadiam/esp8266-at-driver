@@ -469,6 +469,8 @@ static void test_parent_result_fault(void)
         assert(esp8266_process(&f.h, &budget, &work) == ESP8266_ERROR_UART);
         assert(f.h.state == ESP8266_STATE_FAULT && !f.h.network.server.session_id);
         assert(f.h.terminal.state == ESP8266_MAILBOX_EMPTY);
+        assert(esp8266_deinit(&f.h) == ESP8266_ERROR_BUSY);
+        assert(f.h.server_result.pending && f.h.state == ESP8266_STATE_FAULT);
         assert(esp8266_server_take_parent_result(&f.h, &r) == ESP8266_OK);
         assert(r.session_id == 7u && r.parent_id == 1u && r.first_child_id == 2u && !r.stopping);
         assert(r.status == ESP8266_ERROR_UART && r.outcome == ESP8266_OUTCOME_UNKNOWN);
@@ -553,7 +555,7 @@ static void test_public_api(void)
     assert(id == 99u && result.parent_id == 99u && phase == ESP8266_SERVER_STOPPED);
     assert(f.h.next_transaction_id == 1u && !f.phase);
 
-    /* Synthetic opt-in until runtime configuration validation is enabled. */
+    /* Synthetic READY fixture; public-init coverage is in bootstrap_process. */
     f.h.config.features |= ESP8266_FEATURE_TCP_SERVER;
     assert(esp8266_server_start(NULL, &config, 60u, 500u, &id) == ESP8266_ERROR_INVALID_ARG);
     assert(esp8266_server_start(&f.h, &config, 60u, 0u, &id) == ESP8266_ERROR_INVALID_ARG);
@@ -568,12 +570,16 @@ static void test_public_api(void)
     assert(rejected == 99u);
     assert(esp8266_server_get_state(&f.h, &phase) == ESP8266_OK && phase == ESP8266_SERVER_QUERY);
     assert(esp8266_server_cancel(&f.h, id + 1u) == ESP8266_ERROR_NO_DATA);
+    assert(esp8266_deinit(&f.h) == ESP8266_ERROR_BUSY);
     assert(esp8266_server_cancel(&f.h, id) == ESP8266_PENDING);
+    assert(esp8266_deinit(&f.h) == ESP8266_ERROR_BUSY);
+    assert(f.h.server_result.pending && f.h.server_result.parent_id == id);
     assert(esp8266_server_take_result(&f.h, &result) == ESP8266_OK);
     assert(result.parent_id == id && result.status == ESP8266_ERROR_CANCELED &&
         result.outcome == ESP8266_OUTCOME_NOT_EXECUTED);
     assert(esp8266_server_take_result(&f.h, &result) == ESP8266_ERROR_NO_DATA);
     assert(result.parent_id == id && !f.phase);
+    assert(esp8266_deinit(&f.h) == ESP8266_OK);
 
     setup(&f);
     f.h.config.features |= ESP8266_FEATURE_TCP_SERVER;
@@ -584,6 +590,7 @@ static void test_public_api(void)
     assert(esp8266_server_get_state(&f.h, &phase) == ESP8266_OK && phase == ESP8266_SERVER_LISTENING);
     retire(&f);
     assert(esp8266_server_stop(&f.h, 500u, &rejected) == ESP8266_ERROR_BUSY);
+    assert(esp8266_deinit(&f.h) == ESP8266_ERROR_BUSY);
     assert(rejected == 99u);
     assert(esp8266_server_take_result(&f.h, &result) == ESP8266_OK && result.parent_id == id);
     assert(result.status == ESP8266_OK && result.outcome == ESP8266_OUTCOME_SUCCEEDED);
@@ -594,6 +601,7 @@ static void test_public_api(void)
         step(&f, 4u, 4u);
     }
     assert(esp8266_server_get_state(&f.h, &phase) == ESP8266_OK && phase == ESP8266_SERVER_STOPPED);
+    assert(esp8266_deinit(&f.h) == ESP8266_ERROR_BUSY);
     assert(esp8266_server_take_result(&f.h, &result) == ESP8266_OK);
     assert(result.parent_id == id && result.stopping && result.status == ESP8266_OK);
     assert(f.links[4].state == ESP8266_CONNECTION_OPEN && f.links[4].buffered_rx_bytes == 3u);

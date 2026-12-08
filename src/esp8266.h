@@ -1658,7 +1658,8 @@ esp8266_status_t esp8266_init(
 /**
  * @brief Releases an idle instance.
  *
- * @details Reject while terminal result, active operation or unsafe outstanding TX exists.
+ * @details Reject while a normal or server parent terminal result, active operation
+ *     or unsafe outstanding TX exists.
  *     If old driver TX may remain, query the authorized quiescence callback once. Never
  *     wait, abort, reset, flush RX, or close remote connections implicitly. On success,
  *     invalidate the instance and its IDs; release all borrowed storage without clearing it.

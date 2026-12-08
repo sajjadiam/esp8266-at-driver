@@ -638,6 +638,14 @@ esp8266_status_t esp8266_deinit(esp8266_handle_t *handle)
     if (esp8266_operation_busy(handle)) {
         return ESP8266_ERROR_BUSY;
     }
+#if ESP8266_ENABLE_TCP_SERVER
+    /* Detaching must not silently discard a retained parent result.
+     * Keep this guard local: recovery must remain possible before take.
+     */
+    if (handle->server_result.pending) {
+        return ESP8266_ERROR_BUSY;
+    }
+#endif
     if (handle->state != ESP8266_STATE_UNSYNCHRONIZED &&
         handle->state != ESP8266_STATE_READY && handle->state != ESP8266_STATE_FAULT) {
         return ESP8266_ERROR_INVALID_STATE;

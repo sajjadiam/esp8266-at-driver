@@ -86,7 +86,8 @@ Do not use the normal transaction cancellation API for a parent.
 esp8266_server_cancel requests cancellation by parent ID; wait for its
 retained result. UNKNOWN means the command may have executed; never
 replay automatically or assume rollback. Fault policy and recovery
-remain application-owned.
+remain application-owned. Consume the retained parent result before deinit;
+recovery may proceed before taking it. Deinit does not close remote sockets.
 
 ## Accepted sockets
 
