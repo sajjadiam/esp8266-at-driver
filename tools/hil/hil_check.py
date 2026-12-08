@@ -33,7 +33,35 @@ FAULT_EVENTS = {
     "HIL-06": ("tx_busy", "abort_accepted", "dma_retired", "uart_retired"),
     "HIL-10": ("old_rx_pending", "fault_latched"),
 }
-SUPPORTED = {"HIL-01", *ACTUATORS, *FAULT_EVENTS}
+INITIAL_CASES = {"HIL-01", "HIL-02", "HIL-12", "HIL-13", "HIL-14"}
+NETWORK_SUFFIX = {
+    "HIL-11": ("wifi_join_begin", "wifi_connected", "wifi_got_ip", "wifi_probe"),
+    "HIL-12": ("tcp_integrity", "udp_integrity"),
+    "HIL-13": ("throughput_begin", "throughput_end"),
+    "HIL-14": ("stability_begin", "stability_end"),
+}
+SUPPORTED = {"HIL-01", "HIL-02", *ACTUATORS, *FAULT_EVENTS, *NETWORK_SUFFIX}
+NETWORK_FIELDS = {
+    "identity_policy": {"expected_identity_sha256"},
+    "wifi_lost": {"ip_valid", "connected"},
+    "wifi_join_begin": {"max_join_us"},
+    "wifi_connected": set(),
+    "wifi_got_ip": set(),
+    "wifi_probe": {"peer_verified", "tx_bytes", "rx_bytes"},
+    "tcp_integrity": {"tx_bytes", "peer_rx_bytes", "rx_bytes", "peer_tx_bytes",
+                      "tx_sha256", "peer_rx_sha256", "rx_sha256", "peer_tx_sha256"},
+    "udp_integrity": {"tx_bytes", "peer_rx_bytes", "rx_bytes", "peer_tx_bytes",
+                      "tx_sha256", "peer_rx_sha256", "rx_sha256", "peer_tx_sha256",
+                      "tx_datagrams", "peer_rx_datagrams", "rx_datagrams", "peer_tx_datagrams"},
+    "throughput_begin": {"baud", "min_rx_bps", "min_tx_bps", "min_duration_us"},
+    "throughput_end": {"rx_wire_bytes", "rx_delivered_bytes", "tx_accepted_bytes",
+                       "tx_wire_bytes", "rx_sha256", "rx_delivered_sha256",
+                       "tx_sha256", "tx_wire_sha256", "faults"},
+    "stability_begin": {"min_duration_us", "min_operations", "max_service_gap_us"},
+    "stability_end": {"operations", "succeeded", "faults", "unexpected_resets",
+                      "max_observed_gap_us", "synchronized"},
+}
+
 FAULT_FIELDS = {
     "rx_overflow": {"capacity", "queued_before", "offered", "accepted", "lost"},
     "partial_tx": {"transaction", "requested", "accepted", "wire_bytes"},
@@ -107,7 +135,11 @@ def sequence(case: str) -> tuple[str, ...]:
     if case == "HIL-10":
         return (EVENTS[0], *prefix, *EVENTS[1:4], "epoch_rearmed",
                 *EVENTS[4:6], "fresh_rx", *EVENTS[6:])
-    return (EVENTS[0], *prefix, *EVENTS[1:])
+    if case == "HIL-02":
+        return (EVENTS[0], "identity_policy", *EVENTS[1:])
+    if case == "HIL-11":
+        prefix = ("wifi_lost",)
+    return (EVENTS[0], *prefix, *EVENTS[1:], *NETWORK_SUFFIX.get(case, ()))
 
 
 def validate_fault(case: str, name: str, event: dict[str, Any],
@@ -170,6 +202,87 @@ def validate_fault(case: str, name: str, event: dict[str, Any],
                 count("old_bytes_delivered") == 0, "old RX leaked into new epoch")
 
 
+def validate_network(name: str, event: dict[str, Any],
+                     times: dict[str, int], facts: dict[str, Any]) -> None:
+    """Check isolated bidirectional traffic and configured measurement windows."""
+    def count(key: str, minimum: int = 0) -> int:
+        return integer(event[key], minimum, MAX_TIME, key)
+
+    def digest(key: str) -> str:
+        value = string(event[key], key)
+        require(DIGEST.fullmatch(value) is not None, key)
+        return value
+
+    def equal_payload(left: str, right: str, a: str, b: str) -> int:
+        size = count(left, 1)
+        require(size == count(right, 1) and digest(a) == digest(b),
+                "payload count or digest mismatch")
+        return size
+
+    if name == "identity_policy":
+        facts["expected_identity_sha256"] = digest("expected_identity_sha256")
+    elif name == "wifi_lost":
+        require(event["ip_valid"] is False and event["connected"] is False,
+                "old Wi-Fi association not invalidated")
+    elif name == "wifi_join_begin":
+        facts["max_join_us"] = count("max_join_us", 1)
+    elif name == "wifi_probe":
+        latency = times["wifi_got_ip"] - times["wifi_join_begin"]
+        require(latency <= facts["max_join_us"], "Wi-Fi join deadline")
+        require(event["peer_verified"] is True, "peer reachability missing")
+        facts.update(join_us=latency, wifi_tx_bytes=count("tx_bytes", 1),
+                     wifi_rx_bytes=count("rx_bytes", 1))
+    elif name in {"tcp_integrity", "udp_integrity"}:
+        tx = equal_payload("tx_bytes", "peer_rx_bytes", "tx_sha256", "peer_rx_sha256")
+        rx = equal_payload("rx_bytes", "peer_tx_bytes", "rx_sha256", "peer_tx_sha256")
+        protocol = name.split("_")[0]
+        facts[protocol] = {"tx_bytes": tx, "rx_bytes": rx}
+        if name == "udp_integrity":
+            for direction, peer, size in (("tx", "peer_rx", tx), ("rx", "peer_tx", rx)):
+                packets = count(direction + "_datagrams", 1)
+                require(packets == count(peer + "_datagrams", 1) and packets <= size,
+                        "datagram count mismatch")
+                facts[protocol][direction + "_datagrams"] = packets
+    elif name == "throughput_begin":
+        baud = count("baud", 1)
+        for key in ("min_rx_bps", "min_tx_bps"):
+            minimum = count(key, 1)
+            require(minimum * 10 <= baud, "target exceeds 8N1 line capacity")
+            facts[key] = minimum
+        facts.update(baud=baud, min_duration_us=count("min_duration_us", 1))
+    elif name == "throughput_end":
+        elapsed = times[name] - times["throughput_begin"]
+        require(elapsed >= facts["min_duration_us"], "throughput window too short")
+        require(count("faults") == 0, "throughput faults")
+        rx = equal_payload("rx_wire_bytes", "rx_delivered_bytes",
+                           "rx_sha256", "rx_delivered_sha256")
+        tx = equal_payload("tx_accepted_bytes", "tx_wire_bytes",
+                           "tx_sha256", "tx_wire_sha256")
+        for direction, size in (("rx", rx), ("tx", tx)):
+            scaled = size * 1_000_000
+            require(scaled >= facts["min_" + direction + "_bps"] * elapsed,
+                    direction + " throughput below target")
+            require(scaled * 10 <= facts["baud"] * elapsed,
+                    direction + " throughput exceeds physical line capacity")
+            facts[direction + "_bytes_per_second_floor"] = scaled // elapsed
+        facts["measurement_us"] = elapsed
+    elif name == "stability_begin":
+        for key in ("min_duration_us", "min_operations", "max_service_gap_us"):
+            facts[key] = count(key, 1)
+    elif name == "stability_end":
+        elapsed = times[name] - times["stability_begin"]
+        operations = count("operations", 1)
+        require(elapsed >= facts["min_duration_us"] and
+                operations >= facts["min_operations"], "insufficient stability exposure")
+        require(count("succeeded") == operations and count("faults") == 0 and
+                count("unexpected_resets") == 0 and event["synchronized"] is True,
+                "stability fault or incomplete operation")
+        gap = count("max_observed_gap_us", 1)
+        require(gap <= min(elapsed, facts["max_service_gap_us"]), "service gap exceeded")
+        facts.update(measurement_us=elapsed, operations=operations,
+                     max_observed_gap_us=gap)
+
+
 def validate(trace: dict[str, Any], commit: str) -> dict[str, Any]:
     """Check normalized, independently captured events against the contract."""
     exact_keys(trace, {
@@ -203,6 +316,7 @@ def validate(trace: dict[str, Any], commit: str) -> dict[str, Any]:
     times: dict[str, int] = {}
     previous = -1
     old_session = -1
+    published = False
     for name, event in zip(expected_events, events):
         keys = {"kind", "t_us", "session"}
         if name in {"at_tx", "gmr_tx", "at_ok"}:
@@ -210,6 +324,7 @@ def validate(trace: dict[str, Any], commit: str) -> dict[str, Any]:
         if name == "gmr_ok":
             keys.add("identity_sha256")
         keys.update(FAULT_FIELDS.get(name, set()))
+        keys.update(NETWORK_FIELDS.get(name, set()))
         exact_keys(event, keys, f"event fields: {name}")
         require(event["kind"] == name, f"expected event: {name}")
         time = integer(event["t_us"], 0, MAX_TIME, "invalid timestamp")
@@ -220,9 +335,11 @@ def validate(trace: dict[str, Any], commit: str) -> dict[str, Any]:
         if name == "begin":
             old_session = session
             require(session < MAX_SESSION, "session exhausted")
-            require((case == "HIL-01") == (session == 0),
+            require((case in INITIAL_CASES) == (session == 0),
                     "wrong initial session")
-        require(session == old_session + (name == "ready"), "session mismatch")
+        if name == "ready":
+            published = True
+        require(session == old_session + published, "session mismatch")
         if name in {"at_tx", "gmr_tx", "at_ok"}:
             expected = {
                 "at_tx": "41540d0a",
@@ -232,15 +349,21 @@ def validate(trace: dict[str, Any], commit: str) -> dict[str, Any]:
             require(event["wire_hex"] == expected, f"unexpected wire: {name}")
         if name in FAULT_FIELDS:
             validate_fault(case, name, event, facts)
+        if name in NETWORK_FIELDS:
+            validate_network(name, event, times, facts)
         if name == "gmr_ok":
             require(DIGEST.fullmatch(string(event["identity_sha256"],
                                             "identity digest")) is not None,
                     "identity digest")
+            if case == "HIL-02":
+                require(event["identity_sha256"] == facts["expected_identity_sha256"],
+                        "firmware identity mismatch")
     require(times["released"] - times["inactive"] >= hold, "hold violation")
     require(times["boot_qualified"] - times["released"] >= settle,
             "settle violation")
     duration = times["ready"] - times["begin"]
-    require(duration <= deadline, "recovery deadline exceeded")
+    total_duration = times[expected_events[-1]] - times["begin"]
+    require(total_duration <= deadline, "scenario deadline exceeded")
     return {
         "case": case,
         "source": source,
@@ -249,11 +372,13 @@ def validate(trace: dict[str, Any], commit: str) -> dict[str, Any]:
         "firmware_sha256": trace["firmware_sha256"],
         "capture_sha256": trace["capture_sha256"],
         "duration_us": duration,
+        "scenario_duration_us": total_duration,
         "hold_observed_us": times["released"] - times["inactive"],
         "settle_observed_us": times["boot_qualified"] - times["released"],
         "old_session": old_session,
         "new_session": old_session + 1,
-        "fault_evidence": facts,
+        "fault_evidence": facts if case in FAULT_EVENTS else {},
+        "network_evidence": facts if case not in FAULT_EVENTS else {},
     }
 
 

@@ -10,14 +10,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from hil_check import EVENTS, EvidenceError, main, sequence, validate
+from hil_check import EVENTS, INITIAL_CASES, EvidenceError, main, sequence, validate
 
 COMMIT = "a" * 40
 CAPTURE = b"synthetic capture -- not hardware"
 
 
 def trace(case: str = "HIL-07", actuator: str = "reset") -> dict:
-    old = 0 if case == "HIL-01" else 7
+    old = 0 if case in INITIAL_CASES else 7
     events = [
         {"kind": name, "t_us": i * 100, "session": old + (name == "ready")}
         for i, name in enumerate(EVENTS)
@@ -68,7 +68,98 @@ def fault_trace(case: str) -> dict:
     return value
 
 
+PAYLOAD = {"tx_bytes": 64, "peer_rx_bytes": 64, "rx_bytes": 32, "peer_tx_bytes": 32,
+           "tx_sha256": "a" * 64, "peer_rx_sha256": "a" * 64,
+           "rx_sha256": "b" * 64, "peer_tx_sha256": "b" * 64}
+NETWORK_DATA = {
+    "identity_policy": {"expected_identity_sha256": "b" * 64},
+    "wifi_lost": {"ip_valid": False, "connected": False},
+    "wifi_join_begin": {"max_join_us": 200},
+    "wifi_probe": {"peer_verified": True, "tx_bytes": 10, "rx_bytes": 10},
+    "tcp_integrity": PAYLOAD,
+    "udp_integrity": {**PAYLOAD, "tx_datagrams": 2, "peer_rx_datagrams": 2,
+                      "rx_datagrams": 1, "peer_tx_datagrams": 1},
+    "throughput_begin": {"baud": 115200, "min_rx_bps": 8000, "min_tx_bps": 8000,
+                         "min_duration_us": 1_000_000},
+    "throughput_end": {"rx_wire_bytes": 9000, "rx_delivered_bytes": 9000,
+                       "tx_accepted_bytes": 10000, "tx_wire_bytes": 10000,
+                       "rx_sha256": "a" * 64, "rx_delivered_sha256": "a" * 64,
+                       "tx_sha256": "b" * 64, "tx_wire_sha256": "b" * 64,
+                       "faults": 0},
+    "stability_begin": {"min_duration_us": 3_600_000_000, "min_operations": 1000,
+                        "max_service_gap_us": 1000},
+    "stability_end": {"operations": 1000, "succeeded": 1000, "faults": 0,
+                      "unexpected_resets": 0, "max_observed_gap_us": 999,
+                      "synchronized": True},
+}
+
+
+def network_trace(case: str) -> dict:
+    value = trace(case)
+    common = {event["kind"]: event for event in value["events"]}
+    old = 0 if case in INITIAL_CASES else 7
+    value["events"] = []
+    published = False
+    for i, name in enumerate(sequence(case)):
+        if name == "ready":
+            published = True
+        event = dict(common.get(name, {"kind": name, "session": old + published,
+                                       **NETWORK_DATA.get(name, {})}))
+        event["t_us"] = i * 100
+        if name == "throughput_end":
+            event["t_us"] = value["events"][-1]["t_us"] + 1_000_000
+        if name == "stability_end":
+            event["t_us"] = value["events"][-1]["t_us"] + 3_600_000_000
+        value["events"].append(event)
+    value["deadline_us"] = value["events"][-1]["t_us"]
+    return value
+
+
 class HilCheckTest(unittest.TestCase):
+    def test_network_sequences(self) -> None:
+        for case in ("HIL-02", "HIL-11", "HIL-12", "HIL-13", "HIL-14"):
+            with self.subTest(case=case):
+                result = validate(network_trace(case), COMMIT)
+                self.assertEqual(result["new_session"], 8 if case == "HIL-11" else 1)
+        result = validate(network_trace("HIL-13"), COMMIT)["network_evidence"]
+        self.assertEqual(result["rx_bytes_per_second_floor"], 9000)
+        self.assertEqual(result["tx_bytes_per_second_floor"], 10000)
+
+    def test_network_contradictions(self) -> None:
+        mutations = (
+            ("HIL-02", "identity_policy", {"expected_identity_sha256": "c" * 64}),
+            ("HIL-11", "wifi_lost", {"ip_valid": True}),
+            ("HIL-11", "wifi_join_begin", {"max_join_us": 199}),
+            ("HIL-11", "wifi_probe", {"peer_verified": False}),
+            ("HIL-11", "wifi_probe", {"session": 7}),
+            ("HIL-12", "tcp_integrity", {"peer_rx_bytes": 63}),
+            ("HIL-12", "tcp_integrity", {"peer_tx_sha256": "c" * 64}),
+            ("HIL-12", "udp_integrity", {"peer_rx_datagrams": 1}),
+            ("HIL-12", "udp_integrity", {"rx_datagrams": 33}),
+            ("HIL-13", "throughput_begin", {"min_rx_bps": 12000}),
+            ("HIL-13", "throughput_begin", {"min_rx_bps": 9500}),
+            ("HIL-13", "throughput_end", {"rx_delivered_bytes": 8999}),
+            ("HIL-13", "throughput_end", {"faults": 1}),
+            ("HIL-13", "throughput_begin", {"min_duration_us": 1000001}),
+            ("HIL-14", "stability_end", {"operations": 999}),
+            ("HIL-14", "stability_end", {"succeeded": 999}),
+            ("HIL-14", "stability_end", {"unexpected_resets": 1}),
+            ("HIL-14", "stability_end", {"max_observed_gap_us": 1001}),
+            ("HIL-14", "stability_end", {"synchronized": False}),
+        )
+        for case, name, patch in mutations:
+            with self.subTest(case=case, name=name, patch=patch):
+                value = network_trace(case)
+                next(e for e in value["events"] if e["kind"] == name).update(patch)
+                with self.assertRaises(EvidenceError):
+                    validate(value, COMMIT)
+
+    def test_post_ready_deadline(self) -> None:
+        value = network_trace("HIL-14")
+        value["deadline_us"] -= 1
+        with self.assertRaises(EvidenceError):
+            validate(value, COMMIT)
+
     def test_fault_sequences(self) -> None:
         for case in ("HIL-03", "HIL-04", "HIL-05", "HIL-06", "HIL-10"):
             with self.subTest(case=case):
