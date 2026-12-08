@@ -73,6 +73,8 @@ def configurations() -> dict[str, list[str]]:
         "minimal": ["-DESP8266_ENABLE_" + n + "=0" for n in MINIMAL],
         "default": [],
         "full": ["-D" + n + "=1" for n in macros],
+        "server_off": ["-DESP8266_ENABLE_TCP_SERVER=0"],
+        "server_on": ["-DESP8266_ENABLE_TCP_SERVER=1"],
     }
 
 
@@ -110,6 +112,32 @@ def measure(cc: str, size_tool: str, defs: list[str], work: Path) -> dict[str, A
     }
 
 
+def server_delta(configs: dict[str, Any]) -> dict[str, Any]:
+    off, on = configs["server_off"], configs["server_on"]
+
+    def delta(key: str) -> dict[str, int]:
+        before, after = off[key], on[key]
+        return {name: after[name] - before[name]
+                for name in sorted(before.keys() & after.keys())}
+
+    def peak(row: dict[str, Any]) -> int:
+        return max(frame["bytes"] for frame in row["stack_frames"]
+                   if frame["source"] in CORE)
+
+    return {
+        "instance_delta_bytes": delta("instance_sizes"),
+        "core_object_delta_bytes": delta("core_totals"),
+        "port_object_delta_bytes": delta("port_totals"),
+        "core_max_single_frame_bytes": {
+            "off": peak(off), "on": peak(on),
+        },
+        "server_only_instance_sizes": {
+            name: value for name, value in on["instance_sizes"].items()
+            if name not in off["instance_sizes"]
+        },
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="gcc")
@@ -131,6 +159,7 @@ def main() -> None:
             report["configurations"][name] = measure(
                 args.cc, args.size, defs, work,
             )
+    report["server_delta"] = server_delta(report["configurations"])
     print(json.dumps(report, indent=2, sort_keys=True))
 
 

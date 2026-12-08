@@ -1,0 +1,5 @@
+# ESP-08B2 — Matched native resource measurement
+
+Baseline 4627a49906565d980d832a479f65d364a9a63d5a. Extend the existing GCC -Os freestanding resource report with a matched pair of default configurations differing only in ESP8266_ENABLE_TCP_SERVER. Report signed deltas for shared ABI sizes and core/port object text/data/bss, server-only type sizes, and the largest individual GCC core stack frame in both configurations. Preserve the existing minimal/default/full inventory and rejection of unbounded dynamic stack.
+
+Object section sums are not linked flash occupancy; native sizeof is not MCU ABI RAM usage; maximum individual stack frame is not call-chain WCET or stack high-water. Caller-provided RX storage is excluded from handle size. Do not infer total memory requirements from these numbers. The synthetic Python regression verifies signed deltas, server-only type treatment and exclusion of port frames from the core peak. CI execution required for actual measurements. No production code change.
