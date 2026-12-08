@@ -22,6 +22,15 @@ Status: documentation evidence only, not implementation or HIL support. D = docu
 
 See [command coverage](COMMAND_COVERAGE.md) for current driver implementation status. First implementation target is 2.3.0.0 ESP8266; 2.2.0.0 and NONOS are candidates only. UNKNOWN must not inherit feature masks. Explicit profile selection and GMR identification must be checked against actual firmware and supported configuration; identity alone does not establish feature availability or grammar state.
 
+## TCP server driver scope (ESP-08)
+
+Only the ESP-AT 2.3 grammar is admitted by the current TCP server planner.
+The documented capability of other firmware families is not implementation
+support. A matching application-provided profile must authorize the
+server command rules and the complete firmware link-ID range; a compiled
+command stem is insufficient. See [TCP server integration](TCP_SERVER_GUIDE.md).
+No actual firmware identity or HIL trace has been qualified.
+
 ## Parsing and transport notes
 
 For the primary target, active +IPD has single/multiple-link variants and optional remote endpoint; passive notification carries pending length without inline binary body. CIPRECVDATA includes actual length and optional endpoint before data. Parse according to negotiated mode and grammar, not delimiter scanning inside arbitrary bytes. Passive socket window defaults to 5760 bytes for ESP8266 per guide; TCP/SSL backpressure and UDP loss on full window differ. Passive close notifications can be deferred until data drained or link closed; do not infer closure from missing URC. CIPSEND uses command, prompt, exact binary length, send outcome; do not use CIPSENDEX as equivalent binary transport. The documented send limit is not a host RX buffer size. Firmware may emit ready, busy messages, Wi-Fi and link URCs independently.

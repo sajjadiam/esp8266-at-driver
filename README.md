@@ -17,8 +17,9 @@ qualified release.
 - Host regression/sanitizer matrix, HIL evidence checkers, native resource
   inventory and public API declaration/symbol/link audit.
 
-Not implemented: typed TCP server start/stop and inbound-server lifecycle;
-several command IDs and feature switches remain reserved. TLS transport
+Optional TCP server lifecycle is implemented for qualified ESP-AT 2.3
+normal-mode, multi-link active RX with prebound stream storage. Other
+command IDs and feature switches remain reserved. TLS transport
 availability is not proof of certificate policy, authentication or secure
 provisioning. No actual ESP8266/MCU board has been HIL-qualified. See
 [command coverage](docs/COMMAND_COVERAGE.md) for precise distinctions.
@@ -59,7 +60,9 @@ The executable host fixture
 illustrates static configuration, a buffered backend, controlled bootstrap,
 fault containment, queue rearm and two consecutive sessions. It models the
 module; it is not register-level firmware or evidence of actual boot.
-For a bounded owner-service example see [owner_service.c](examples/owner_service.c). For IRQ/DMA adapters and RTOS ownership see the [porting guide](docs/PORTING_GUIDE.md) and [feature audit/integration review](docs/ESP07B2B_REVIEW.md).
+For a bounded owner-service example see [owner_service.c](examples/owner_service.c).
+See the [TCP server integration guide](docs/TCP_SERVER_GUIDE.md) for admission,
+parent results, accepted sockets and graceful stop. For IRQ/DMA adapters and RTOS ownership see the [porting guide](docs/PORTING_GUIDE.md) and [feature audit/integration review](docs/ESP07B2B_REVIEW.md).
 
 ## Documentation
 

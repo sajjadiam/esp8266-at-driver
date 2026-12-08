@@ -1,6 +1,6 @@
 # AT command coverage — current implementation boundaries
 
-Review baseline 190ee8f804e1cb6cce47267a6f78790e08299d27. Source authority: esp8266.h command IDs and
+Review baseline 85db97a16fb2c3ef00ae737d153d03948881d803. Source authority: esp8266.h command IDs and
 esp8266.c admission/execution paths. This is coverage of the driver's
 catalog, not a complete list of all ESP-AT commands or firmware support.
 All typed operations require applicable build flags, instance feature bits,
@@ -24,7 +24,7 @@ public header for signatures and restrictions. No HIL qualification.
 | AT+CIPAP | wifi_qualify_ap_ipv4 (query only) |
 | AT+CIPSTAMAC, AT+CIPAPMAC | wifi_query_sta_mac, wifi_query_ap_mac |
 | AT+CIPDNS | wifi_configure_dns, wifi_query_dns |
-| AT+CIPSTART, AT+CIPCLOSE | connect, disconnect (qualified client paths) |
+| AT+CIPSTART, AT+CIPCLOSE | connect, disconnect (qualified client and accepted TCP paths) |
 | AT+CIPSEND | send, send_datagram (exact length prompt/send) |
 | AT+CIPMUX | qualify_network, set_connection_mode |
 | AT+CIPRECVMODE | qualify_network, set_receive_mode |
@@ -36,7 +36,7 @@ public header for signatures and restrictions. No HIL qualification.
 | AT+CMD, AT+RESTORE, AT+UART_CUR, AT+UART_DEF, AT+SLEEP, AT+GSLP | Catalog only; no typed execution |
 | AT+CWLIF, AT+CWQIF, AT+CWAUTOCONN, AT+CWRECONNCFG, AT+CIPV6 | Catalog only; no typed execution |
 | AT+CIPSTARTEX, AT+CIPSENDEX, AT+CIPMODE | Catalog only; transparent/extended send not claimed |
-| AT+CIPSERVER, AT+CIPSERVERMAXCONN, AT+CIPSTO | Reserved; server lifecycle not implemented |
+| AT+CIPSERVER, AT+CIPSERVERMAXCONN, AT+CIPSTO | server_start, server_stop (exclusive qualified TCP listener) |
 | AT+CIFSR, AT+CIPRECVLEN, AT+CIPDOMAIN, AT+PING | Catalog only; no typed execution |
 | AT+CIPSSLCCONF, AT+CIPSSLCCN, AT+CIPSSLSNI, AT+CIPSSLCALPN, AT+CIPSSLCCPSK | Catalog only; no TLS provisioning/security policy claim |
 | AT+CIPSNTPCFG, AT+CIPSNTPTIME | Catalog only; no typed execution |
@@ -47,19 +47,18 @@ guaranteeing that submit or a typed engine admits them. Do not use a raw UART
 escape hatch alongside the driver. Binary parser URCs (such as +IPD) are
 not AT command IDs.
 
-## TCP server correction
+## TCP server boundary
 
-The ESP-07B1 full-build API audit detected unresolved server_start/server_stop
-declarations. Rather than add no-op stubs, remove the two unimplemented public
-declarations and exclude ESP8266_FEATURE_TCP_SERVER from SW_COMPILED in every
-build. The reserved ESP8266_ENABLE_TCP_SERVER switch, command IDs, feature
-bit and types remain for source/layout stability. Runtime admission must reject
-the server bit even in the full build. Future implementation must qualify
-multiplexing, server configuration/rollback, inbound link ownership, URCs,
-receive storage, closure and shutdown before reintroducing the APIs. SoftAP
-DHCP server is unrelated and remains implemented. This is a deliberate public
-header correction; applications referencing the two previously unlinked
-declarations must not use them until the feature is delivered.
+ESP-08 reintroduces the public server APIs after the earlier ESP-07B1
+removal of unresolved declarations. The build switch defaults to zero.
+Runtime opt-in requires TCP, linear or ring RX, TX quiescence and
+prebound stream buffers. Admission requires an exact compatible profile,
+observed multi-link active RX, CIPDINFO=0 and an empty table.
+Start is a parent operation containing query, limit, start and timeout
+children. Stop preserves existing accepted sockets. Cancellation is not
+rollback. No raw server execution, passive server RX, TLS server,
+transparent mode, coexistence with outbound sockets or automatic server
+recreation is claimed. See [integration guide](TCP_SERVER_GUIDE.md).
 
 ## Sources
 

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### Current engineering scope (ESP-03 through ESP-07C1)
+### Current engineering scope (ESP-03 through ESP-08)
 
 - Implemented cooperative transaction/process engine, qualified bootstrap,
   recovery, profile-gated TCP/TLS client and UDP, typed Wi-Fi and optional
@@ -11,8 +11,9 @@
   validators, native resource inventory, API/link and feature-mask audits,
   and a bounded owner-service example.
 - Hardened declared span isolation and physical recovery transition gates.
-- Removed unresolved TCP server start/stop declarations and reserved its
-  runtime capability; inbound server lifecycle remains unimplemented.
+- Implemented optional exclusive TCP server lifecycle, parent IDs and
+  independent results, inbound socket ownership, graceful stop, public
+  cancellation and recovery retention. Qualified host simulation only.
 - Refreshed command coverage and requirements traceability. The original
   R13 scope remains open; no real HIL, target resource qualification or
   production release is claimed.
