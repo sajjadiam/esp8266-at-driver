@@ -1,0 +1,3 @@
+# ESP-08A6D — Public lifecycle host verification
+
+Baseline d19a8e6b703d54076b39c8f3609a0f1cd3fdff36. Add an explicit server-enabled fixture owner using public init configuration, not post-init feature injection. Use typed network qualification and public server lifecycle APIs. Six recovery cases now use public admission and result consumption. Sixteen normal lifecycle cases vary RX/TX budgets 1..4 and exercise accepted CONNECT/IPD during setup, borrowed send, graceful stop, and close of the surviving connection. The simulated profile and UART backend do not constitute physical firmware qualification. CI pending; no HIL claim.
