@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+# HIL checker tests are synthetic evidence only.
+PYTHONDONTWRITEBYTECODE=1 python3 tools/hil/test_hil_check.py
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT HUP INT TERM
 flags='-std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wundef -Werror'
