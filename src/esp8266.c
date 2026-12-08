@@ -158,7 +158,10 @@ static bool esp8266_features_valid(uint32_t features, uint32_t hardware)
     return (features & (uint32_t)~ESP8266_SW_COMPILED) == 0u &&
         (!(features & wifi) || (features & ESP8266_FEATURE_WIFI)) &&
         (!(features & receive) || (features & network)) &&
-        (!(features & ESP8266_FEATURE_TCP_SERVER) || (features & ESP8266_FEATURE_TCP)) &&
+        (!(features & ESP8266_FEATURE_TCP_SERVER) ||
+         ((features & ESP8266_FEATURE_TCP) &&
+          (features & (ESP8266_FEATURE_RX_LINEAR | ESP8266_FEATURE_RX_RING)) &&
+          (hardware & ESP8266_HW_TX_QUIESCENCE))) &&
         (!(features & ESP8266_FEATURE_BOOT) || (hardware & ESP8266_HW_BOOT)) &&
         (!(features & ESP8266_FEATURE_UART_RECONFIGURATION) ||
          ((hardware & ESP8266_HW_RECONFIGURE) && (hardware & ESP8266_HW_TX_QUIESCENCE)));
@@ -456,6 +459,22 @@ static bool esp8266_network_valid(const esp8266_config_t *config)
          !(config->features & ESP8266_FEATURE_PASSIVE_RX))) {
         return false;
     }
+#if ESP8266_ENABLE_TCP_SERVER
+    if (config->features & ESP8266_FEATURE_TCP_SERVER) {
+        if (n->initial_rx_count != n->connections.capacity ||
+            n->connection_mode == ESP8266_CONNECTION_MODE_SINGLE ||
+            n->rx_mode == ESP8266_RX_MODE_PASSIVE) {
+            return false;
+        }
+        for (size_t i = 0u; i < n->initial_rx_count; ++i) {
+            const esp8266_rx_config_t *rx = &n->initial_rx[i];
+            if (rx->mode != ESP8266_RX_STORAGE_LINEAR &&
+                rx->mode != ESP8266_RX_STORAGE_RING) {
+                return false;
+            }
+        }
+    }
+#endif
     for (size_t i = 0u; i < n->initial_rx_count; ++i) {
         if (!esp8266_rx_storage_valid(&n->initial_rx[i], config->features) ||
             (n->initial_rx[i].overflow == ESP8266_RX_OVERFLOW_BACKPRESSURE &&

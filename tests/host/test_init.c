@@ -180,8 +180,8 @@ static void test_invalid(void)
     BAD_CONFIG(uart.parity, (esp8266_parity_t)99); BAD_CONFIG(uart.stop_bits, (esp8266_stop_t)99);
     BAD_CONFIG(uart.flow, ESP8266_FLOW_RTS); BAD_CONFIG(features, UINT32_C(0x80000000));
     BAD_CONFIG(features, ESP8266_FEATURE_WIFI_STA); BAD_CONFIG(features, ESP8266_FEATURE_RX_RING);
-    /* Reserved server bit must not become operational in the full build. */
-    assert(!(ESP8266_SW_COMPILED & ESP8266_FEATURE_TCP_SERVER));
+    assert(((ESP8266_SW_COMPILED & ESP8266_FEATURE_TCP_SERVER) != 0u) ==
+        (ESP8266_ENABLE_TCP_SERVER != 0));
     BAD_CONFIG(features, ESP8266_FEATURE_TCP | ESP8266_FEATURE_TCP_SERVER);
     BAD_CONFIG(workspace.line.data, NULL); BAD_CONFIG(workspace.line.capacity, 0u);
     BAD_CONFIG(workspace.command.capacity, 3u); BAD_CONFIG(workspace.rx_chunk.capacity, 0u);
@@ -256,6 +256,57 @@ static void test_network(void)
     assert(esp8266_init(&h, &c, &p) == ESP8266_OK);
     assert(records[0].state == ESP8266_CONNECTION_UNKNOWN && !records[1].handle.generation);
     assert(!h.network.table_valid && calls == 0u);
+    ++cases;
+}
+#endif
+
+#if ESP8266_ENABLE_TCP_SERVER && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
+static void test_server_config(void)
+{
+    uint8_t memory[3][32], buffers[2][16];
+    esp8266_connection_t records[2];
+    esp8266_rx_config_t rx[2] = {0};
+    esp8266_config_t c = test_config(memory);
+    esp8266_port_t p = test_port();
+    c.features = ESP8266_FEATURE_TCP | ESP8266_FEATURE_TCP_SERVER;
+    c.network.connections = (esp8266_connection_storage_t){records, 2u};
+    c.network.max_rx_chunk_size = c.network.max_tx_chunk_size = 16u;
+    c.network.initial_rx = rx;
+    c.network.initial_rx_count = 2u;
+#if ESP8266_ENABLE_RX_LINEAR_BUFFER
+    c.features |= ESP8266_FEATURE_RX_LINEAR;
+    const esp8266_rx_storage_mode_t mode = ESP8266_RX_STORAGE_LINEAR;
+#else
+    c.features |= ESP8266_FEATURE_RX_RING;
+    const esp8266_rx_storage_mode_t mode = ESP8266_RX_STORAGE_RING;
+#endif
+    for (size_t i = 0u; i < 2u; ++i) {
+        rx[i].mode = mode;
+        rx[i].buffer = (esp8266_buffer_t){buffers[i], sizeof(buffers[i])};
+    }
+    reject(&c, &p);
+    p.capabilities = ESP8266_HW_TX_QUIESCENCE;
+    esp8266_config_t bad = c;
+    bad.features &= ~ESP8266_FEATURE_TCP;
+    reject(&bad, &p);
+    bad = c;
+    bad.features &= ~(ESP8266_FEATURE_RX_LINEAR | ESP8266_FEATURE_RX_RING);
+    reject(&bad, &p);
+    bad = c;
+    bad.network.initial_rx = NULL;
+    bad.network.initial_rx_count = 0u;
+    reject(&bad, &p);
+    bad = c;
+    bad.network.connection_mode = ESP8266_CONNECTION_MODE_SINGLE;
+    reject(&bad, &p);
+    rx[1].mode = ESP8266_RX_STORAGE_NONE;
+    reject(&c, &p);
+    rx[1].mode = mode;
+    esp8266_handle_t h = {0};
+    assert(esp8266_init(&h, &c, &p) == ESP8266_OK && calls == 0u);
+    assert(h.config.features & ESP8266_FEATURE_TCP_SERVER);
+    assert(records[1].rx.mode == mode && !h.network.table_valid);
+    assert(!h.firmware_caps.known);
     ++cases;
 }
 #endif
@@ -391,6 +442,9 @@ int main(void)
 #endif
 #if ESP8266_ENABLE_NETWORK
     test_network();
+#endif
+#if ESP8266_ENABLE_TCP_SERVER && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
+    test_server_config();
 #endif
 #if ESP8266_ENABLE_STATISTICS
     test_statistics();
