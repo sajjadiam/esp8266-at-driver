@@ -26,3 +26,14 @@ RX/TX budgets, exact command text, early CONNECT/+IPD, ID exhaustion,
 existing listener refusal, parent expiry and internal result consumption.
 No physical HIL, built-in profile activation or public API support claimed.
 Reference: [ESP-AT ESP8266 2.3 TCP/IP commands](https://docs.espressif.com/projects/esp-at/en/release-v2.3.0.0_esp8266/AT_Command_Set/TCP-IP_AT_Commands.html).
+
+## CI #85 corrective review
+
+Full configuration GCC UBSan reported a null destination passed to memcpy
+in the simulated UART read callback. A zero-capacity status probe is a valid
+port operation, including when a partial RX chunk is retained. The mock now
+returns zero progress before any copy and a dedicated regression checks that
+probes neither consume nor reorder pending bytes. No production I/O contract,
+compiler flags or sanitizer settings were changed. Full-matrix confirmation
+requires a new CI run; the earlier host jobs did not exercise the enabled
+server executor path.

@@ -53,9 +53,11 @@ static uint32_t clock_now(void *context)
 static esp8266_rx_result_t read_rx(void *context, uint8_t *data, size_t capacity)
 {
     fixture_t *f = context;
-    if (!f->incoming) {
+    /* A status-only probe can pass NULL with zero capacity while bytes remain. */
+    if (!capacity || !f->incoming) {
         return (esp8266_rx_result_t){0u, 0u, ESP8266_IO_OK};
     }
+    assert(data);
     const size_t left = strlen(f->incoming) - f->read_offset;
     const size_t n = left < capacity ? left : capacity;
     memcpy(data, f->incoming + f->read_offset, n);
@@ -144,6 +146,23 @@ static void step(fixture_t *f, size_t rx, size_t tx)
     assert(esp8266_take_result(&f->h, &result) == ESP8266_ERROR_NO_DATA);
 }
 
+/* A status-only read must not consume bytes retained by the simulated port. */
+static void test_rx_probe(void)
+{
+    fixture_t f;
+    setup(&f);
+    f.incoming = "abc";
+    uint8_t bytes[3];
+    assert(read_rx(&f, NULL, 0u).count == 0u);
+    assert(f.read_offset == 0u && f.incoming);
+    assert(read_rx(&f, bytes, 1u).count == 1u);
+    assert(f.read_offset == 1u && bytes[0] == (uint8_t)'a');
+    assert(read_rx(&f, NULL, 0u).count == 0u);
+    assert(f.read_offset == 1u && f.incoming);
+    assert(read_rx(&f, bytes + 1u, 2u).count == 2u);
+    assert(!f.incoming && f.read_offset == 0u && !memcmp(bytes, "abc", 3u));
+}
+
 static void test_lifecycle(void)
 {
     for (size_t rx = 1u; rx <= 4u; ++rx) {
@@ -204,6 +223,7 @@ static void test_rejections(void)
 int main(void)
 {
 #if ESP8266_ENABLE_TCP_SERVER && ESP8266_ENABLE_RX_LINEAR_BUFFER
+    test_rx_probe();
     test_lifecycle();
     test_rejections();
     puts("PASS (server READY executor)");
