@@ -243,6 +243,34 @@ Motor Driver-specific fork of the core.
   8 KiB for EEPROM, leaving 120 KiB executable with a desired 20% margin.
   See [Motor Driver memory budget](https://github.com/sajjadiam/stm32g0b1-motor-controller/blob/1c1be13d4b05b449bc1b11b94cec129dfc6888d6/docs/firmware/stages/FW-02-memory-budget.md).
 
+### Cortex-M0+ resource measurement
+
+The optional host-side tool `tools/resources/target_report.py` measures
+the existing five core translation units with ARM bare-metal GCC and an
+explicit linker-root fixture. It does not change the library build or
+require a particular MCU in production. Example:
+
+```sh
+python3 tools/resources/target_report.py --quick --output /tmp/esp8266-target
+```
+
+Remove `--quick` for the optimization/section/GC/LTO matrix. Requires
+`arm-none-eabi-gcc`, GNU ARM binutils and newlib. Use a fresh output
+directory. The Cortex-M0+ resource workflow archives ELF, MAP, section
+accounting, symbols, caller-storage sizes and available stack frames.
+Compare identical presets, roots, toolchain versions and optimization flags.
+The minimal core preset retains ESP-AT 2.3 profile admission; the native
+minimal inventory disables it, so the two are not equivalent.
+
+The fixture is link-only, not executable firmware or HIL. Its roots
+retain selected operations, not a complete application. It excludes
+the exact application-owned profile tables, UART adapter and startup;
+the reported caller-owned RAM uses illustrative buffer capacities.
+All-switches builds include reserved switches, not proof of implemented
+capabilities. The per-function stack report is not a worst-case call-chain
+bound. The initial ARM benchmark requires a successful CI run before
+any measured target baseline can be claimed.
+
 ### First baseline: existing switches, before any refactor
 
 Use the following explicit numeric definitions consistently across the core,

@@ -1,0 +1,33 @@
+name: Cortex-M0+ resource inventory
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  target-resources:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ARM bare-metal toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi
+          arm-none-eabi-gcc --version
+          arm-none-eabi-ld --version
+          dpkg-query -W gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi
+      - name: Accounting regression
+        run: python3 tools/resources/test_target_report.py
+      - name: Cortex-M0+ linked resource matrix
+        run: python3 tools/resources/target_report.py --output "$RUNNER_TEMP/esp8266-target"
+      - name: Publish resource evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cortex-m0plus-resource-${{ github.sha }}
+          path: ${{ runner.temp }}/esp8266-target/
+          if-no-files-found: warn
