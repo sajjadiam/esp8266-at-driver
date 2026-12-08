@@ -167,3 +167,18 @@ Arm fresh reception before returning OK from retire_rx. These functions
 do not configure registers or stop hardware. No concurrent producer or
 late completion is permitted. Full buffer erasure is O(capacity) while
 queue exclusion is held; size and measure the critical section accordingly.
+
+## Recovery transition containment (ESP-07A2)
+
+A physical inactivation or abort request gates normal UART acceptance even
+if the operation returns BUSY. This is a conservative software interlock,
+not evidence that the hardware accepted the request. Retry the requested
+recovery path; a release call cannot reopen a quiescing or failed session.
+Abort requests are rejected while inactive or RX-retired, preserving the
+physical epoch ordering. A successful boot hook is recorded once per
+epoch. BUSY from subsequent non-consuming RX status or physical TX-idle
+checks leaves the decorator gated; later service rechecks status without
+consuming boot bytes again. A new fault invalidates the proof. Only a
+successful final observation opens the UART. Core admission deadlines
+remain authoritative. Serialized owner and non-reentrant hardware hooks
+are still required; no multicore synchronization is added.

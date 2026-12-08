@@ -14,12 +14,14 @@ typedef struct {
     uint32_t faults;
     unsigned int controls, retires, boots, aborts, writes, reads;
     bool inactive, armed, byte_pending, fault_on_boot;
+    bool busy_on_boot;
+    esp8266_io_status_t rx_status;
 } fixture_t;
 
 static esp8266_rx_result_t read_rx(void *context, uint8_t *destination, size_t capacity)
 {
     fixture_t *f = context;
-    esp8266_rx_result_t r = {.faults = f->faults};
+    esp8266_rx_result_t r = {.faults = f->faults, .status = f->rx_status};
     if (capacity && f->byte_pending && !f->faults) {
         destination[0] = 'x';
         r.count = 1u;
@@ -89,6 +91,9 @@ static esp8266_io_status_t boot(void *context)
     ++f->boots;
     if (f->fault_on_boot) {
         f->faults = ESP8266_RX_LOSS;
+    }
+    if (f->busy_on_boot) {
+        f->rx_status = ESP8266_IO_BUSY;
     }
     return f->boot;
 }
@@ -223,8 +228,82 @@ static void test_failure(unsigned int kind)
     assert(p->optional.qualify_boot(p->context) == ESP8266_IO_ERROR);
 }
 
+static void test_pending_boot(unsigned int kind)
+{
+    fixture_t f;
+    setup(&f, ESP8266_RECOVERY_PORT_RESET);
+    const esp8266_port_t *p = &f.b.port;
+    assert(set_inactive(&f, true) == ESP8266_IO_OK);
+    assert(p->optional.retire_rx(p->context) == ESP8266_IO_OK);
+    assert(set_inactive(&f, false) == ESP8266_IO_OK);
+    f.byte_pending = true;
+    f.rx_status = ESP8266_IO_BUSY;
+    assert(p->optional.qualify_boot(p->context) == ESP8266_IO_BUSY && !f.boots);
+    f.rx_status = ESP8266_IO_OK;
+    f.busy_on_boot = kind != 0u;
+    f.idle = kind == 0u ? ESP8266_IO_BUSY : ESP8266_IO_OK;
+    assert(p->optional.qualify_boot(p->context) == ESP8266_IO_BUSY);
+    assert(f.b.state == ESP8266_RECOVERY_PORT_BOOT_PROVEN && f.boots == 1u);
+    blocked(&f);
+    assert(p->optional.qualify_boot(p->context) == ESP8266_IO_BUSY && f.boots == 1u);
+    f.rx_status = ESP8266_IO_OK;
+    f.idle = ESP8266_IO_OK;
+    if (kind == 2u) {
+        f.faults = ESP8266_RX_LOSS;
+        assert(p->optional.qualify_boot(p->context) == ESP8266_IO_ERROR);
+        assert(f.b.state == ESP8266_RECOVERY_PORT_FAILED);
+        blocked(&f);
+    } else {
+        assert(p->optional.qualify_boot(p->context) == ESP8266_IO_OK);
+        assert(f.b.state == ESP8266_RECOVERY_PORT_ONLINE);
+    }
+    assert(f.boots == 1u && f.byte_pending);
+}
+
+static void test_pending_recovery(unsigned int kind)
+{
+    fixture_t f;
+    setup(&f, ESP8266_RECOVERY_PORT_RESET);
+    const esp8266_port_t *p = &f.b.port;
+    assert(set_inactive(&f, true) == ESP8266_IO_OK);
+    assert(p->optional.request_abort(p->context) == ESP8266_IO_ERROR && !f.aborts);
+    assert(p->optional.retire_rx(p->context) == ESP8266_IO_OK);
+    assert(p->optional.request_abort(p->context) == ESP8266_IO_ERROR && !f.aborts);
+    assert(set_inactive(&f, false) == ESP8266_IO_OK);
+    assert(p->optional.qualify_boot(p->context) == ESP8266_IO_OK);
+    if (kind == 0u) {
+        f.idle = ESP8266_IO_BUSY;
+        assert(set_inactive(&f, true) == ESP8266_IO_BUSY);
+    } else if (kind == 1u) {
+        f.control = ESP8266_IO_BUSY;
+        assert(set_inactive(&f, true) == ESP8266_IO_BUSY);
+    } else if (kind == 2u) {
+        f.abort = ESP8266_IO_BUSY;
+        assert(p->optional.request_abort(p->context) == ESP8266_IO_BUSY);
+    } else {
+        f.idle = ESP8266_IO_ERROR;
+        assert(set_inactive(&f, true) == ESP8266_IO_ERROR);
+    }
+    assert(f.b.state == (kind == 3u ? ESP8266_RECOVERY_PORT_FAILED :
+                                     ESP8266_RECOVERY_PORT_QUIESCING));
+    blocked(&f);
+    assert(set_inactive(&f, false) == ESP8266_IO_ERROR);
+    assert(p->optional.qualify_boot(p->context) == ESP8266_IO_ERROR);
+    f.idle = f.control = f.abort = ESP8266_IO_OK;
+    assert(set_inactive(&f, true) == ESP8266_IO_OK);
+    assert(p->optional.retire_rx(p->context) == ESP8266_IO_OK);
+    assert(set_inactive(&f, false) == ESP8266_IO_OK);
+    assert(p->optional.qualify_boot(p->context) == ESP8266_IO_OK && f.boots == 2u);
+}
+
 int main(void)
 {
+    for (unsigned int i = 0u; i < 3u; ++i) {
+        test_pending_boot(i);
+    }
+    for (unsigned int i = 0u; i < 4u; ++i) {
+        test_pending_recovery(i);
+    }
     test_epoch(ESP8266_RECOVERY_PORT_RESET);
     test_epoch(ESP8266_RECOVERY_PORT_ENABLE);
     test_epoch(ESP8266_RECOVERY_PORT_POWER);

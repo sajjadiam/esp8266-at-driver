@@ -53,6 +53,12 @@ static esp8266_io_status_t esp8266_recovery_port_abort(void *context)
     if (b->state == ESP8266_RECOVERY_PORT_ABORTING) {
         return ESP8266_IO_OK;
     }
+    if (b->state == ESP8266_RECOVERY_PORT_INACTIVE ||
+        b->state == ESP8266_RECOVERY_PORT_RETIRED) {
+        return ESP8266_IO_ERROR;
+    }
+    /* Even an unaccepted abort closes normal traffic for this recovery. */
+    b->state = ESP8266_RECOVERY_PORT_QUIESCING;
     const esp8266_io_status_t s = b->config.ops.request_abort(b->config.context);
     if (s == ESP8266_IO_OK) {
         b->state = ESP8266_RECOVERY_PORT_ABORTING;
@@ -72,15 +78,23 @@ static esp8266_io_status_t esp8266_recovery_port_control(
         return ESP8266_IO_OK;
     }
     if (!inactive && (b->state == ESP8266_RECOVERY_PORT_BOOT ||
+                      b->state == ESP8266_RECOVERY_PORT_BOOT_PROVEN ||
                       b->state == ESP8266_RECOVERY_PORT_ONLINE)) {
         return ESP8266_IO_OK;
     }
     if (!inactive && b->state != ESP8266_RECOVERY_PORT_RETIRED) {
         return ESP8266_IO_ERROR;
     }
+    if (inactive && b->state != ESP8266_RECOVERY_PORT_ABORTING) {
+        b->state = ESP8266_RECOVERY_PORT_QUIESCING;
+    }
     const esp8266_io_status_t idle = esp8266_recovery_port_idle(b);
+    if (idle == ESP8266_IO_BUSY) {
+        return ESP8266_IO_BUSY;
+    }
     if (idle != ESP8266_IO_OK) {
-        return idle == ESP8266_IO_BUSY ? ESP8266_IO_BUSY : ESP8266_IO_ERROR;
+        b->state = ESP8266_RECOVERY_PORT_FAILED;
+        return ESP8266_IO_ERROR;
     }
     const esp8266_io_status_t s = b->config.ops.set_inactive(b->config.context, inactive);
     if (s == ESP8266_IO_OK) {
@@ -126,35 +140,62 @@ static esp8266_io_status_t esp8266_recovery_port_retire_rx(void *context)
     return s;
 }
 
+/* Non-consuming observation; BUSY must contain no bytes or fault bits. */
+static esp8266_io_status_t esp8266_recovery_port_rx_status(
+    const esp8266_recovery_port_t *b)
+{
+    const esp8266_port_t *uart = b->config.uart;
+    const esp8266_rx_result_t r = uart->required.read_rx(uart->context, NULL, 0u);
+    if (r.count || r.faults ||
+        (r.status != ESP8266_IO_OK && r.status != ESP8266_IO_BUSY)) {
+        return ESP8266_IO_ERROR;
+    }
+    return r.status;
+}
+
 static esp8266_io_status_t esp8266_recovery_port_qualify_boot(void *context)
 {
     esp8266_recovery_port_t *b = context;
-    if (b->state != ESP8266_RECOVERY_PORT_BOOT) {
+    if (b->state != ESP8266_RECOVERY_PORT_BOOT &&
+        b->state != ESP8266_RECOVERY_PORT_BOOT_PROVEN) {
         return ESP8266_IO_ERROR;
     }
-    const esp8266_port_t *uart = b->config.uart;
-    /* A status-only observation must not consume any post-boot bytes. */
-    const esp8266_rx_result_t before = uart->required.read_rx(uart->context, NULL, 0u);
-    if (before.faults || before.count ||
-        (before.status != ESP8266_IO_OK && before.status != ESP8266_IO_BUSY)) {
-        b->state = ESP8266_RECOVERY_PORT_FAILED;
-        return ESP8266_IO_ERROR;
-    }
-    if (before.status == ESP8266_IO_BUSY) {
-        return ESP8266_IO_BUSY;
-    }
-    const esp8266_io_status_t s = b->config.ops.qualify_boot(b->config.context);
+    esp8266_io_status_t s = esp8266_recovery_port_rx_status(b);
     if (s == ESP8266_IO_BUSY) {
         return s;
     }
-    if (s == ESP8266_IO_OK) {
-        const esp8266_rx_result_t after = uart->required.read_rx(uart->context, NULL, 0u);
-        if (after.status == ESP8266_IO_OK && !after.faults && !after.count &&
-            esp8266_recovery_port_idle(b) == ESP8266_IO_OK) {
-            b->state = ESP8266_RECOVERY_PORT_ONLINE;
-            return ESP8266_IO_OK;
+    if (s != ESP8266_IO_OK) {
+        goto failed;
+    }
+    if (b->state == ESP8266_RECOVERY_PORT_BOOT) {
+        s = b->config.ops.qualify_boot(b->config.context);
+        if (s == ESP8266_IO_BUSY) {
+            return s;
+        }
+        if (s != ESP8266_IO_OK) {
+            goto failed;
+        }
+        /* The hook may have consumed boot-only bytes. Never replay it. */
+        b->state = ESP8266_RECOVERY_PORT_BOOT_PROVEN;
+        s = esp8266_recovery_port_rx_status(b);
+        if (s == ESP8266_IO_BUSY) {
+            return s;
+        }
+        if (s != ESP8266_IO_OK) {
+            goto failed;
         }
     }
+    s = esp8266_recovery_port_idle(b);
+    if (s == ESP8266_IO_BUSY) {
+        return s;
+    }
+    if (s != ESP8266_IO_OK) {
+        goto failed;
+    }
+    b->state = ESP8266_RECOVERY_PORT_ONLINE;
+    return ESP8266_IO_OK;
+
+failed:
     b->state = ESP8266_RECOVERY_PORT_FAILED;
     return ESP8266_IO_ERROR;
 }

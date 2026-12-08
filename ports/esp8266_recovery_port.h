@@ -22,7 +22,9 @@ typedef enum {
     ESP8266_RECOVERY_PORT_INACTIVE,
     ESP8266_RECOVERY_PORT_RETIRED,
     ESP8266_RECOVERY_PORT_BOOT,
-    ESP8266_RECOVERY_PORT_FAILED
+    ESP8266_RECOVERY_PORT_FAILED,
+    ESP8266_RECOVERY_PORT_QUIESCING, /**< Recovery requested; normal traffic gated. */
+    ESP8266_RECOVERY_PORT_BOOT_PROVEN /**< Boot hook succeeded; final observation pending. */
 } esp8266_recovery_port_state_t;
 
 /** @brief Board-owned, bounded physical operations.
@@ -38,7 +40,10 @@ typedef enum {
  *     request_abort optionally requests asynchronous stop; on OK no new TX
  *     may start and platform must retire/discard old TX after physical proof.
  *     Nested query_tx_idle remains the authority for physical retirement.
- *     All hooks run in serialized owner context, never call driver core.
+ *     All hooks run in serialized owner context, never call driver core or
+ *     reenter this decorator. After a recovery request, BUSY never reopens
+ *     normal UART traffic. Boot hook OK is single-use per epoch; the wrapper
+ *     may poll final status/idle without repeating the hook.
  */
 typedef struct {
     esp8266_port_set_control_t set_inactive;
