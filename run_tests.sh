@@ -305,7 +305,17 @@ for cc in gcc clang; do
                 fi ;;
         esac
         if [ "$mode" = server_softap_minimal ]; then
-            if grep -Eq '[[:space:]][TtRrDd][[:space:]]esp8266_(wifi_join|wifi_leave|wifi_scan|wifi_configure_dns|pull_rx|send_datagram|receive_datagram|default_commands)
+            if grep -Eq '[[:space:]][TtRrDd][[:space:]]esp8266_(wifi_join|wifi_leave|wifi_scan|wifi_configure_dns|pull_rx|send_datagram|receive_datagram|default_commands)$' "$build/server-symbols"; then
+                echo "Unexpected disabled feature symbol in minimal SoftAP server build" >&2
+                exit 1
+            fi
+            for api in wifi_prepare_volatile wifi_set_mode wifi_configure_ap wifi_set_dhcp_server_enabled wifi_qualify_ap_ipv4 send read disconnect qualify_network; do
+                grep -Eq "[[:space:]]T[[:space:]]esp8266_$api$" "$build/server-symbols"
+            done
+            printf '%s minimal SoftAP server API symbols: PASS\n' "$cc"
+        fi
+    done
+    "$cc" $flags -Isrc -DESP8266_ENABLE_TCP_SERVER=0 -c src/esp8266.c -o "$build/off.o"
     nm --defined-only "$build/off.o" > "$build/server-symbols"
     if grep -Eq '[[:space:]][Tt][[:space:]]esp8266_server_' "$build/server-symbols"; then
         echo "Unexpected server symbol in disabled build" >&2
