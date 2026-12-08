@@ -86,3 +86,38 @@ merely disabled interrupt enables. No physical recovery capabilities advertised.
 This is a portable IRQ engine, not a compiled STM32/AVR register adapter.
 See the exact MCU reference manual, e.g.
 [ST RM0091](https://www.st.com/resource/en/reference_manual/rm0091-stm32f0x1stm32f0x2stm32f0x8-advanced-armbased-32bit-mcus-stmicroelectronics.pdf).
+
+## DMA UART adapter (ESP-06B2)
+
+Bind the outer esp8266_dma_port_t descriptor. Use byte-wide circular RX and
+normal-mode TX DMA. HT, TC, IDLE and error interrupts request one serialized
+service; periodic service remains mandatory. Never call core from DMA/ISR.
+The platform supplies cumulative committed and overwrite-frontier counts in a
+zero-based, nonwrapping uint64_t epoch. A modulo NDTR index or a single sticky TC
+flag cannot distinguish multiple laps. Count every wrap or prove the sampling
+deadline prevents ambiguity; otherwise report RX_LOSS. On a narrow MCU, ensure
+coherent 64-bit snapshots. The frontier includes all possibly started writes,
+even if committed count has not advanced; conservatively overestimate if needed.
+
+RX is copied to CPU scratch and checked again before publication. A frontier
+more than ring capacity ahead of the old consumer invalidates the batch, even
+if the actual copy happened to finish before overwrite. DMA may advance during
+the copy. The snapshot hook must enforce appropriate memory ordering and
+visibility before and after the copy; a C volatile load alone is not a cache
+or bus coherency protocol. Prefer dedicated noncacheable DMA RX memory. For
+cacheable buffers, use an independently proven cache-line isolation and
+maintenance protocol, accounting for writes in flight. Clean TX staging
+before DMA starts. Never invalidate unrelated dirty cache lines.
+
+TX start BUSY must accept nothing; OK/ERROR retains staging until DMA and UART
+are physically retired. Poll DMA result separately from wire idle. No new
+TX starts on sticky fault; an already-started DMA batch may finish. External
+shutdown requires hardware stopped and old data unable to reach the wire.
+No abort or physical recovery capability is claimed. One batch at a time
+and double RX copy are deliberate conservative tradeoffs. All storage is
+caller-owned; partial overlaps violate the API precondition.
+
+References:
+[ST UART callbacks](https://community.st.com/stm32-mcus-60/faq-stm32-hal-uart-driver-api-and-callbacks-29);
+[ST circular DMA reception](https://community.st.com/stm32-mcus-products-25/how-to-handle-variable-length-receive-data-via-uart-17601);
+[ST AN4839 cache](https://www.st.com/resource/en/application_note/an4839-level-1-cache-on-stm32f7-series-and-stm32h7-series-stmicroelectronics.pdf).
