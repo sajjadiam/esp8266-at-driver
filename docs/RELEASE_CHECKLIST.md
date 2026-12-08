@@ -20,8 +20,11 @@ not certify a new commit.
 - [ ] Verify all documentation and examples against the exact candidate.
 - [ ] Explicit owner release approval, source archive checksum and version/tag decision.
 
-Latest confirmed ESP-08 baseline at review: 85db97a16fb2c3ef00ae737d153d03948881d803
-([CI #98](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48023196513)).
+Latest confirmed host baseline: c984870240a393e6cce34bb5652b7cec511bb042
+([CI #100](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48025905634)).
+See [exact-checkout evidence](ESP08B5_REGRESSION.md). The candidate-specific
+checkboxes remain open until a final candidate is selected and its own CI
+verified; this evidence commit does not certify itself.
 Earlier fully passed baseline: 8cc6cc5bfc3f8da4a3ab4fd9f3448a49d259a4d2
 ([CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/47996897453)).
 Feature audit integration baseline: 9d66552679080d9532f04bda9a3d6dfd8da336e6

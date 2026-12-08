@@ -30,6 +30,14 @@ No production hardware requirement is certified.
 | R16 diagnostics | get_statistics, reset_statistics, get_fault, get_snapshot, take_event | full credential/log redaction and optional diagnostics audit | PARTIAL |
 | R17 reproducible release evidence | tools/hil/hil_check.py, tools/resources/resource_report.py, tools/api/api_audit.py, RELEASE_CHECKLIST.md | actual HIL, target resource evidence, owner release approval | PARTIAL |
 
+## Subsequent evidence (ESP-08B5)
+
+The deinit correction was pushed as c984870240a393e6cce34bb5652b7cec511bb042.
+[CI #100](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48025905634)
+completed successfully in all three jobs. See [final host regression evidence](ESP08B5_REGRESSION.md).
+The R11 regression is now host-verified on that exact revision. Hardware
+acceptance remains open; no requirement status is promoted to PASS.
+
 ## Server review
 
 - Parent/child IDs share a monotonic allocator; zero is exhaustion, never

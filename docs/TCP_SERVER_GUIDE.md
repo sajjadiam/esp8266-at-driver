@@ -143,5 +143,9 @@ state 248 B, result 24 B. The plan is nested in state. These are x86-64
 object/layout measures, not target linked flash, aggregate stack or HIL.
 Caller-owned connection records and buffers are additional resources.
 
+Subsequent CI #100 (revision c984870240a393e6cce34bb5652b7cec511bb042) confirmed
+the deinit result retention fix. Matched native resource deltas were unchanged
+except for core object text, now +8152 B. See [exact-checkout evidence](ESP08B5_REGRESSION.md).
+
 Pinned firmware reference:
 https://docs.espressif.com/projects/esp-at/en/release-v2.3.0.0_esp8266/AT_Command_Set/TCP-IP_AT_Commands.html
