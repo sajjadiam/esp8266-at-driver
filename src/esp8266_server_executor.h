@@ -8,7 +8,7 @@
 
 #if ESP8266_ENABLE_TCP_SERVER
 /* Process owns all child commands after this admission. Serialized owner only.
- * No public transaction ID is returned. Runtime capability remains reserved.
+ * Parent ID is reserved in server_result at admission. Runtime capability remains reserved.
  */
 esp8266_status_t esp8266_server_execute_start(
     esp8266_handle_t *h, const esp8266_server_config_t *config,
@@ -20,7 +20,8 @@ esp8266_status_t esp8266_server_execute_stop(
  * Between children cancellation completes locally; an admitted child
  * is resolved by process using its existing wire-exposure evidence.
  */
-esp8266_status_t esp8266_server_execute_cancel(esp8266_handle_t *h);
+esp8266_status_t esp8266_server_execute_cancel(
+    esp8266_handle_t *h, esp8266_transaction_id_t parent_id);
 
 /* Consume once, even in FAULT or a later session. Failed reads leave output intact. */
 static inline esp8266_status_t esp8266_server_take_parent_result(

@@ -13,6 +13,16 @@ static inline bool esp8266_server_ids_available(uint32_t next_id, uint32_t count
     return next_id != 0u && count != 0u && count - 1u <= UINT32_MAX - next_id;
 }
 
+/* Preflight the parent ID plus every required child. Consume the parent
+ * only after all fallible admission checks have succeeded. */
+static inline uint32_t esp8266_server_parent_first_child(uint32_t next_id, uint32_t child_count)
+{
+    if (!next_id || !child_count || child_count > UINT32_MAX - next_id) {
+        return 0u;
+    }
+    return next_id + 1u;
+}
+
 static inline bool esp8266_server_interval_valid(uint32_t interval_ms)
 {
     return interval_ms != 0u && interval_ms <= (uint32_t)INT32_MAX;

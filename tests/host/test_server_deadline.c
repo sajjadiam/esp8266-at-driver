@@ -20,6 +20,13 @@ int main(void)
     assert(!esp8266_server_ids_available(1u, 0u));
     assert(esp8266_server_ids_available(UINT32_MAX - 3u, 4u));
     assert(!esp8266_server_ids_available(UINT32_MAX - 2u, 4u));
+    assert(!esp8266_server_parent_first_child(0u, 4u));
+    assert(!esp8266_server_parent_first_child(1u, 0u));
+    assert(esp8266_server_parent_first_child(1u, 4u) == 2u);
+    assert(esp8266_server_parent_first_child(UINT32_MAX - 4u, 4u) == UINT32_MAX - 3u);
+    assert(!esp8266_server_parent_first_child(UINT32_MAX - 3u, 4u));
+    assert(esp8266_server_parent_first_child(UINT32_MAX - 1u, 1u) == UINT32_MAX);
+    assert(!esp8266_server_parent_first_child(UINT32_MAX, 1u));
     assert(!esp8266_server_interval_valid(0u));
     assert(!esp8266_server_interval_valid(max + 1u));
     assert(esp8266_server_child_budget_ms(UINT32_MAX - 20u, 100u, 78u, 40u) == 1u);
@@ -43,6 +50,10 @@ int main(void)
         const bool available = next && count &&
             (uint64_t)next + count - 1u <= UINT32_MAX;
         assert(esp8266_server_ids_available(next, count) == available);
+        const bool parent_available = next && count &&
+            (uint64_t)next + count <= UINT32_MAX;
+        assert(esp8266_server_parent_first_child(next, count) ==
+            (parent_available ? next + 1u : 0u));
     }
     puts("PASS (server deadline and ID preflight, 100000 property iterations)");
     return 0;

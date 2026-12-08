@@ -1374,7 +1374,8 @@ typedef struct {
 /* Private one-result mailbox; survives network/session invalidation. */
 typedef struct {
     esp8266_session_id_t session_id;
-    esp8266_transaction_id_t first_child_id;
+    esp8266_transaction_id_t parent_id; /**< Consumed on parent admission, never reused. */
+    esp8266_transaction_id_t first_child_id; /**< First possible private child ID. */
     esp8266_status_t status;
     esp8266_outcome_t outcome;
     bool stopping;

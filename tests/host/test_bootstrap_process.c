@@ -1925,7 +1925,8 @@ static void test_server_recovery_result(void)
             assert(esp8266_server_execute_start(&f.h, &config, 60u, 500u) == ESP8266_ERROR_BUSY);
             esp8266_server_result_t result;
             assert(esp8266_server_take_parent_result(&f.h, &result) == ESP8266_OK);
-            assert(result.session_id == session && result.first_child_id == first);
+            assert(result.session_id == session && result.parent_id == first &&
+                result.first_child_id == first + 1u);
             assert(result.status == expected && result.outcome == outcome && !result.stopping);
             assert(esp8266_server_take_parent_result(&f.h, &result) == ESP8266_ERROR_NO_DATA);
             assert(result.session_id == session && result.status == expected);

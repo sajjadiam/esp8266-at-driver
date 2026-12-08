@@ -197,7 +197,7 @@ static void test_lifecycle(void)
             }
             assert(f.phase == 4u && f.h.network.server.executor_status == ESP8266_OK);
             assert(f.h.network.server.phase == ESP8266_SERVER_LISTENING);
-            assert(f.h.next_transaction_id == 5u && f.h.network.table_valid);
+            assert(f.h.next_transaction_id == 6u && f.h.network.table_valid);
             assert(f.links[4].state == ESP8266_CONNECTION_OPEN);
             assert(f.links[4].buffered_rx_bytes == 3u && !memcmp(f.rx[4], "abc", 3u));
         }
@@ -224,7 +224,7 @@ static void setup_listener(fixture_t *f)
     esp8266_server_result_t result;
     assert(esp8266_server_take_parent_result(&f->h, &result) == ESP8266_OK);
     assert(result.status == ESP8266_OK && result.outcome == ESP8266_OUTCOME_SUCCEEDED);
-    assert(result.session_id == 7u && result.first_child_id == 1u && !result.stopping);
+    assert(result.session_id == 7u && result.parent_id == 1u && result.first_child_id == 2u && !result.stopping);
     retire(f);
 }
 
@@ -267,13 +267,13 @@ static void test_socket_operations(void)
     assert(esp8266_connect(&f.h, &outgoing, &id) == ESP8266_ERROR_BUSY);
     assert(esp8266_qualify_network(&f.h, ESP8266_NETWORK_PROBE_MUX, &id) == ESP8266_ERROR_BUSY);
     assert(id == 99u);
-    assert(esp8266_send(&f.h, &first, &request, &id) == ESP8266_PENDING && id == 5u);
+    assert(esp8266_send(&f.h, &first, &request, &id) == ESP8266_PENDING && id == 6u);
     esp8266_transaction_result_t result = socket_result(&f, false);
     assert(result.status == ESP8266_OK && result.transaction_id == id);
     assert(result.bytes_confirmed_valid && result.bytes_confirmed == 3u);
     assert(f.links[1].state == ESP8266_CONNECTION_OPEN);
     retire(&f);
-    assert(esp8266_disconnect(&f.h, &first, &id) == ESP8266_PENDING && id == 6u);
+    assert(esp8266_disconnect(&f.h, &first, &id) == ESP8266_PENDING && id == 7u);
     result = socket_result(&f, false);
     assert(result.status == ESP8266_OK && result.transaction_id == id);
     assert(f.links[4].state == ESP8266_CONNECTION_CLOSED);
@@ -332,7 +332,7 @@ static void test_graceful_stop(void)
     esp8266_server_result_t result;
     assert(esp8266_server_take_parent_result(&f.h, &result) == ESP8266_OK);
     assert(result.stopping && result.status == ESP8266_OK &&
-        result.outcome == ESP8266_OUTCOME_SUCCEEDED && result.first_child_id == 5u);
+        result.outcome == ESP8266_OUTCOME_SUCCEEDED && result.parent_id == 6u && result.first_child_id == 7u);
     assert(esp8266_server_execute_stop(&f.h, 500u) == ESP8266_ERROR_INVALID_STATE);
 }
 
@@ -361,14 +361,15 @@ static void test_parent_cancel(void)
 {
     fixture_t f;
     setup(&f);
-    assert(esp8266_server_execute_cancel(NULL) == ESP8266_ERROR_INVALID_ARG);
-    assert(esp8266_server_execute_cancel(&f.h) == ESP8266_ERROR_NO_DATA);
+    assert(esp8266_server_execute_cancel(NULL, 1u) == ESP8266_ERROR_INVALID_ARG);
+    assert(esp8266_server_execute_cancel(&f.h, 0u) == ESP8266_ERROR_INVALID_ARG);
+    assert(esp8266_server_execute_cancel(&f.h, 1u) == ESP8266_ERROR_NO_DATA);
     assert(esp8266_server_execute_start(&f.h, &config, 60u, 500u) == ESP8266_PENDING);
-    assert(esp8266_server_execute_cancel(&f.h) == ESP8266_OK);
+    assert(esp8266_server_execute_cancel(&f.h, f.h.server_result.parent_id) == ESP8266_OK);
     assert(f.h.network.server.executor_status == ESP8266_ERROR_CANCELED);
     assert(f.h.network.server.phase == ESP8266_SERVER_BLOCKED);
-    assert(f.h.network.table_valid && !f.phase && f.h.next_transaction_id == 1u);
-    assert(esp8266_server_execute_cancel(&f.h) == ESP8266_ERROR_NO_DATA);
+    assert(f.h.network.table_valid && !f.phase && f.h.next_transaction_id == 2u);
+    assert(esp8266_server_execute_cancel(&f.h, f.h.server_result.parent_id) == ESP8266_ERROR_NO_DATA);
 
     /* Admitted QUERY, no bytes sent versus partial command exposure. */
     for (unsigned int exposed = 0u; exposed < 2u; ++exposed) {
@@ -382,8 +383,10 @@ static void test_parent_cancel(void)
         }
         const esp8266_transaction_id_t child = f.h.transaction.id;
         assert(esp8266_cancel(&f.h, child) == ESP8266_ERROR_BUSY);
-        assert(esp8266_server_execute_cancel(&f.h) == ESP8266_PENDING);
-        assert(esp8266_server_execute_cancel(&f.h) == ESP8266_PENDING);
+        assert(esp8266_server_execute_cancel(&f.h, child) == ESP8266_ERROR_NO_DATA);
+        assert(!f.h.transaction.cancel_requested);
+        assert(esp8266_server_execute_cancel(&f.h, f.h.server_result.parent_id) == ESP8266_PENDING);
+        assert(esp8266_server_execute_cancel(&f.h, f.h.server_result.parent_id) == ESP8266_PENDING);
         step(&f, 64u, 64u);
         assert(!f.h.network.server.executor_active);
         assert(f.h.network.server.executor_status == ESP8266_ERROR_CANCELED);
@@ -401,16 +404,16 @@ static void test_parent_cancel(void)
     }
     assert(f.h.network.server.phase == ESP8266_SERVER_LIMIT && f.phase == 1u);
     assert(!f.h.network.server.active_id);
-    assert(esp8266_server_execute_cancel(&f.h) == ESP8266_OK);
+    assert(esp8266_server_execute_cancel(&f.h, f.h.server_result.parent_id) == ESP8266_OK);
     assert(f.h.network.server.executor_status == ESP8266_ERROR_CANCELED);
     retire(&f);
-    assert(f.phase == 1u && f.h.next_transaction_id == 2u);
+    assert(f.phase == 1u && f.h.next_transaction_id == 3u);
 
     /* An already expired parent reports timeout, not cancellation. */
     setup(&f);
     assert(esp8266_server_execute_start(&f.h, &config, 60u, 10u) == ESP8266_PENDING);
     f.now += 10u;
-    assert(esp8266_server_execute_cancel(&f.h) == ESP8266_OK);
+    assert(esp8266_server_execute_cancel(&f.h, f.h.server_result.parent_id) == ESP8266_OK);
     assert(f.h.network.server.executor_status == ESP8266_ERROR_TIMEOUT);
 }
 
@@ -428,7 +431,7 @@ static void test_cancel_stop(void)
             step(&f, 64u, 1u);
             assert(f.h.transaction.wire_exposed);
         }
-        assert(esp8266_server_execute_cancel(&f.h) ==
+        assert(esp8266_server_execute_cancel(&f.h, f.h.server_result.parent_id) ==
             (stage ? ESP8266_PENDING : ESP8266_OK));
         if (stage) {
             step(&f, 64u, 64u);
@@ -467,7 +470,7 @@ static void test_parent_result_fault(void)
         assert(f.h.state == ESP8266_STATE_FAULT && !f.h.network.server.session_id);
         assert(f.h.terminal.state == ESP8266_MAILBOX_EMPTY);
         assert(esp8266_server_take_parent_result(&f.h, &r) == ESP8266_OK);
-        assert(r.session_id == 7u && r.first_child_id == 1u && !r.stopping);
+        assert(r.session_id == 7u && r.parent_id == 1u && r.first_child_id == 2u && !r.stopping);
         assert(r.status == ESP8266_ERROR_UART && r.outcome == ESP8266_OUTCOME_UNKNOWN);
         assert(esp8266_server_take_parent_result(&f.h, &r) == ESP8266_ERROR_NO_DATA);
         assert(r.status == ESP8266_ERROR_UART);
@@ -498,11 +501,48 @@ static void test_parent_result_restart(void)
     assert(r.status == ESP8266_OK && r.outcome == ESP8266_OUTCOME_SUCCEEDED && r.session_id == 7u);
 }
 
+static void test_parent_id_limits(void)
+{
+    fixture_t f;
+    setup(&f);
+    f.h.next_transaction_id = UINT32_MAX - 4u;
+    assert(esp8266_server_execute_start(&f.h, &config, 60u, 500u) == ESP8266_PENDING);
+    assert(f.h.server_result.parent_id == UINT32_MAX - 4u);
+    assert(f.h.next_transaction_id == UINT32_MAX - 3u);
+    assert(esp8266_server_execute_start(&f.h, &config, 60u, 500u) == ESP8266_ERROR_BUSY);
+    for (unsigned int i = 0u; i < 400u && f.h.network.server.executor_active; ++i) {
+        step(&f, 4u, 4u);
+    }
+    assert(f.h.network.server.phase == ESP8266_SERVER_LISTENING);
+    assert(!f.h.next_transaction_id && f.h.server_result.pending);
+    esp8266_server_result_t result;
+    assert(esp8266_server_take_parent_result(&f.h, &result) == ESP8266_OK);
+    retire(&f);
+    assert(esp8266_server_execute_stop(&f.h, 500u) == ESP8266_ERROR_ID_EXHAUSTED);
+    assert(f.h.network.server.phase == ESP8266_SERVER_LISTENING);
+
+    setup_listener(&f);
+    f.h.next_transaction_id = UINT32_MAX;
+    assert(esp8266_server_execute_stop(&f.h, 500u) == ESP8266_ERROR_ID_EXHAUSTED);
+    assert(f.h.next_transaction_id == UINT32_MAX && !f.h.server_result.pending);
+    f.h.next_transaction_id = UINT32_MAX - 1u;
+    f.phase = 7u;
+    assert(esp8266_server_execute_stop(&f.h, 500u) == ESP8266_PENDING);
+    assert(f.h.server_result.parent_id == UINT32_MAX - 1u);
+    assert(esp8266_server_execute_cancel(&f.h, 1u) == ESP8266_ERROR_NO_DATA);
+    for (unsigned int i = 0u; i < 100u && f.h.network.server.executor_active; ++i) {
+        step(&f, 4u, 4u);
+    }
+    assert(!f.h.next_transaction_id && f.h.network.server.phase == ESP8266_SERVER_STOPPED);
+    assert(esp8266_server_take_parent_result(&f.h, &result) == ESP8266_OK);
+    assert(result.parent_id == UINT32_MAX - 1u && result.first_child_id == UINT32_MAX);
+}
+
 static void test_rejections(void)
 {
     fixture_t f;
     setup(&f);
-    f.h.next_transaction_id = UINT32_MAX - 2u;
+    f.h.next_transaction_id = UINT32_MAX - 3u;
     assert(esp8266_server_execute_start(&f.h, &config, 60u, 500u) == ESP8266_ERROR_ID_EXHAUSTED);
     assert(!f.h.network.server.executor_active && !f.phase);
     setup(&f);
@@ -543,6 +583,7 @@ int main(void)
     test_cancel_stop();
     test_parent_result_fault();
     test_parent_result_restart();
+    test_parent_id_limits();
     puts("PASS (server READY executor)");
 #else
     puts("PASS (server READY executor excluded)");

@@ -1967,12 +1967,14 @@ static esp8266_status_t esp8266_submit_admit(
 
 #if ESP8266_ENABLE_TCP_SERVER
 /* Parent result is write-once per admission, independent of child publication. */
-static void esp8266_server_result_begin(esp8266_handle_t *h, bool stopping)
+static void esp8266_server_result_begin(
+    esp8266_handle_t *h, bool stopping, esp8266_transaction_id_t first_child)
 {
     h->server_result = (esp8266_server_result_t){
-        .session_id = h->session_id, .first_child_id = h->next_transaction_id,
-        .status = ESP8266_PENDING, .stopping = stopping
+        .session_id = h->session_id, .parent_id = h->next_transaction_id,
+        .first_child_id = first_child, .status = ESP8266_PENDING, .stopping = stopping
     };
+    h->next_transaction_id = first_child;
 }
 
 static void esp8266_server_result_publish(
@@ -2008,7 +2010,7 @@ esp8266_status_t esp8266_server_execute_start(
     if (!h || !config || !esp8266_server_interval_valid(overall_ms)) {
         return ESP8266_ERROR_INVALID_ARG;
     }
-    if (h->server_result.pending) {
+    if (h->server_result.pending || h->network.server.executor_active) {
         return ESP8266_ERROR_BUSY;
     }
     esp8266_server_state_t next = {0};
@@ -2023,7 +2025,9 @@ esp8266_status_t esp8266_server_execute_start(
         !h->port->optional.query_tx_idle) {
         return ESP8266_ERROR_INVALID_STATE;
     }
-    if (!esp8266_server_ids_available(h->next_transaction_id, 4u)) {
+    const esp8266_transaction_id_t first_child =
+        esp8266_server_parent_first_child(h->next_transaction_id, 4u);
+    if (!first_child) {
         return ESP8266_ERROR_ID_EXHAUSTED;
     }
     esp8266_command_t command = {0};
@@ -2040,7 +2044,7 @@ esp8266_status_t esp8266_server_execute_start(
     next.executor_status = ESP8266_PENDING;
     next.executor_active = true;
     h->network.server = next;
-    esp8266_server_result_begin(h, false);
+    esp8266_server_result_begin(h, false, first_child);
     return ESP8266_PENDING;
 }
 
@@ -2063,7 +2067,9 @@ esp8266_status_t esp8266_server_execute_stop(
         !s->timeout_confirmed || !s->plan.stop.length) {
         return ESP8266_ERROR_INVALID_STATE;
     }
-    if (!h->next_transaction_id) {
+    const esp8266_transaction_id_t first_child =
+        esp8266_server_parent_first_child(h->next_transaction_id, 1u);
+    if (!first_child) {
         return ESP8266_ERROR_ID_EXHAUSTED;
     }
     const esp8266_status_t status = esp8266_server_request_stop(s);
@@ -2074,7 +2080,7 @@ esp8266_status_t esp8266_server_execute_stop(
     s->interval_ms = overall_ms;
     s->executor_status = ESP8266_PENDING;
     s->executor_active = true;
-    esp8266_server_result_begin(h, true);
+    esp8266_server_result_begin(h, true, first_child);
     return ESP8266_PENDING;
 }
 
@@ -2102,21 +2108,24 @@ static void esp8266_server_abort_setup(esp8266_handle_t *h, esp8266_status_t sta
         ESP8266_OUTCOME_NOT_EXECUTED : ESP8266_OUTCOME_UNKNOWN);
 }
 
-esp8266_status_t esp8266_server_execute_cancel(esp8266_handle_t *h)
+esp8266_status_t esp8266_server_execute_cancel(
+    esp8266_handle_t *h, esp8266_transaction_id_t parent_id)
 {
-    if (!h) {
+    if (!h || !parent_id) {
         return ESP8266_ERROR_INVALID_ARG;
     }
     if (h->state == ESP8266_STATE_UNINITIALIZED) {
         return ESP8266_ERROR_NOT_INITIALIZED;
     }
     esp8266_server_state_t *s = &h->network.server;
-    if (!s->executor_active) {
+    if (!s->executor_active || h->server_result.parent_id != parent_id ||
+        h->server_result.pending || h->server_result.status != ESP8266_PENDING) {
         return ESP8266_ERROR_NO_DATA;
     }
     if (!h->port || !h->port->required.now_ms ||
         h->state != ESP8266_STATE_READY || !h->synchronized || h->fault.latched ||
-        !h->session_id || s->session_id != h->session_id) {
+        !h->session_id || s->session_id != h->session_id ||
+        h->server_result.session_id != h->session_id) {
         return ESP8266_ERROR_INVALID_STATE;
     }
     if (s->active_id) {
