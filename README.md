@@ -59,7 +59,7 @@ The executable host fixture
 illustrates static configuration, a buffered backend, controlled bootstrap,
 fault containment, queue rearm and two consecutive sessions. It models the
 module; it is not register-level firmware or evidence of actual boot.
-For IRQ/DMA adapters and RTOS ownership see the [porting guide](docs/PORTING_GUIDE.md).
+For a bounded owner-service example see [owner_service.c](examples/owner_service.c). For IRQ/DMA adapters and RTOS ownership see the [porting guide](docs/PORTING_GUIDE.md) and [feature audit/integration review](docs/ESP07B2B_REVIEW.md).
 
 ## Documentation
 

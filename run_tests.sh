@@ -9,6 +9,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/resource_report.py
 # Public API declaration, symbol and link audit.
 PYTHONDONTWRITEBYTECODE=1 python3 tools/api/test_api_audit.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/api/api_audit.py --root .
+# Feature mask consistency, independent native compiler probes.
+PYTHONDONTWRITEBYTECODE=1 python3 tools/features/test_feature_audit.py
+PYTHONDONTWRITEBYTECODE=1 python3 tools/features/feature_audit.py --root . --cc gcc
+PYTHONDONTWRITEBYTECODE=1 python3 tools/features/feature_audit.py --root . --cc clang
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT HUP INT TERM
 flags='-std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wundef -Werror'
@@ -34,6 +38,8 @@ for cc in gcc clang; do
             typed_network) defs='-DESP8266_ENABLE_CUSTOM_AT=0' ;;
         esac
         build_core
+        # The owner example is compile-checked, not target-executed.
+        "$cc" $flags $defs -ffreestanding -Isrc -Iexamples -c examples/owner_service.c -o "$build/owner_service.o"
         printf '%s %s: ' "$cc" "$mode"
         # Intentional shell splitting for compiler flags.
         "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_init.c -o "$build/test"
