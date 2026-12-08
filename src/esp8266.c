@@ -9,6 +9,9 @@
 #include "esp8266_recovery.h"
 #include "esp8266_gmr.h"
 #include "esp8266_span.h"
+#if ESP8266_ENABLE_TCP_SERVER
+#include "esp8266_server_links.h"
+#endif
 
 #if ESP8266_ENABLE_DEFAULT_COMMAND_TABLE
 /* Default ESP-AT 2.3 stems; presence does not establish support. */
@@ -1395,6 +1398,11 @@ enum {
 
 static bool esp8266_net_pristine(const esp8266_handle_t *h)
 {
+#if ESP8266_ENABLE_TCP_SERVER
+    if (h->network.server.inbound_owned) {
+        return false;
+    }
+#endif
     const esp8266_connection_storage_t *s = &h->config.network.connections;
     if (!s->data || !s->capacity) {
         return false;
@@ -3451,6 +3459,11 @@ static bool esp8266_urc_send_active(const esp8266_handle_t *handle)
 static esp8266_status_t esp8266_urc_table_unknown(esp8266_handle_t *handle)
 {
     handle->network.table_valid = false;
+#if ESP8266_ENABLE_TCP_SERVER
+    if (handle->network.server.session_id) {
+        esp8266_server_invalidate(&handle->network.server);
+    }
+#endif
     return esp8266_urc_send_active(handle) ? ESP8266_ERROR_CONNECTION_LOST : ESP8266_OK;
 }
 
@@ -3506,7 +3519,7 @@ static void esp8266_urc_close(
 #endif
 }
 
-/* CONNECT lacks sufficient identity/transport evidence; never allocate here. */
+/* Allocate CONNECT only inside an exclusive qualified server ownership window. */
 static esp8266_status_t esp8266_urc_link(
     esp8266_handle_t *handle,
     const esp8266_response_result_t *response,
@@ -3522,6 +3535,24 @@ static esp8266_status_t esp8266_urc_link(
          (handle->network.mode != ESP8266_CONNECTION_MODE_SINGLE || response->link_id))) {
         return esp8266_urc_table_unknown(handle);
     }
+#if ESP8266_ENABLE_TCP_SERVER
+    if (response->kind == ESP8266_RESPONSE_CONNECT && handle->network.server.inbound_owned) {
+        if (esp8266_server_accept(handle, response->link_id) != ESP8266_OK) {
+            return esp8266_urc_table_unknown(handle);
+        }
+#if ESP8266_ENABLE_EVENT_QUEUE
+        const esp8266_connection_t *accepted =
+            &handle->config.network.connections.data[response->link_id];
+        const esp8266_event_t event = {
+            .data.connection = {accepted->handle, ESP8266_CONNECTION_OPEN},
+            .timestamp_ms = now, .session_id = handle->session_id,
+            .type = ESP8266_EVENT_CONNECTION_OPENED
+        };
+        esp8266_event_enqueue(handle, &event);
+#endif
+        return ESP8266_OK;
+    }
+#endif
     esp8266_connection_t *c = esp8266_urc_find_link(handle, response->link_id);
     if (response->kind == ESP8266_RESPONSE_CONNECT || !c ||
         c->state == ESP8266_CONNECTION_UNKNOWN ||
@@ -6768,6 +6799,17 @@ static esp8266_status_t esp8266_ready_line(
         const bool opening = owned->network_observation == ESP8266_NET_OBS_CONNECT;
         const esp8266_connection_t *slot = &h->config.network.connections.data[owned->network_slot];
         const size_t link = opening ? owned->network_slot : slot->handle.link_id;
+#if ESP8266_ENABLE_TCP_SERVER
+        /* A different accepted socket can close or connect during CIPCLOSE.
+         * The matching CLOSED still belongs to the existing child transaction.
+         */
+        if (!opening && h->network.server.inbound_owned &&
+            (response.kind == ESP8266_RESPONSE_CONNECT || response.link_id != link)) {
+            const esp8266_status_t status = esp8266_urc_dispatch(h, &response, now);
+            return status == ESP8266_OK && h->network.table_valid ?
+                ESP8266_PENDING : ESP8266_ERROR_CONNECTION_LOST;
+        }
+#endif
         if (owned->state != ESP8266_TRANSACTION_WAIT_RESPONSE ||
             !response.link_id_valid || response.link_id != link || owned->network_seen ||
             response.kind != (opening ? ESP8266_RESPONSE_CONNECT : ESP8266_RESPONSE_CLOSED)) {

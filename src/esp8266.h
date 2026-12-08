@@ -1304,6 +1304,9 @@ typedef struct {
     esp8266_ip_mode_t ip_mode; /**< Acknowledged address policy, not a live lease. */
 #endif
 } esp8266_wifi_context_t;
+#if ESP8266_ENABLE_TCP_SERVER
+#include "esp8266_server_types.h"
+#endif
 /** @brief Private network state. */
 typedef struct {
     esp8266_connection_mode_t mode; /**< Observed multiplexing. */
@@ -1312,6 +1315,9 @@ typedef struct {
     bool remote_info_known; /**< Observed CIPDINFO setting, not a requested default. */
     bool remote_info; /**< Observed CIPDINFO=1. */
     esp8266_connection_handle_t rx_target; /**< Current binary frame owner. */
+#if ESP8266_ENABLE_TCP_SERVER
+    esp8266_server_state_t server; /**< Private listener ownership and progress. */
+#endif
 #if ESP8266_ENABLE_UDP
     esp8266_datagram_t udp_stage; /**< Unpublished datagram metadata. */
     size_t udp_written; /**< Unpublished bytes in free payload arena. */
