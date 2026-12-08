@@ -21,7 +21,9 @@ Optional TCP server lifecycle is implemented for qualified ESP-AT 2.3
 normal-mode, multi-link active RX with prebound stream storage. Other
 command IDs and feature switches remain reserved. TLS transport
 availability is not proof of certificate policy, authentication or secure
-provisioning. No actual ESP8266/MCU board has been HIL-qualified. See
+provisioning. Partial external board HIL is now recorded below; the TCP
+connection lifecycle and end-to-end data path are not qualified, and this
+is not a hardware-qualified release. See
 [command coverage](docs/COMMAND_COVERAGE.md) for precise distinctions.
 
 ## Build and verification
@@ -63,6 +65,140 @@ module; it is not register-level firmware or evidence of actual boot.
 For a bounded owner-service example see [owner_service.c](examples/owner_service.c).
 See the [TCP server integration guide](docs/TCP_SERVER_GUIDE.md) for admission,
 parent results, accepted sockets and graceful stop. For IRQ/DMA adapters and RTOS ownership see the [porting guide](docs/PORTING_GUIDE.md) and [feature audit/integration review](docs/ESP07B2B_REVIEW.md).
+
+## External hardware test evidence — 2026-12-08
+
+**Status: partial HIL PASS; TCP connection/data path BLOCKED.** These are
+owner-reported board tests in the external Motor Driver repository, not
+host simulations and not a release qualification of all configurations.
+The integrated library snapshot is
+[8120ae46](https://github.com/sajjadiam/esp8266-at-driver/tree/8120ae46a797e49cd762bdd524db755b1260dcd1),
+vendored by
+[Motor Driver f9363d5](https://github.com/sajjadiam/stm32g0b1-motor-controller/commit/f9363d56c0998c5b898a2f54dccd3a397fd1348d).
+Subsequent commits in this library must be retested on hardware.
+
+### Board, port and firmware identity
+
+- STM32G0B1CBT6, Cortex-M0+, Keil ARMCLANG 6.24, standalone
+  TEST_ESP8266 target, motor disconnected during commissioning.
+- ESP-01S/ESP8266EX, 3.3 V, 26 MHz crystal, JEDEC EF 40 14,
+  detected SPI flash 1 MiB. No exact flash part-number qualification.
+- STM32 USART3 PB8 TX/PB9 RX (AF4), ESP UART0 GPIO3 RX/GPIO1 TX,
+  115200 8N1, no hardware flow control. Nominal 16 MHz PCLK,
+  BRR=139. PC13 open-drain EN with external pull-up; GPIO0 grounded
+  manually for download, released for normal boot. Interrupt RX ring
+  and bounded cooperative register-level TX, TC-based retirement.
+  ROM diagnostic uses 74880 baud. Optional portable IRQ/DMA engines
+  are not the board's tested UART backend.
+- Original AT version 1.7.4.0, NONOS SDK 3.0.5-dev(52383f9),
+  compiled Aug 28 2020 14:37:33. Direct AT/GMR passed; this identity
+  is not admitted by the implemented ESP-AT 2.3 typed server path.
+- New image built from official ESP-AT source
+  795c42d8f3ddb90544ade142433cec788711270c and RTOS SDK
+  c965e03d2b7418b085c394dc98c6a0d3371c2abd. ESP8266_1MB,
+  DOUT/40 MHz, UART0 TX1/RX3, flow control disabled, OTA disabled.
+  [Build record](tools/firmware/README.md) and
+  [successful CI run 48068123756](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48068123756).
+
+Exact commissioned GMR metadata (wire response includes echo, CRLF,
+blank line and terminal OK; 185 bytes total):
+
+```text
+AT version:2.3.0.0(2522d50 - ESP8266 - Aug 13 2025 08:41:04)
+SDK version:v3.4-112-gc965e03d
+compile time(795c42d8):Dec  8 2026 13:16:30
+Bin version:2.3.0(ESP8266_1MB)
+```
+
+This identity is specific to the commissioned artifact; rebuilding may
+change the compile-time field. Never spoof or wildcard it merely to
+force profile admission.
+
+### Commissioning and independent transport evidence
+
+These tests exercise the external MCU UART, EN/strap handling and USB
+programming bridge, **not** the portable AT transaction engine.
+
+| Test | Result | Recorded evidence |
+| --- | --- | --- |
+| Original AT/GMR probe | PASS, functional only | Motor Driver c4d10df; AT=10 B, GMR=121 B, TX=12 B, zero probe faults/overflow/timeout; 545 cumulative boot UART errors, truncated boot capture. |
+| UART download boot | PASS | Initial mode 3/6 was normal flash boot; corrected GPIO0 strap yielded mode 1/7, 51-byte capture, zero capture errors/overflow. |
+| Direct ROM SLIP SYNC | PASS | 906af3a; two attempts, 92 TX bytes, 96 RX bytes, eight valid replies, zero malformed/status/UART/overflow faults. First attempt had no response; cause unproven. |
+| USB CDC to ROM Flash ID | PASS with workaround | 16d54dc; esptool 5.7.0, same verified ROM session, no-reset-no-sync/no-stub. 1516 TX and 1140 RX cumulative bridge bytes, zero USB/UART faults, high-water 10 B. |
+| Original full flash backup | PASS | 1048576 B in 96.4 s (87.0 kbit/s). Independent second read in 97.2 s, binary comparison identical. |
+| New firmware programming | PASS | 1048576 B (576997 compressed) written at 0 in 57.5 s, esptool hash verified. |
+| Independent post-write readback | PASS | 1048576 B in 96.8 s, binary comparison with candidate identical before first normal boot. Local candidate SHA256 was not independently reported. |
+| New firmware normal boot and AT/GMR | PASS | state=9, at_ok=gmr_ok=1, AT=10 B, GMR=185 B, boot=300 B, no truncation/probe faults/overflow/timeout, max service gap 1 ms. 223 cumulative boot UART errors; do not attribute all to baud mismatch without a trace. |
+
+Programming bridge troubleshooting: early SYNC echoed nonzero bytes
+while still in normal AT mode. Subsequent bridge/esptool attempts
+failed with Windows serial configuration error 31. A successful
+sequence established ROM mode and direct SYNC first (bench requests
+3 -> state 18, 5 -> state 22, 6 -> state 14), without intervening reset,
+then used esptool `--before no-reset-no-sync --after no-reset`.
+Flash ID used `--no-stub`; full read/write used the RAM stub.
+Root cause of Windows serial configuration failure is unresolved.
+Both full-flash read and write directions were exercised, not
+continuous transport endurance. Backups remain local; do not commit
+module flash contents, unique addresses or credentials.
+
+### Portable driver HIL and external network observations
+
+| Test | Result | Evidence / scope |
+| --- | --- | --- |
+| Exact-profile clean-session attach | PASS (owner confirmation) | [67815f6](https://github.com/sajjadiam/stm32g0b1-motor-controller/commit/67815f69dcab026cb5d13ff33f7b49774780c209); request 1 -> state 9, request 7 -> state 24. Owner confirmed expected READY, synchronized=1, session=1, matched profile, TX=12/RX=195 B and zero core faults/UART errors/overflow. No raw Watch dump supplied for this run. |
+| Typed volatile SoftAP setup | External PASS | [4cf0481](https://github.com/sajjadiam/stm32g0b1-motor-controller/commit/4cf0481d9a8038c07ba23f3d95241cdf947e88a1); request 8 executes SYSSTORE=0, CWMODE=2, CWSAP, CWDHCP=1,2 and CIPAP?. Bench SSID MotorDriver_TEST, WPA2-PSK, channel 6, station limit one. Internal per-command Watch was not provided for the successful external run. |
+| DHCP and IPv4 | PASS | Windows DHCP enabled, client 192.168.4.2/24, gateway and DHCP server 192.168.4.1, lease 7200 s. |
+| ICMP reachability | PASS in AP-only run | 20 sent / 20 received, 0% loss, min/rounded mean/max 2/4/7 ms. ICMP is handled by ESP8266, not STM32. |
+| TCP listener initialization | Partial PASS | [1c1be13](https://github.com/sajjadiam/stm32g0b1-motor-controller/commit/1c1be13d4b05b449bc1b11b94cec129dfc6888d6); request 9 completes 11 configuration steps, result_status=0, outcome=2 (SUCCEEDED), last server_phase=5 (LISTENING), done=1. Later fault invalidates current qualification. |
+| Accepted TCP connection and close | FAIL / BLOCKED | No accepted connection observed, bench fault=7, core FAULT/ESP8266_ERROR_PROTOCOL. Windows connect to 192.168.4.1:502 failed with WinError 10051 (network unreachable). |
+| Binary TCP echo, send/read, reconnect and endurance | NOT TESTED | No successful application data exchange yet. |
+| Modbus TCP MBAP, phone app and motor integration | NOT TESTED | Outside the portable AT library; follow successful TCP transport HIL. |
+
+TCP trial configuration: normal multi-link mode, active RX, CIPDINFO=0,
+five disjoint linear 2048-byte buffers (firmware IDs 0..4), server limit
+one, port 502, idle timeout 60 s. No outgoing TCP client, motor command,
+UDP, TLS or passive RX used in this trial. Listener setup first qualified
+MUX/RX mode and empty census, set modes, requalified and disabled DINFO,
+then used the server parent QUERY/LIMIT/START/TIMEOUT sequence.
+
+### Open failure — priority regression
+
+After listener initialization, the latest owner Watch reports
+`g_wifi_tcp.fault=7`, `accepted_seen=0`, core FAULT and
+`g_wifi_core.last_error=ESP8266_ERROR_PROTOCOL`, zero post-attach UART
+errors and RX overflow, max service gap 1 ms. The retained server phase
+5 is historical; it does not prove the listener remains active after
+fault. Windows subsequently reported Wi-Fi still associated to
+MotorDriver_TEST, WPA2-Personal/CCMP, channel 6, RSSI -49 dBm,
+54 Mbps PHY link rates, but 4/4 ICMP requests timed out. No successful
+TCP handshake or CONNECT/CLOSED lifecycle was demonstrated.
+
+The exact wire line/URC and first-fault cause have not been established.
+Do not attribute the IP reachability failure to the AT parser without
+evidence. Preserve the first-fault record and capture raw RX/TX around
+listener setup and association/connection, independently verify DHCP/IP
+and module health, reproduce the failing transcript in a host regression,
+then repeat listener, accept/close, reconnect and binary traffic HIL.
+Do not turn unknown URCs or malformed frames into silent successes.
+
+### Resource evidence and reproducibility
+
+Keil TEST_ESP8266 on 1c1be13: Code=79632, RO=5836, RW=252, ZI=30468,
+0 errors/0 warnings; Flash accounting 85720 B, static RAM 30720 B.
+This is the complete test target, not the library alone. GNU ARM
+six-target compile/link and RS485 regression passed; those are build
+checks, not HIL. No matching MAP/AXF decomposition, production linked
+footprint, stack high-water, sustained UART load or motor timing
+evidence yet. No release status or feature qualification beyond these
+specific observations.
+
+Authoritative external test procedures and earlier observations:
+[Motor Driver TEST_ESP8266 README, exact tested revision](https://github.com/sajjadiam/stm32g0b1-motor-controller/blob/1c1be13d4b05b449bc1b11b94cec129dfc6888d6/firmware/MotorDriver/Tests/ESP8266/README.md).
+Latest TCP fault and Keil size are owner-reported observations from
+2026-12-08 not yet incorporated into that external README. No raw
+transcript archive is claimed here. This section supersedes historical
+statements of no external board testing, not the release gates.
 
 ## Development priority: feature isolation and target footprint
 
