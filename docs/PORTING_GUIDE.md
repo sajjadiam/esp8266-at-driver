@@ -152,3 +152,18 @@ decorator. These require concrete target hardware. Do not treat modeled hook
 success as hardware qualification.
 
 Reference: https://docs.espressif.com/projects/esptool/en/latest/esp8266/advanced-topics/boot-mode-selection.html
+
+## Rearming a retired UART epoch (ESP-06C1)
+
+Use the new buffered/IRQ/DMA port_rearm functions inside the physical
+retire_rx board hook, after the module is inactive and all old producers
+and hardware transfers are retired. If TX was outstanding, first prove
+physical retirement and call the corresponding shutdown. Rearm refuses
+pending TX and exhausted ticket space; it preserves the ticket sequence
+and immutable descriptors. Old queue storage and faults are cleared only
+under that external precondition. DMA rearm also resets software RX
+counters; platform must reset DMA epoch counters and start at ring zero.
+Arm fresh reception before returning OK from retire_rx. These functions
+do not configure registers or stop hardware. No concurrent producer or
+late completion is permitted. Full buffer erasure is O(capacity) while
+queue exclusion is held; size and measure the critical section accordingly.

@@ -182,3 +182,25 @@ void esp8266_buffered_port_tx_shutdown(esp8266_buffered_port_t *backend)
     backend->faults |= ESP8266_IO_ASYNC_ERROR;
     backend->config.leave(backend->config.context, state);
 }
+
+bool esp8266_buffered_port_rearm(esp8266_buffered_port_t *backend)
+{
+    const uintptr_t state = backend->config.enter(backend->config.context);
+    const bool ready = !backend->active_ticket && !backend->tx.count &&
+        backend->next_ticket != 0u;
+    if (ready) {
+        volatile uint8_t *rx = backend->rx.data;
+        volatile uint8_t *tx = backend->tx.data;
+        for (size_t i = 0u; i < backend->rx.capacity; ++i) {
+            rx[i] = 0u;
+        }
+        for (size_t i = 0u; i < backend->tx.capacity; ++i) {
+            tx[i] = 0u;
+        }
+        backend->rx.read = backend->rx.write = backend->rx.count = 0u;
+        backend->tx.read = backend->tx.write = backend->tx.count = 0u;
+        backend->faults = 0u;
+    }
+    backend->config.leave(backend->config.context, state);
+    return ready;
+}

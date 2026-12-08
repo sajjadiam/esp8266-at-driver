@@ -97,4 +97,11 @@ void esp8266_dma_port_service(esp8266_dma_port_t *backend);
  */
 void esp8266_dma_port_shutdown(esp8266_dma_port_t *backend);
 
+/** @brief Rearm queues and zero-based RX epoch without rebinding the port.
+ * @pre Same as buffered_port_rearm; DMA stopped, stale completions retired,
+ *     platform producer counters reset, next RX DMA begins at ring index zero.
+ *     Call shutdown first if TX was outstanding. No hardware start is performed.
+ */
+bool esp8266_dma_port_rearm(esp8266_dma_port_t *backend);
+
 #endif /* ESP8266_DMA_PORT_H */

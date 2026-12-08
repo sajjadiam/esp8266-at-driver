@@ -30,6 +30,9 @@ for cc in gcc clang; do
         # Intentional shell splitting for compiler flags.
         "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_init.c -o "$build/test"
         "$build/test"
+        printf '%s %s port_integration: ' "$cc" "$mode"
+        "$cc" $flags $defs $sanitize -no-pie -Isrc -Iports "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" ports/esp8266_buffered_port.c ports/esp8266_recovery_port.c tests/host/test_port_integration.c -o "$build/test"
+        "$build/test"
         printf '%s %s deinit: ' "$cc" "$mode"
         "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_deinit.c -o "$build/test"
         "$build/test"

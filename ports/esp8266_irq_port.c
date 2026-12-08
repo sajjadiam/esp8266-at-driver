@@ -154,3 +154,18 @@ void esp8266_irq_port_shutdown(esp8266_irq_port_t *b)
     b->offset = 0u;
     b->failed = false;
 }
+
+bool esp8266_irq_port_rearm(esp8266_irq_port_t *b)
+{
+    if (b->ticket || !esp8266_buffered_port_rearm(&b->buffered)) {
+        return false;
+    }
+    volatile uint8_t *p = b->config.staging;
+    for (size_t i = 0u; i < b->config.staging_capacity; ++i) {
+        p[i] = 0u;
+    }
+    b->length = 0u;
+    b->offset = 0u;
+    b->failed = false;
+    return true;
+}

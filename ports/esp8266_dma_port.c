@@ -220,3 +220,19 @@ void esp8266_dma_port_shutdown(esp8266_dma_port_t *b)
     b->dma_done = false;
     b->failed = false;
 }
+
+bool esp8266_dma_port_rearm(esp8266_dma_port_t *b)
+{
+    if (b->ticket || !esp8266_buffered_port_rearm(&b->buffered)) {
+        return false;
+    }
+    esp8266_dma_erase(b->config.rx_scratch, b->config.rx_scratch_capacity);
+    esp8266_dma_erase(b->config.tx_staging, b->config.tx_staging_capacity);
+    b->consumed = 0u;
+    b->observed = 0u;
+    b->tx_length = 0u;
+    b->started = false;
+    b->dma_done = false;
+    b->failed = false;
+    return true;
+}

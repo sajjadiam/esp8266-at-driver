@@ -93,4 +93,13 @@ bool esp8266_buffered_port_tx_finish(
  */
 void esp8266_buffered_port_tx_shutdown(esp8266_buffered_port_t *backend);
 
+/** @brief Retire old queue contents and faults without changing the descriptor.
+ * @pre Core paused at physical RX retirement; module inactive, all producers
+ *     stopped, UART/DMA/FIFO retired, no old callback can subsequently execute.
+ *     Call only with exclusive ownership and before arming fresh reception.
+ * @details Reject outstanding TX or exhausted tickets without changing state.
+ *     Preserve ticket sequence; clear old queue storage and sticky faults.
+ */
+bool esp8266_buffered_port_rearm(esp8266_buffered_port_t *backend);
+
 #endif /* ESP8266_BUFFERED_PORT_H */

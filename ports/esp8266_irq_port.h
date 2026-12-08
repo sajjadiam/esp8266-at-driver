@@ -89,4 +89,10 @@ void esp8266_irq_port_service(esp8266_irq_port_t *backend);
  */
 void esp8266_irq_port_shutdown(esp8266_irq_port_t *backend);
 
+/** @brief Rearm queues with immutable descriptors after physical retirement.
+ * @pre Same as buffered_port_rearm; UART IRQ disabled and stale flags retired.
+ *     Call shutdown first if TX was outstanding. Enable fresh RX only after OK.
+ */
+bool esp8266_irq_port_rearm(esp8266_irq_port_t *backend);
+
 #endif /* ESP8266_IRQ_PORT_H */
