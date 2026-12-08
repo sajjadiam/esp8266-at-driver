@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 PYTHONDONTWRITEBYTECODE=1 python3 tools/hil/test_hil_check.py
 # Native resource inventory; not a target memory or WCET claim.
 PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/test_resource_report.py
+PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/test_target_report.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/resource_report.py
 # Public API declaration, symbol and link audit.
 PYTHONDONTWRITEBYTECODE=1 python3 tools/api/test_api_audit.py
