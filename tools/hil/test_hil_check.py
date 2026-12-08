@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from hil_check import EVENTS, EvidenceError, main, validate
+from hil_check import EVENTS, EvidenceError, main, sequence, validate
 
 COMMIT = "a" * 40
 CAPTURE = b"synthetic capture -- not hardware"
@@ -35,7 +35,78 @@ def trace(case: str = "HIL-07", actuator: str = "reset") -> dict:
     }
 
 
+FAULT_DATA = {
+    "rx_overflow": {"capacity": 8, "queued_before": 6, "offered": 4,
+                    "accepted": 2, "lost": 2},
+    "partial_tx": {"transaction": 42, "requested": 10, "accepted": 3,
+                   "wire_bytes": 1},
+    "dma_error": {"transaction": 42, "batch_bytes": 8, "wire_bytes": 3},
+    "fault_latched": {"status": "DATA_LOSS", "synchronized": False},
+    "terminal_unknown": {"transaction": 42, "outcome": "UNKNOWN"},
+    "result_taken": {"transaction": 42},
+    "tx_busy": {"pending_bytes": 2, "active_batch": True},
+    "abort_accepted": {},
+    "dma_retired": {},
+    "uart_retired": {"fifo_empty": True, "shifter_idle": True},
+    "old_rx_pending": {"epoch": 5, "queued_bytes": 4},
+    "epoch_rearmed": {"old_epoch": 5, "new_epoch": 6, "discarded_bytes": 4,
+                      "old_callbacks_pending": 0},
+    "fresh_rx": {"epoch": 6, "old_bytes_delivered": 0},
+}
+
+
+def fault_trace(case: str) -> dict:
+    value = trace(case)
+    common = {event["kind"]: event for event in value["events"]}
+    value["events"] = []
+    for i, name in enumerate(sequence(case)):
+        event = dict(common.get(name, {"kind": name, "session": 7,
+                                       **FAULT_DATA.get(name, {})}))
+        event["t_us"] = i * 100
+        value["events"].append(event)
+    value["deadline_us"] = 3000
+    return value
+
+
 class HilCheckTest(unittest.TestCase):
+    def test_fault_sequences(self) -> None:
+        for case in ("HIL-03", "HIL-04", "HIL-05", "HIL-06", "HIL-10"):
+            with self.subTest(case=case):
+                self.assertEqual(validate(fault_trace(case), COMMIT)["new_session"], 8)
+
+    def test_fault_contradictions(self) -> None:
+        mutations = (
+            ("HIL-03", "rx_overflow", {"lost": 0}),
+            ("HIL-03", "rx_overflow", {"queued_before": 9}),
+            ("HIL-03", "rx_overflow", {"accepted": 1}),
+            ("HIL-03", "fault_latched", {"synchronized": True}),
+            ("HIL-04", "partial_tx", {"accepted": 10}),
+            ("HIL-04", "partial_tx", {"wire_bytes": 4}),
+            ("HIL-04", "terminal_unknown", {"outcome": "SUCCEEDED"}),
+            ("HIL-04", "result_taken", {"transaction": 43}),
+            ("HIL-05", "dma_error", {"wire_bytes": 9}),
+            ("HIL-05", "fault_latched", {"status": "OK"}),
+            ("HIL-06", "tx_busy", {"pending_bytes": 0, "active_batch": False}),
+            ("HIL-06", "uart_retired", {"shifter_idle": False}),
+            ("HIL-06", "uart_retired", {"fifo_empty": False}),
+            ("HIL-10", "epoch_rearmed", {"new_epoch": 5}),
+            ("HIL-10", "epoch_rearmed", {"discarded_bytes": 3}),
+            ("HIL-10", "epoch_rearmed", {"old_callbacks_pending": 1}),
+            ("HIL-10", "fresh_rx", {"old_bytes_delivered": 1}),
+        )
+        for case, name, patch in mutations:
+            with self.subTest(case=case, name=name, patch=patch):
+                value = fault_trace(case)
+                next(e for e in value["events"] if e["kind"] == name).update(patch)
+                with self.assertRaises(EvidenceError):
+                    validate(value, COMMIT)
+
+    def test_missing_retirement(self) -> None:
+        value = fault_trace("HIL-06")
+        value["events"] = [e for e in value["events"] if e["kind"] != "uart_retired"]
+        with self.assertRaises(EvidenceError):
+            validate(value, COMMIT)
+
     def test_supported_cases(self) -> None:
         for case, actuator in (
             ("HIL-01", "reset"), ("HIL-07", "reset"),

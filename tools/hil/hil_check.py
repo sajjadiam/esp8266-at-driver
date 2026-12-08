@@ -26,7 +26,30 @@ CASES = {
     "HIL-14": "Long-duration stability",
 }
 ACTUATORS = {"HIL-07": "reset", "HIL-08": "enable", "HIL-09": "power"}
-SUPPORTED = {"HIL-01", *ACTUATORS}
+FAULT_EVENTS = {
+    "HIL-03": ("rx_overflow", "fault_latched"),
+    "HIL-04": ("partial_tx", "fault_latched", "terminal_unknown", "result_taken"),
+    "HIL-05": ("dma_error", "fault_latched", "terminal_unknown", "result_taken"),
+    "HIL-06": ("tx_busy", "abort_accepted", "dma_retired", "uart_retired"),
+    "HIL-10": ("old_rx_pending", "fault_latched"),
+}
+SUPPORTED = {"HIL-01", *ACTUATORS, *FAULT_EVENTS}
+FAULT_FIELDS = {
+    "rx_overflow": {"capacity", "queued_before", "offered", "accepted", "lost"},
+    "partial_tx": {"transaction", "requested", "accepted", "wire_bytes"},
+    "dma_error": {"transaction", "batch_bytes", "wire_bytes"},
+    "fault_latched": {"status", "synchronized"},
+    "terminal_unknown": {"transaction", "outcome"},
+    "result_taken": {"transaction"},
+    "tx_busy": {"pending_bytes", "active_batch"},
+    "abort_accepted": set(),
+    "dma_retired": set(),
+    "uart_retired": {"fifo_empty", "shifter_idle"},
+    "old_rx_pending": {"epoch", "queued_bytes"},
+    "epoch_rearmed": {"old_epoch", "new_epoch", "discarded_bytes", "old_callbacks_pending"},
+    "fresh_rx": {"epoch", "old_bytes_delivered"},
+}
+
 MAX_BYTES = 1_048_576
 MAX_SESSION = 2**32 - 1
 MAX_TIME = 2**63 - 1
@@ -78,6 +101,75 @@ def load(path: Path) -> tuple[dict[str, Any], str]:
     return value, hashlib.sha256(raw).hexdigest()
 
 
+def sequence(case: str) -> tuple[str, ...]:
+    """Fault evidence precedes common physical recovery; epoch evidence extends it."""
+    prefix = FAULT_EVENTS.get(case, ())
+    if case == "HIL-10":
+        return (EVENTS[0], *prefix, *EVENTS[1:4], "epoch_rearmed",
+                *EVENTS[4:6], "fresh_rx", *EVENTS[6:])
+    return (EVENTS[0], *prefix, *EVENTS[1:])
+
+
+def validate_fault(case: str, name: str, event: dict[str, Any],
+                   facts: dict[str, Any]) -> None:
+    """Check normalized fault/ownership evidence; never infer from a flag alone."""
+    def count(key: str, minimum: int = 0) -> int:
+        return integer(event[key], minimum, MAX_SESSION, key)
+
+    if name == "rx_overflow":
+        capacity = count("capacity", 1)
+        queued = count("queued_before")
+        offered = count("offered", 1)
+        accepted = count("accepted")
+        lost = count("lost", 1)
+        require(queued <= capacity, "invalid queue occupancy")
+        require(accepted == min(offered, capacity - queued) and
+                offered == accepted + lost, "inconsistent overflow evidence")
+        facts["lost_bytes"] = lost
+    elif name == "partial_tx":
+        requested = count("requested", 2)
+        accepted = count("accepted", 1)
+        wire = count("wire_bytes")
+        require(wire <= accepted < requested, "not a partial TX acceptance")
+        facts.update(transaction=count("transaction", 1),
+                     accepted_bytes=accepted, wire_bytes=wire)
+    elif name == "dma_error":
+        batch = count("batch_bytes", 1)
+        wire = count("wire_bytes")
+        require(wire <= batch, "wire exceeds DMA batch")
+        facts.update(transaction=count("transaction", 1), batch_bytes=batch,
+                     wire_bytes=wire)
+    elif name == "fault_latched":
+        allowed = {"HIL-03": {"DATA_LOSS"}, "HIL-04": {"UART", "DATA_LOSS"},
+                   "HIL-05": {"UART", "DATA_LOSS"}, "HIL-10": {"DATA_LOSS"}}
+        status = string(event["status"], "fault status")
+        require(status in allowed[case] and event["synchronized"] is False,
+                "fault containment missing")
+    elif name in {"terminal_unknown", "result_taken"}:
+        require(count("transaction", 1) == facts["transaction"],
+                "transaction mismatch")
+        if name == "terminal_unknown":
+            require(event["outcome"] == "UNKNOWN", "incorrect terminal outcome")
+    elif name == "tx_busy":
+        pending = count("pending_bytes")
+        require(type(event["active_batch"]) is bool and
+                (pending > 0 or event["active_batch"]), "TX not busy")
+    elif name == "uart_retired":
+        require(event["fifo_empty"] is True and event["shifter_idle"] is True,
+                "physical UART not retired")
+    elif name == "old_rx_pending":
+        facts.update(old_epoch=count("epoch", 1), old_bytes=count("queued_bytes", 1))
+    elif name == "epoch_rearmed":
+        require(count("old_epoch", 1) == facts["old_epoch"] and
+                count("new_epoch", 1) == facts["old_epoch"] + 1 and
+                count("discarded_bytes") == facts["old_bytes"] and
+                count("old_callbacks_pending") == 0, "RX epoch not retired")
+        facts["new_epoch"] = event["new_epoch"]
+    elif name == "fresh_rx":
+        require(count("epoch", 1) == facts["new_epoch"] and
+                count("old_bytes_delivered") == 0, "old RX leaked into new epoch")
+
+
 def validate(trace: dict[str, Any], commit: str) -> dict[str, Any]:
     """Check normalized, independently captured events against the contract."""
     exact_keys(trace, {
@@ -97,24 +189,27 @@ def validate(trace: dict[str, Any], commit: str) -> dict[str, Any]:
         require(DIGEST.fullmatch(string(trace[field], field)) is not None, field)
     actuator = string(trace["actuator"], "actuator")
     require(actuator in {"reset", "enable", "power"}, "invalid actuator")
-    require(case == "HIL-01" or ACTUATORS.get(case) == actuator,
+    require(case not in ACTUATORS or ACTUATORS[case] == actuator,
             "wrong actuator for case")
     hold = integer(trace["hold_us"], 1, MAX_TIME, "invalid hold")
     settle = integer(trace["settle_us"], 0, MAX_TIME, "invalid settle")
     require(actuator != "power" or settle > 0, "power settle required")
     deadline = integer(trace["deadline_us"], 1, MAX_TIME, "invalid deadline")
     events = trace["events"]
-    require(isinstance(events, list) and len(events) == len(EVENTS),
+    expected_events = sequence(case)
+    require(isinstance(events, list) and len(events) == len(expected_events),
             "incomplete or excess event sequence")
+    facts: dict[str, Any] = {}
     times: dict[str, int] = {}
     previous = -1
     old_session = -1
-    for name, event in zip(EVENTS, events):
+    for name, event in zip(expected_events, events):
         keys = {"kind", "t_us", "session"}
         if name in {"at_tx", "gmr_tx", "at_ok"}:
             keys.add("wire_hex")
         if name == "gmr_ok":
             keys.add("identity_sha256")
+        keys.update(FAULT_FIELDS.get(name, set()))
         exact_keys(event, keys, f"event fields: {name}")
         require(event["kind"] == name, f"expected event: {name}")
         time = integer(event["t_us"], 0, MAX_TIME, "invalid timestamp")
@@ -135,6 +230,8 @@ def validate(trace: dict[str, Any], commit: str) -> dict[str, Any]:
                 "at_ok": "4f4b0d0a",
             }[name]
             require(event["wire_hex"] == expected, f"unexpected wire: {name}")
+        if name in FAULT_FIELDS:
+            validate_fault(case, name, event, facts)
         if name == "gmr_ok":
             require(DIGEST.fullmatch(string(event["identity_sha256"],
                                             "identity digest")) is not None,
@@ -156,6 +253,7 @@ def validate(trace: dict[str, Any], commit: str) -> dict[str, Any]:
         "settle_observed_us": times["boot_qualified"] - times["released"],
         "old_session": old_session,
         "new_session": old_session + 1,
+        "fault_evidence": facts,
     }
 
 
