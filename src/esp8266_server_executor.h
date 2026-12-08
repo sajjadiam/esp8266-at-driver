@@ -8,7 +8,7 @@
 
 #if ESP8266_ENABLE_TCP_SERVER
 /* Process owns all child commands after this admission. Serialized owner only.
- * Parent ID is reserved in server_result at admission. Runtime capability remains reserved.
+ * Parent ID is reserved in server_result at admission. Public wrappers enforce runtime opt-in.
  */
 esp8266_status_t esp8266_server_execute_start(
     esp8266_handle_t *h, const esp8266_server_config_t *config,

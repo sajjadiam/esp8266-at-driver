@@ -262,6 +262,113 @@ for cc in gcc clang; do
         fi
     done
 done
+# TCP server must work without CUSTOM_AT and with either stream storage
+# implementation independently. Use the actual public-init fixture.
+for cc in gcc clang; do
+    for mode in server_linear server_ring server_typed_linear server_typed_ring; do
+        defs='-DESP8266_ENABLE_TCP_SERVER=1'
+        case "$mode" in
+            server_linear|server_typed_linear)
+                defs="$defs -DESP8266_ENABLE_RX_LINEAR_BUFFER=1 -DESP8266_ENABLE_RX_RING_BUFFER=0" ;;
+            server_ring|server_typed_ring)
+                defs="$defs -DESP8266_ENABLE_RX_LINEAR_BUFFER=0 -DESP8266_ENABLE_RX_RING_BUFFER=1" ;;
+        esac
+        case "$mode" in
+            server_typed_*) defs="$defs -DESP8266_ENABLE_CUSTOM_AT=0" ;;
+        esac
+        build_core
+        for test in init bootstrap_process server_deadline server_plan server_links server_state server_executor; do
+            printf '%s %s %s: ' "$cc" "$mode" "$test"
+            "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" "tests/host/test_$test.c" -o "$build/test"
+            "$build/test"
+        done
+        nm --defined-only "$build/esp8266.o" > "$build/server-symbols"
+        for api in start stop cancel take_result get_state; do
+            grep -Eq "[[:space:]]T[[:space:]]esp8266_server_$api$" "$build/server-symbols"
+        done
+        case "$mode" in
+            server_typed_*)
+                if grep -Eq '[[:space:]]T[[:space:]]esp8266_submit
+for cc in gcc clang; do
+    for mode in event_only event_default; do
+        case "$mode" in
+            event_only) defs="$minimal -DESP8266_ENABLE_EVENT_QUEUE=1" ;;
+            event_default) defs='-DESP8266_ENABLE_EVENT_QUEUE=1' ;;
+        esac
+        build_core
+        printf '%s %s take_event: ' "$cc" "$mode"
+        "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_take_event.c -o "$build/test"
+        "$build/test"
+    done
+    "$cc" $flags -Isrc -DESP8266_ENABLE_EVENT_QUEUE=0 -c src/esp8266.c -o "$build/off.o"
+    "$cc" $flags -Isrc -DESP8266_ENABLE_EVENT_QUEUE=1 -c src/esp8266.c -o "$build/on.o"
+    if nm "$build/off.o" | grep -Eq 'esp8266_(take_event|event_queue_valid)$'; then
+        echo "Unexpected event consumer symbol in disabled build" >&2
+        exit 1
+    fi
+    nm "$build/on.o" | grep -Eq '[[:space:]]T[[:space:]]esp8266_take_event$'
+    printf '%s event consumer symbols: PASS (off/on)\n' "$cc"
+done
+for target in 'arm-none-eabi -mcpu=cortex-m0plus -mthumb' 'riscv32-none-elf -march=rv32imac' 'avr -mmcu=atmega328p'; do
+    for mode in minimal full; do
+        if [ "$mode" = minimal ]; then defs=$minimal; else defs=$full; fi
+        printf 'Clang %s %s: ' "$target" "$mode"
+        clang --target=$target $flags $defs -ffreestanding -fsyntax-only -Isrc src/esp8266.c src/esp8266_parser.c src/esp8266_io.c src/esp8266_response.c src/esp8266_transaction.c
+        printf 'PASS (syntax only)\n'
+    done
+done
+# Snapshot-only builds for independent observed Wi-Fi and transport domains.
+for cc in gcc clang; do
+    for mode in wifi_only network_only; do
+        case "$mode" in
+            wifi_only) defs='-DESP8266_ENABLE_TCP=0' ;;
+            network_only) defs='-DESP8266_ENABLE_WIFI=0' ;;
+        esac
+        build_core
+        printf '%s %s snapshot: ' "$cc" "$mode"
+        "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_get_snapshot.c -o "$build/test"
+        "$build/test"
+    done
+done
+# Statistics independently of network and other optional features.
+for cc in gcc clang; do
+    for mode in stats_only stats_default; do
+        case "$mode" in
+            stats_only) defs="$minimal -DESP8266_ENABLE_STATISTICS=1" ;;
+            stats_default) defs='-DESP8266_ENABLE_STATISTICS=1' ;;
+        esac
+        build_core
+        printf '%s %s get_statistics: ' "$cc" "$mode"
+        "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_get_statistics.c -o "$build/test"
+        "$build/test"
+        printf '%s %s reset_statistics: ' "$cc" "$mode"
+        "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_reset_statistics.c -o "$build/test"
+        "$build/test"
+    done
+    "$cc" $flags -Isrc -DESP8266_ENABLE_STATISTICS=0 -c src/esp8266.c -o "$build/off.o"
+    "$cc" $flags -Isrc -DESP8266_ENABLE_STATISTICS=1 -c src/esp8266.c -o "$build/on.o"
+    if nm "$build/off.o" | grep -Eq 'esp8266_(get_statistics|reset_statistics)$'; then
+        echo "Unexpected statistics getter in disabled build" >&2
+        exit 1
+    fi
+    nm "$build/on.o" | grep -Eq '[[:space:]]T[[:space:]]esp8266_get_statistics$'
+    nm "$build/on.o" | grep -Eq '[[:space:]]T[[:space:]]esp8266_reset_statistics$'
+    printf '%s statistics getter/reset symbols: PASS (off/on)\n' "$cc"
+done
+ "$build/server-symbols"; then
+                    echo "Unexpected raw submit symbol in typed server build" >&2
+                    exit 1
+                fi ;;
+        esac
+    done
+    "$cc" $flags -Isrc -DESP8266_ENABLE_TCP_SERVER=0 -c src/esp8266.c -o "$build/off.o"
+    nm --defined-only "$build/off.o" > "$build/server-symbols"
+    if grep -Eq '[[:space:]][Tt][[:space:]]esp8266_server_' "$build/server-symbols"; then
+        echo "Unexpected server symbol in disabled build" >&2
+        exit 1
+    fi
+    printf '%s server API symbols: PASS (off/on)\n' "$cc"
+done
 # Exercise the queue independently of other optional capabilities and verify removal.
 for cc in gcc clang; do
     for mode in event_only event_default; do

@@ -43,7 +43,7 @@
 #define ESP8266_ENABLE_TCP 1
 #endif
 
-/** @brief Reserved TCP server build switch; no runtime server support yet. */
+/** @brief Optional exclusive normal-mode TCP server; qualified ESP-AT 2.3 only. */
 #ifndef ESP8266_ENABLE_TCP_SERVER
 #define ESP8266_ENABLE_TCP_SERVER 0
 #endif

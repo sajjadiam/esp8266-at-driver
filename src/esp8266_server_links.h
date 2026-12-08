@@ -9,8 +9,8 @@
 #if ESP8266_ENABLE_TCP_SERVER
 
 /* Accepted sockets are usable only after verified setup (or graceful stop).
- * The private listener proof is deliberately distinct from the reserved
- * public software capability. No proof is inferred from the socket role alone.
+ * Listener proof is distinct from the public software capability.
+ * No proof is inferred from the socket role alone.
  */
 static inline bool esp8266_server_socket_ready(
     const esp8266_handle_t *h, const esp8266_connection_t *c)
