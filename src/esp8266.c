@@ -2152,6 +2152,103 @@ esp8266_status_t esp8266_server_execute_cancel(
     return ESP8266_OK;
 }
 
+/* Public wrappers preserve the internal executor's single owner. Runtime
+ * admission is intentionally gated separately from compile-time inclusion.
+ */
+static esp8266_status_t esp8266_server_public_access(const esp8266_handle_t *h)
+{
+    if (!h) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (h->state == ESP8266_STATE_UNINITIALIZED) {
+        return ESP8266_ERROR_NOT_INITIALIZED;
+    }
+    if (!h->port) {
+        return ESP8266_ERROR_INVALID_STATE;
+    }
+    return (h->config.features & ESP8266_FEATURE_TCP_SERVER) ?
+        ESP8266_OK : ESP8266_ERROR_UNSUPPORTED;
+}
+
+esp8266_status_t esp8266_server_start(
+    esp8266_handle_t *h, const esp8266_server_config_t *config,
+    uint16_t timeout_s, uint32_t overall_ms, esp8266_transaction_id_t *id)
+{
+    if (!config || !id) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    const esp8266_status_t access = esp8266_server_public_access(h);
+    if (access != ESP8266_OK) {
+        return access;
+    }
+    const esp8266_status_t status = esp8266_server_execute_start(h, config, timeout_s, overall_ms);
+    if (status == ESP8266_PENDING) {
+        *id = h->server_result.parent_id;
+    }
+    return status;
+}
+
+esp8266_status_t esp8266_server_stop(
+    esp8266_handle_t *h, uint32_t overall_ms, esp8266_transaction_id_t *id)
+{
+    if (!id) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    const esp8266_status_t access = esp8266_server_public_access(h);
+    if (access != ESP8266_OK) {
+        return access;
+    }
+    const esp8266_status_t status = esp8266_server_execute_stop(h, overall_ms);
+    if (status == ESP8266_PENDING) {
+        *id = h->server_result.parent_id;
+    }
+    return status;
+}
+
+esp8266_status_t esp8266_server_cancel(esp8266_handle_t *h, esp8266_transaction_id_t id)
+{
+    if (!id) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    const esp8266_status_t access = esp8266_server_public_access(h);
+    if (access != ESP8266_OK) {
+        return access;
+    }
+    const esp8266_status_t status = esp8266_server_execute_cancel(h, id);
+    return status == ESP8266_OK ? ESP8266_PENDING : status;
+}
+
+esp8266_status_t esp8266_server_take_result(
+    esp8266_handle_t *h, esp8266_server_result_t *result)
+{
+    if (!result) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    const esp8266_status_t access = esp8266_server_public_access(h);
+    return access == ESP8266_OK ? esp8266_server_take_parent_result(h, result) : access;
+}
+
+esp8266_status_t esp8266_server_get_state(
+    const esp8266_handle_t *h, esp8266_server_phase_t *phase)
+{
+    if (!phase) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    const esp8266_status_t access = esp8266_server_public_access(h);
+    if (access != ESP8266_OK) {
+        return access;
+    }
+    const esp8266_server_state_t *s = &h->network.server;
+    if (h->state != ESP8266_STATE_READY || !h->synchronized || h->fault.latched ||
+        !h->session_id || (s->session_id &&
+        (s->session_id != h->session_id || !h->network.table_valid))) {
+        *phase = ESP8266_SERVER_UNKNOWN;
+    } else {
+        *phase = s->session_id ? s->phase : ESP8266_SERVER_IDLE;
+    }
+    return ESP8266_OK;
+}
+
 /* Called only after an empty RX read and successful old-TX retirement. */
 static esp8266_status_t esp8266_server_schedule_child(esp8266_handle_t *h)
 {

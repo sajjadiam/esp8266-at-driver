@@ -1371,15 +1371,15 @@ typedef struct {
     bool timeout_confirmed;
 } esp8266_server_state_t;
 
-/* Private one-result mailbox; survives network/session invalidation. */
+/** @brief Retained server parent result; survives network/session invalidation. */
 typedef struct {
     esp8266_session_id_t session_id;
     esp8266_transaction_id_t parent_id; /**< Consumed on parent admission, never reused. */
     esp8266_transaction_id_t first_child_id; /**< First possible private child ID. */
     esp8266_status_t status;
     esp8266_outcome_t outcome;
-    bool stopping;
-    bool pending;
+    bool stopping; /**< STOP rather than START. */
+    bool pending; /**< Retained terminal record; true on successful take. */
 } esp8266_server_result_t;
 #endif
 /** @brief Private network state. */
@@ -1573,7 +1573,70 @@ typedef struct {
     esp8266_transport_t transport; /**< Server transport. */
 } esp8266_server_config_t;
 
-/* Public API declarations (only APIs 01 through 16 implemented in this increment) */
+/* Public API declarations. */
+#if ESP8266_ENABLE_TCP_SERVER
+/**
+ * @brief Admits exclusive normal-mode TCP listener setup.
+ * @details Requires a qualified empty multi-link active-RX table, prebound
+ *     stream storage and ESP8266_FEATURE_TCP_SERVER. Executes QUERY, LIMIT,
+ *     START and TIMEOUT through process; no UART transmission on admission.
+ *     The overall deadline is non-renewable; timeout_s is the firmware
+ *     idle-connection timeout in seconds (0..7200). No implicit recovery.
+ * @param[out] transaction_id Reserved parent ID, unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an applicable error.
+ * @pre Output storage is writable and disjoint from all driver storage.
+ * @note Serialized owner only; never from an ISR or a driver callback.
+ */
+esp8266_status_t esp8266_server_start(
+    esp8266_handle_t *handle, const esp8266_server_config_t *config,
+    uint16_t timeout_s, uint32_t overall_ms,
+    esp8266_transaction_id_t *transaction_id);
+
+/**
+ * @brief Admits graceful listener deletion without closing accepted sockets.
+ * @details An unread parent result blocks another start or stop. Existing
+ *     accepted identities and buffered RX survive confirmed stop.
+ * @param[out] transaction_id Reserved parent ID, unchanged on rejection.
+ * @return ESP8266_PENDING on admission, or an applicable error.
+ * @pre Output storage is writable and disjoint from all driver storage.
+ * @note Serialized owner only.
+ */
+esp8266_status_t esp8266_server_stop(
+    esp8266_handle_t *handle, uint32_t overall_ms,
+    esp8266_transaction_id_t *transaction_id);
+
+/**
+ * @brief Cancels only the matching active server parent.
+ * @details Cancellation is not rollback. A wire-exposed operation may have
+ *     an UNKNOWN outcome. No private child ID is a valid cancellation target.
+ * @return ESP8266_PENDING for an accepted request, or an applicable error.
+ * @note Serialized owner only.
+ */
+esp8266_status_t esp8266_server_cancel(
+    esp8266_handle_t *handle, esp8266_transaction_id_t transaction_id);
+
+/**
+ * @brief Consumes one retained server parent result, including after recovery.
+ * @details Independent of esp8266_take_result. The result describes the
+ *     original operation, not the current listener. first_child_id is
+ *     diagnostic only. Failure leaves the destination unchanged.
+ * @pre Output storage is writable and disjoint from all driver storage.
+ * @note Serialized owner only; no UART I/O.
+ */
+esp8266_status_t esp8266_server_take_result(
+    esp8266_handle_t *handle, esp8266_server_result_t *result);
+
+/**
+ * @brief Copies the locally observed server lifecycle phase.
+ * @details IDLE means no owned server operation in the current session,
+ *     not proof of remote listener absence. UNKNOWN indicates lost
+ *     synchronization or invalidated owned observations. No UART I/O.
+ * @pre Output storage is writable and disjoint from all driver storage.
+ * @note Serialized owner only; failure leaves the destination unchanged.
+ */
+esp8266_status_t esp8266_server_get_state(
+    const esp8266_handle_t *handle, esp8266_server_phase_t *phase);
+#endif
 /**
  * @brief Initializes software only.
  *

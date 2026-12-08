@@ -538,6 +538,67 @@ static void test_parent_id_limits(void)
     assert(result.parent_id == UINT32_MAX - 1u && result.first_child_id == UINT32_MAX);
 }
 
+static void test_public_api(void)
+{
+    fixture_t f;
+    setup(&f);
+    esp8266_transaction_id_t id = 99u;
+    esp8266_server_phase_t phase = ESP8266_SERVER_STOPPED;
+    esp8266_server_result_t result = {.parent_id = 99u};
+    assert(esp8266_server_start(&f.h, &config, 60u, 500u, &id) == ESP8266_ERROR_UNSUPPORTED);
+    assert(esp8266_server_stop(&f.h, 500u, &id) == ESP8266_ERROR_UNSUPPORTED);
+    assert(esp8266_server_cancel(&f.h, 1u) == ESP8266_ERROR_UNSUPPORTED);
+    assert(esp8266_server_take_result(&f.h, &result) == ESP8266_ERROR_UNSUPPORTED);
+    assert(esp8266_server_get_state(&f.h, &phase) == ESP8266_ERROR_UNSUPPORTED);
+    assert(id == 99u && result.parent_id == 99u && phase == ESP8266_SERVER_STOPPED);
+    assert(f.h.next_transaction_id == 1u && !f.phase);
+
+    /* Synthetic opt-in until runtime configuration validation is enabled. */
+    f.h.config.features |= ESP8266_FEATURE_TCP_SERVER;
+    assert(esp8266_server_start(NULL, &config, 60u, 500u, &id) == ESP8266_ERROR_INVALID_ARG);
+    assert(esp8266_server_start(&f.h, &config, 60u, 0u, &id) == ESP8266_ERROR_INVALID_ARG);
+    assert(esp8266_server_start(&f.h, &config, 60u, 500u, NULL) == ESP8266_ERROR_INVALID_ARG);
+    assert(esp8266_server_get_state(&f.h, &phase) == ESP8266_OK && phase == ESP8266_SERVER_IDLE);
+    assert(esp8266_server_take_result(&f.h, &result) == ESP8266_ERROR_NO_DATA);
+    assert(id == 99u && result.parent_id == 99u);
+    assert(esp8266_server_start(&f.h, &config, 60u, 500u, &id) == ESP8266_PENDING && id == 1u);
+    assert(!f.phase && f.h.next_transaction_id == 2u);
+    esp8266_transaction_id_t rejected = 99u;
+    assert(esp8266_server_start(&f.h, &config, 60u, 500u, &rejected) == ESP8266_ERROR_BUSY);
+    assert(rejected == 99u);
+    assert(esp8266_server_get_state(&f.h, &phase) == ESP8266_OK && phase == ESP8266_SERVER_QUERY);
+    assert(esp8266_server_cancel(&f.h, id + 1u) == ESP8266_ERROR_NO_DATA);
+    assert(esp8266_server_cancel(&f.h, id) == ESP8266_PENDING);
+    assert(esp8266_server_take_result(&f.h, &result) == ESP8266_OK);
+    assert(result.parent_id == id && result.status == ESP8266_ERROR_CANCELED &&
+        result.outcome == ESP8266_OUTCOME_NOT_EXECUTED);
+    assert(esp8266_server_take_result(&f.h, &result) == ESP8266_ERROR_NO_DATA);
+    assert(result.parent_id == id && !f.phase);
+
+    setup(&f);
+    f.h.config.features |= ESP8266_FEATURE_TCP_SERVER;
+    assert(esp8266_server_start(&f.h, &config, 60u, 500u, &id) == ESP8266_PENDING);
+    for (unsigned int i = 0u; i < 400u && f.h.network.server.executor_active; ++i) {
+        step(&f, 4u, 4u);
+    }
+    assert(esp8266_server_get_state(&f.h, &phase) == ESP8266_OK && phase == ESP8266_SERVER_LISTENING);
+    retire(&f);
+    assert(esp8266_server_stop(&f.h, 500u, &rejected) == ESP8266_ERROR_BUSY);
+    assert(rejected == 99u);
+    assert(esp8266_server_take_result(&f.h, &result) == ESP8266_OK && result.parent_id == id);
+    assert(result.status == ESP8266_OK && result.outcome == ESP8266_OUTCOME_SUCCEEDED);
+    f.phase = 7u;
+    assert(esp8266_server_stop(&f.h, 500u, &id) == ESP8266_PENDING && id == 6u);
+    assert(esp8266_server_get_state(&f.h, &phase) == ESP8266_OK && phase == ESP8266_SERVER_STOP);
+    for (unsigned int i = 0u; i < 100u && f.h.network.server.executor_active; ++i) {
+        step(&f, 4u, 4u);
+    }
+    assert(esp8266_server_get_state(&f.h, &phase) == ESP8266_OK && phase == ESP8266_SERVER_STOPPED);
+    assert(esp8266_server_take_result(&f.h, &result) == ESP8266_OK);
+    assert(result.parent_id == id && result.stopping && result.status == ESP8266_OK);
+    assert(f.links[4].state == ESP8266_CONNECTION_OPEN && f.links[4].buffered_rx_bytes == 3u);
+}
+
 static void test_rejections(void)
 {
     fixture_t f;
@@ -584,6 +645,7 @@ int main(void)
     test_parent_result_fault();
     test_parent_result_restart();
     test_parent_id_limits();
+    test_public_api();
     puts("PASS (server READY executor)");
 #else
     puts("PASS (server READY executor excluded)");
