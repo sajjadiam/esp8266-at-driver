@@ -1,0 +1,3 @@
+# ESP-08B1 correction — Shell insertion integrity
+
+CI #97 matrix stopped at run_tests.sh:305 with an unterminated grep pattern in the new server block. The preceding existing configurations completed. Reconstruct the entire script from the verified ESP-08A6D baseline and insert the complete intended server matrix literally; preserve all existing script text. Add an early POSIX shell syntax check to the CI matrix step so malformed scripts fail before compiling unrelated targets. No C production changes or weakened tests. The prepared ESP-08B2 native resource report is included in this fast-forward lineage; measurements and independent server cases require a fresh CI run.

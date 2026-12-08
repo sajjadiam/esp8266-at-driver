@@ -32,4 +32,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Approved lifecycle matrix and freestanding syntax
-        run: ./run_tests.sh
+        run: |
+          sh -n run_tests.sh
+          ./run_tests.sh
