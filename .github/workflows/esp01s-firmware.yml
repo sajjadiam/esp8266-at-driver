@@ -40,8 +40,12 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install pip==24.3.1 setuptools==57.5.0 wheel==0.41.3
-          python -m pip install click==7.1.2 pyserial==3.5 future==0.18.3 cryptography==3.4.8 pyparsing==2.3.1 pyelftools==0.29 PyYAML==6.0.1 xlrd==2.0.1 cmake==3.22.6 ninja==1.11.1.1
+          python -m pip install click==7.1.2 pyserial==3.5 future==0.18.3 cryptography==3.4.8 pyparsing==2.3.1 pyelftools==0.29 PyYAML==6.0.1 xlrd==2.0.1 cmake==3.22.6 cffi==1.17.1 pycparser==2.23
           python -m pip check
+          # Ninja is an executable, not a Python dependency. Use the runner's
+          # native binary instead of the rejected manylinux1 wheel.
+          /usr/bin/ninja --version
+          cmake --version
           python -m pip freeze
           python tools/firmware/esp01s_build.py prepare upstream-at
       - name: Build official ESP-AT sources
@@ -53,6 +57,7 @@ jobs:
           python esp-idf/tools/idf_tools.py --non-interactive install
           eval "$(python esp-idf/tools/idf_tools.py --non-interactive export)"
           xtensa-lx106-elf-gcc --version
+          /usr/bin/ninja --version
           cmake --version
           python build.py build
       - name: Validate and package
