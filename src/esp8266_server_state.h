@@ -213,6 +213,10 @@ static inline void esp8266_server_invalidate(esp8266_server_state_t *s)
 {
     if (s) {
         s->active_id = 0u;
+        if (s->executor_active) {
+            s->executor_status = ESP8266_ERROR_CONNECTION_LOST;
+        }
+        s->executor_active = false;
         s->phase = ESP8266_SERVER_UNKNOWN;
         s->listener = ESP8266_LISTENER_UNKNOWN;
         s->evidence = ESP8266_SERVER_EVIDENCE_INVALID;

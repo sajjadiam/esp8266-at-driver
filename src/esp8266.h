@@ -1225,6 +1225,9 @@ typedef struct {
      */
     bool wire_exposed;
     bool echo_seen; /**< One exact command echo after complete TX. */
+#if ESP8266_ENABLE_TCP_SERVER
+    bool server_child; /**< Internal child; never a public result. */
+#endif
 #if ESP8266_ENABLE_WIFI
     uint8_t wifi_observation; /**< Typed Wi-Fi command kind, zero if none. */
     esp8266_wifi_mode_t wifi_mode; /**< Candidate mode; publish only after terminal OK. */
@@ -1305,6 +1308,19 @@ typedef struct {
 #endif
 } esp8266_wifi_context_t;
 #if ESP8266_ENABLE_TCP_SERVER
+typedef struct {
+    uint8_t data[32];
+    size_t length;
+} esp8266_server_text_t;
+
+typedef struct {
+    esp8266_server_text_t query;
+    esp8266_server_text_t limit;
+    esp8266_server_text_t start;
+    esp8266_server_text_t timeout;
+    esp8266_server_text_t stop;
+} esp8266_server_plan_t;
+
 typedef enum {
     ESP8266_SERVER_IDLE = 0,
     ESP8266_SERVER_QUERY,
@@ -1345,6 +1361,11 @@ typedef struct {
     esp8266_server_evidence_t evidence;
     uint16_t port; /**< Executor-owned immutable local port. */
     uint16_t max_connections; /**< Executor-owned concurrent limit. */
+    esp8266_server_plan_t plan; /**< Immutable preflighted command spans. */
+    esp8266_time_t started_ms; /**< Parent clock origin. */
+    uint32_t interval_ms; /**< Non-renewable parent interval. */
+    esp8266_status_t executor_status; /**< Private setup completion. */
+    bool executor_active; /**< Exclusive setup owner between children. */
     bool inbound_owned;
     bool limit_confirmed;
     bool timeout_confirmed;

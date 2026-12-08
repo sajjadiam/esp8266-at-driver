@@ -8,19 +8,6 @@
 
 #if ESP8266_ENABLE_TCP_SERVER
 
-typedef struct {
-    uint8_t data[32];
-    size_t length;
-} esp8266_server_text_t;
-
-typedef struct {
-    esp8266_server_text_t query;
-    esp8266_server_text_t limit;
-    esp8266_server_text_t start;
-    esp8266_server_text_t timeout;
-    esp8266_server_text_t stop;
-} esp8266_server_plan_t;
-
 /* A uint16_t needs at most five decimal digits. */
 static inline size_t esp8266_server_decimal(uint8_t *dst, uint16_t value)
 {
