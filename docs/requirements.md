@@ -1,6 +1,6 @@
 # Requirements and acceptance criteria
 
-Status: approved ESP-00 baseline, ESP-01 partial implementation. SHALL denotes a project requirement, not a vendor guarantee. The identifiers below are stable traceability groups. See tests/README.md for actual evidence.
+Status: approved ESP-00 baseline; see [current requirements traceability](ESP07C1_TRACEABILITY.md) for implementation and evidence gaps. SHALL denotes a project requirement, not a vendor guarantee. The identifiers below are stable traceability groups. See tests/README.md for actual evidence.
 
 | ID | Requirement | Acceptance evidence |
 | --- | --- | --- |

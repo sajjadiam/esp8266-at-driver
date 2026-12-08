@@ -72,6 +72,7 @@ For a bounded owner-service example see [owner_service.c](examples/owner_service
 - [Verification strategy](tests/README.md)
 - [Resource inventory](docs/ESP07A3_REVIEW.md)
 - [Public API audit](docs/ESP07B1_REVIEW.md)
+- [Requirements traceability and release gates](docs/ESP07C1_TRACEABILITY.md)
 - [Release checklist](docs/RELEASE_CHECKLIST.md)
 - [Changelog](CHANGELOG.md)
 

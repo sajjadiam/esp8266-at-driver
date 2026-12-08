@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Current engineering scope (ESP-03 through ESP-07C1)
+
+- Implemented cooperative transaction/process engine, qualified bootstrap,
+  recovery, profile-gated TCP/TLS client and UDP, typed Wi-Fi and optional
+  IRQ/DMA/physical recovery ports.
+- Added host integration and rearming, fourteen offline HIL evidence
+  validators, native resource inventory, API/link and feature-mask audits,
+  and a bounded owner-service example.
+- Hardened declared span isolation and physical recovery transition gates.
+- Removed unresolved TCP server start/stop declarations and reserved its
+  runtime capability; inbound server lifecycle remains unimplemented.
+- Refreshed command coverage and requirements traceability. The original
+  R13 scope remains open; no real HIL, target resource qualification or
+  production release is claimed.
+- No release tag or version publication. Historical incremental notes below
+  describe their original baseline rather than current implementation.
+
+### Historical development increments
+
 - ESP-00: proposed requirements, architecture, port/API contracts, initial documentation-based firmware matrix and verification plan.
 - ESP-00 architecture approved by owner on 2026-12-05.
 - ESP-01: C11 typed instance, mandatory/optional port, capability and config validation, wrap-safe time helpers, bounded status-only fault polling, optional diagnostics, mock tests and CMake/CI.
