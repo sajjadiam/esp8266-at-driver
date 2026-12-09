@@ -2387,6 +2387,9 @@ esp8266_status_t esp8266_set_connection_mode(
  * @brief Requests stream transmission.
  *
  * @details SEND OK is not remote delivery; no ambiguous replay.
+ *     BUSY may indicate a temporary RX boundary, pending operation/result or
+ *     supported TX retirement. Continue process and retry only unadmitted requests.
+ *     Lost framing, invalid session and stale connection are not made retryable.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] connection Current identity from the same instance and initialization.
  * @param[in] request Payload and ownership policy.
@@ -2444,6 +2447,8 @@ esp8266_status_t esp8266_pull_rx(esp8266_handle_t *handle,
  *     to attest UDP datagram semantics, current active RX and an open UDP identity.
  *     Nonzero payload within the profile limit; one CIPSEND, no segmentation or replay.
  *     SEND OK confirms firmware acceptance, not delivery to the peer.
+ *     BUSY may indicate a temporary RX boundary, pending operation/result or
+ *     supported TX retirement. Continue process; retry only unadmitted requests.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] connection Current identity from the same instance and initialization.
  * @param[in] request UDP payload and destination.

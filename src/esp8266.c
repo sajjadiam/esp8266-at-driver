@@ -3609,6 +3609,36 @@ esp8266_status_t esp8266_set_receive_mode(
 
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
 /* Typed stream and datagram paths share admission, never destination override syntax. */
+/* Typed send has already qualified the live session and socket. Distinguish
+ * a drainable boundary from lost framing or an unretirable TX epoch.
+ * Do not change the stricter admission predicate used by other operations. */
+static bool esp8266_send_boundary_busy(const esp8266_handle_t *h)
+{
+    const esp8266_parser_context_t *p = &h->parser;
+    if (p->chunk_offset > p->chunk_length ||
+        p->chunk_length > h->config.workspace.rx_chunk.capacity ||
+        p->line_length > h->config.workspace.line.capacity ||
+        (h->tx_quiescence_required &&
+         (!(h->port->capabilities & ESP8266_HW_TX_QUIESCENCE) ||
+          !h->port->optional.query_tx_idle))) {
+        return false;
+    }
+    switch (p->state) {
+    case ESP8266_PARSER_TEXT:
+        return !p->frame_remaining && !p->frame_deadline_valid && !p->header_quoted &&
+            (p->line_length || p->cr_pending || p->chunk_offset != p->chunk_length ||
+             h->tx_quiescence_required);
+    case ESP8266_PARSER_HEADER:
+        return p->frame_deadline_valid && !p->frame_remaining && !p->cr_pending;
+    case ESP8266_PARSER_BINARY:
+    case ESP8266_PARSER_DISCARD_BINARY:
+        return p->frame_deadline_valid && p->frame_remaining &&
+            p->frame_remaining <= p->frame_length && !p->cr_pending && !p->header_quoted;
+    default:
+        return false;
+    }
+}
+
 static esp8266_status_t esp8266_net_send(
     esp8266_handle_t *h, const esp8266_connection_handle_t *connection,
     const esp8266_send_request_t *request, esp8266_transaction_id_t *id, bool datagram)
@@ -3645,7 +3675,8 @@ static esp8266_status_t esp8266_net_send(
 #endif
     esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false, accepted_socket);
     if (status != ESP8266_OK) {
-        return status;
+        return status == ESP8266_ERROR_INVALID_STATE && esp8266_send_boundary_busy(h) ?
+            ESP8266_ERROR_BUSY : status;
     }
     uint32_t length;
     status = esp8266_submit_payload(h, &cmd, &length);

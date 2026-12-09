@@ -163,8 +163,15 @@ if (esp8266_get_connection_at(driver, slot, &peer) == ESP8266_OK &&
 ```
 
 For send, retain borrowed payload storage until the matching normal
-terminal result, including after a fault. A send admission may be BUSY;
-do not overwrite or discard queued application data on rejection.
+terminal result, including after a fault. A typed send may return BUSY
+while process drains a partial text/IPD frame, retires supported TX or
+waits for the previous operation/result. No ID is allocated and no payload
+is retained on rejection; keep queued data and retry only after bounded
+process service and result consumption. INVALID_STATE and CONNECTION_LOST
+are not temporary admission hints. Do not inspect private parser fields.
+Continuous RX can defer TX: admission does not guarantee fairness or a
+maximum wait under an unbounded incoming stream. Apply application flow
+control and bounded queue/backpressure policies; do not spin on BUSY.
 SEND OK is firmware confirmation, not remote application delivery.
 
 ## Graceful stop

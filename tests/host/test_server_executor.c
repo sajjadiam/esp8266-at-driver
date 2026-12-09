@@ -414,6 +414,41 @@ static void test_hardware_echo_receipt(void)
     }
 }
 
+/* Reproduce a public read while the active IPD frame is still incomplete.
+ * Admission may be retried after process drains the frame, never mid-frame. */
+static void test_partial_rx_send_admission(void)
+{
+    fixture_t f;
+    setup_listener(&f);
+    const esp8266_connection_handle_t peer = f.links[4].handle;
+    uint8_t bytes[16];
+    esp8266_buffer_t dest = {bytes, sizeof(bytes)};
+    size_t count = 0u;
+    assert(esp8266_read(&f.h, &peer, &dest, &count) == ESP8266_OK && count == 3u);
+    f.incoming = "+IPD,4,10:1234567890";
+    for (unsigned int i = 0u; i < 32u && f.links[4].buffered_rx_bytes == 0u; ++i) {
+        step(&f, 1u, 4u);
+    }
+    assert(f.h.parser.state == ESP8266_PARSER_BINARY && f.h.parser.frame_remaining == 9u);
+    assert(esp8266_read(&f.h, &peer, &dest, &count) == ESP8266_OK);
+    assert(count == 1u && bytes[0] == (uint8_t)'1');
+    const esp8266_send_request_t request = {
+        .payload = {(const uint8_t *)"xyz", 3u}, .tx_mode = ESP8266_TX_BORROWED
+    };
+    esp8266_transaction_id_t id = 99u;
+    const esp8266_transaction_id_t next = f.h.next_transaction_id;
+    assert(esp8266_send(&f.h, &peer, &request, &id) == ESP8266_ERROR_BUSY);
+    assert(id == 99u && f.h.next_transaction_id == next && f.phase == 4u);
+    assert(f.h.terminal.state == ESP8266_MAILBOX_EMPTY && f.h.synchronized);
+    for (unsigned int i = 0u; i < 32u && f.h.parser.state != ESP8266_PARSER_TEXT; ++i) {
+        step(&f, 1u, 4u);
+    }
+    assert(esp8266_read(&f.h, &peer, &dest, &count) == ESP8266_OK);
+    assert(count == 9u && !memcmp(bytes, "234567890", 9u));
+    assert(esp8266_send(&f.h, &peer, &request, &id) == ESP8266_PENDING && id == next);
+    assert(socket_result(&f, false).status == ESP8266_OK);
+}
+
 static void test_socket_operations(void)
 {
     fixture_t f;
@@ -876,6 +911,7 @@ int main(void)
     test_admission_atomic();
     test_rejections();
     test_socket_operations();
+    test_partial_rx_send_admission();
     test_hardware_echo_receipt();
 #if ESP8266_ENABLE_WIFI_AP
     test_softap_notifications();

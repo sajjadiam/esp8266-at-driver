@@ -432,6 +432,53 @@ static void test_recv_unowned(void)
     }
 }
 
+/* Admission is pure: temporary boundaries leave identity and storage untouched.
+ * Invalid parser/session state must not be disguised as BUSY. */
+static void test_send_admission_boundary(void)
+{
+    for (unsigned int i = 0u; i < 10u; ++i) {
+        fixture_t f;
+        setup_admission(&f, ESP8266_TX_BORROWED, true);
+        assert(esp8266_cancel(&f.h, 1u) == ESP8266_PENDING);
+        esp8266_transaction_result_t result;
+        assert(esp8266_take_result(&f.h, &result) == ESP8266_OK);
+        esp8266_status_t expected = ESP8266_ERROR_BUSY;
+        switch (i) {
+        case 0u: f.h.parser.line_length = 1u; break;
+        case 1u: f.h.parser.cr_pending = true; break;
+        case 2u: f.h.parser.chunk_length = 1u; break;
+        case 3u:
+            f.h.parser.state = ESP8266_PARSER_HEADER;
+            f.h.parser.frame_deadline_valid = true;
+            break;
+        case 4u: f.h.parser.state = ESP8266_PARSER_LOST;
+            expected = ESP8266_ERROR_INVALID_STATE; break;
+        case 5u: f.h.parser.chunk_offset = 1u;
+            expected = ESP8266_ERROR_INVALID_STATE; break;
+        case 6u: f.h.tx_quiescence_required = true;
+            expected = ESP8266_ERROR_INVALID_STATE; break;
+        case 7u: f.h.synchronized = false;
+            expected = ESP8266_ERROR_INVALID_STATE; break;
+        case 8u: f.h.fault.latched = true;
+            expected = ESP8266_ERROR_INVALID_STATE; break;
+        default: f.h.parser.line_length = 1u;
+            ++f.links[0].handle.generation;
+            expected = ESP8266_ERROR_CONNECTION_LOST; break;
+        }
+        esp8266_connection_handle_t peer = f.links[0].handle;
+        if (i == 9u) {
+            --peer.generation;
+        }
+        const esp8266_send_request_t request = {
+            .payload = {f.borrowed, sizeof(payload)}, .tx_mode = ESP8266_TX_BORROWED
+        };
+        esp8266_transaction_id_t id = 99u;
+        assert(esp8266_send(&f.h, &peer, &request, &id) == expected);
+        assert(id == 99u && f.h.next_transaction_id == 2u && !f.calls);
+        assert(f.h.terminal.state == ESP8266_MAILBOX_EMPTY);
+    }
+}
+
 static void test_rejections(void)
 {
     for (unsigned int i = 0u; i < 10u; ++i) {
@@ -560,6 +607,7 @@ int main(void)
     test_recv_contract();
     test_recv_executor_faults();
     test_recv_unowned();
+    test_send_admission_boundary();
     test_rejections();
     test_target_resolution();
     test_payload_guards();
