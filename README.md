@@ -904,7 +904,72 @@ the clock observes pre-admission state, stale progress is reset at
 commit, and invalid timeout rejection leaves fixture bytes and IDs
 unchanged for both mode setters, send and disconnect. Existing
 lifecycle, raw, typed Wi-Fi, passive and server-child tests retained.
-No full CI, target execution, WCET or stack high-water claim.
+Host CI [48288519349](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48288519349)
+and ARM CI [48288519444](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48288519444)
+passed for c433f67. Low-memory Flash 35320 -> 35388 B GC and
+33992 -> 34064 B GC+LTO; static RAM remains 4096 B. GCC ARM single
+frames: process 288 -> 224 B, disconnect 272 -> 208 B, send 256 ->
+192 B, net_set_mode 240 -> 176 B. No target execution or WCET claim.
+
+#### Direct core stack-chain inventory (P3-04)
+
+Use the compiler-generated optimized Cortex-M0+ Thumb assembly and
+its matching stack-usage records, not a source-level call graph:
+
+```sh
+python3 tools/resources/stack_chain_report.py --preset softap_server_low_memory
+```
+
+The inventory uses Clang, -Os, freestanding, function/data sections
+and no LTO. It includes the five core translation units and the
+existing target_report public API roots, not all application paths.
+It matches every emitted function to a static frame, checks for
+recursive direct calls and reports the longest sum of frames in the
+extracted direct-call graph. Tail branches are charged as ordinary
+calls; mutually exclusive paths are not pruned. External runtime
+helpers and indirect branch sites are reported separately, not
+assigned zero-stack guarantees. This is a conservative graph metric
+for recognized direct calls, not a certified firmware stack bound.
+
+Clang 17, identical low-memory switches and roots, P3-02 -> P3-03:
+
+| API root | Direct core frame sum (B) before -> after |
+| --- | ---: |
+| wifi_configure_ap | 844 -> 780 |
+| process | 600 -> 600 |
+| server_start | 540 -> 540 |
+| send | 564 -> 500 |
+| disconnect | 412 -> 348 |
+| set_receive_mode | 372 -> 300 |
+
+The longest low-memory path is wifi_configure_ap -> wifi_admit ->
+submit_prepare -> net_form -> submit_rule_valid -> build_rule
+(288 + 224 + 128 + 64 + 32 + 44 = 780 B).
+The process path peaks at 600 B in the direct graph through READY,
+URC dispatch and shared server RX reuse. It reaches 13 functions
+containing indirect branch sites; callbacks and EABI helper frames
+must be budgeted separately. Standard SoftAP and full-switch direct
+graph maxima are 752 and 820 B, respectively. All three native-hosted
+ARM cross-compilation inventory runs and three synthetic graph tests
+pass (165/167/224 emitted functions and 30/30/54 selected roots).
+The tested core source subtree matches c433f67.
+
+For hardware qualification, account for the actual linked toolchain,
+application call chain, UART/backend callbacks, runtime helpers and
+interrupt/RTOS exception stack; measure stack high-water under
+worst-case exercised workloads with the product linker layout. Do
+not use these figures alone to set a minimum stack allocation. LTO
+and alternate compilers require separate evidence. No core, public
+layout or new build switch change. Full CI for P3-04 pending.
+
+#### Remaining optimization scope
+
+P4-01: final linked hotspot review; only small, measured changes that
+preserve existing semantics and configuration contracts.
+P4-02: freeze configuration, final regression and user documentation.
+Then stop optimization and qualify the library on the actual hardware;
+no new feature work before receiving HIL evidence. The 10-15 KiB
+driver/adapter target has not been achieved by this incremental work.
 
 | Priority | Candidate change | Required behavior |
 | --- | --- | --- |

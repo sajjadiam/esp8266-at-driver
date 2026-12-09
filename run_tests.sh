@@ -10,6 +10,9 @@ PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/resource_report.py
 # Optional ports must not enter an unreferenced linked image.
 PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/port_link_audit.py --cc gcc
 PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/port_link_audit.py --cc clang
+# Cortex-M0+ non-LTO direct core call chains, not a firmware stack bound.
+PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/test_stack_chain_report.py
+PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/stack_chain_report.py --preset softap_server_low_memory
 # Public API declaration, symbol and link audit.
 PYTHONDONTWRITEBYTECODE=1 python3 tools/api/test_api_audit.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/api/api_audit.py --root .
