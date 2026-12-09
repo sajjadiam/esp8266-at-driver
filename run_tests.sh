@@ -7,6 +7,9 @@ PYTHONDONTWRITEBYTECODE=1 python3 tools/hil/test_hil_check.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/test_resource_report.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/test_target_report.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/resource_report.py
+# Optional ports must not enter an unreferenced linked image.
+PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/port_link_audit.py --cc gcc
+PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/port_link_audit.py --cc clang
 # Public API declaration, symbol and link audit.
 PYTHONDONTWRITEBYTECODE=1 python3 tools/api/test_api_audit.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/api/api_audit.py --root .
@@ -555,4 +558,15 @@ for cc in gcc clang; do
         exit 1
     fi
     grep -q 'ESP8266_ENABLE_COMPACT_PROFILE_RULES must be 0 or 1' "$build/invalid-switch"
+done
+
+# Logging must also work independently of statistics and event notifications.
+for cc in gcc clang; do
+    defs='-DESP8266_ENABLE_LOGGING=1 -DESP8266_ENABLE_STATISTICS=0 -DESP8266_ENABLE_EVENT_QUEUE=0'
+    build_core
+    for test in start recover submit cancel terminal get_fault; do
+        printf '%s logging_only %s: ' "$cc" "$test"
+        "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" "tests/host/test_$test.c" -o "$build/test"
+        "$build/test"
+    done
 done

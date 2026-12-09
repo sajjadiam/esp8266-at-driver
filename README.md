@@ -778,8 +778,42 @@ low-memory, Wi-Fi base without either interface. Added cross-interface
 IPv4/MAC rejection cases exercise existing RX/TX budget partitions.
 Object string checks verify disabled stems/prefixes in typed-only
 builds, including typed STA with default table on. CI adds these
-checks to its existing configurations. Full host/ARM CI pending;
-no HIL or runtime WCET claim.
+checks to its existing configurations. Host CI
+[48280798631](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48280798631)
+and ARM CI [48280798895](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48280798895)
+passed for bde2a58. Low-memory Flash is 35380 B GC / 34060 B GC+LTO,
+static RAM 4096 B. No HIL or runtime WCET claim.
+
+#### Port and diagnostic isolation (P3-01)
+
+No additional core switch is needed. Use the optional static port
+archive or selective source list; direct object linking without GC
+retains unused adapter code. IRQ and DMA depend on the buffered engine;
+recovery decoration is independent.
+
+The new tools/resources/port_link_audit.py verifies actual linked
+symbols and GNU size totals for GCC and Clang, with five independent
+diagnostic configurations per compiler and positive adapter controls.
+Native x86-64 -Os with function/data sections: unused archive with or
+without GC and unused direct objects with GC add zero text/data/BSS.
+Without GC direct port objects add 8275/6879 B text (GCC/Clang).
+
+| Diagnostics | GCC text increment (B) | Clang text increment (B) | Native handle increment (B) |
+| --- | ---: | ---: | ---: |
+| Statistics | 604 | 571 | 8 |
+| Logging | 570 | 573 | 24 |
+| Event queue | 1287 | 1378 | 48 |
+| All | 2287 | 2249 | 80 |
+
+Baseline linked text 53179/52291 B (GCC/Clang); native handle 1176 B.
+Caller-owned adapter storage, counters, event records, callback code and
+actual product profile are excluded. Largest compiled core frame in
+the off inventory: server_execute_start, 560 B GCC (dynamic,bounded)
+and 488 B Clang (static). Not a call-chain or target high-water bound.
+Focused strict C11 ASan/UBSan diagnostics: 90 executable runs across
+both compilers including conditional skips. Source and port subtree
+hashes match bde2a58. CI adds both link audits and logging-only checks.
+No core/API change; full CI for P3-01 pending.
 
 | Priority | Candidate change | Required behavior |
 | --- | --- | --- |
