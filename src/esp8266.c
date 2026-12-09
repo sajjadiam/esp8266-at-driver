@@ -2474,10 +2474,11 @@ static esp8266_status_t esp8266_wifi_admit(
     while (text[n]) {
         ++n;
     }
-    const esp8266_command_t cmd = {
-        .command = {(const uint8_t *)text, n}, .effects = effects
+    esp8266_admission_t next = {
+        .command = {.command = {(const uint8_t *)text, n}, .effects = effects},
+        .wifi_observation = observation, .wifi_mode = mode
     };
-    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false, false);
+    esp8266_status_t status = esp8266_submit_validate(h, &next.command, id, false, false);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -2562,13 +2563,10 @@ static esp8266_status_t esp8266_wifi_admit(
         command == ESP8266_CMD_CIPAPMAC ? "AT+CIPAPMAC" :
 #endif
         command == ESP8266_CMD_CWMODE ? "AT+CWMODE" : NULL;
-    if (!stem || !esp8266_submit_rule_valid(h, &cmd, &rule, stem)) {
+    if (!stem || !esp8266_submit_rule_valid(h, &next.command, &rule, stem)) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
-    esp8266_admission_t next = {
-        .wifi_observation = observation, .wifi_mode = mode
-    };
-    status = esp8266_submit_prepare(h, &cmd, &next, false);
+    status = esp8266_submit_prepare(h, &next.command, &next, false);
     return status == ESP8266_OK ? esp8266_submit_admit(h, &next, id) : status;
 }
 

@@ -962,10 +962,54 @@ not use these figures alone to set a minimum stack allocation. LTO
 and alternate compilers require separate evidence. No core, public
 layout or new build switch change. Full CI for P3-04 pending.
 
+#### Final hotspot review (P4-01)
+
+Limit the final core change to the measured largest direct stack path:
+Wi-Fi admission. Reuse the embedded command in its private admission
+descriptor instead of keeping a second command descriptor live. The
+existing prepare function supports exact self-assignment of that
+command; validation, timeout resolution, clock ordering, credential
+erasure, publication, profile qualification and wire syntax are
+unchanged. No public layout, build switch, persistent RAM or heap
+change. Do not remove bootstrap proof or server qualification to
+reach a size target.
+
+Same Clang 17 Cortex-M0+ non-LTO stack-chain method and roots as
+P3-04. Values are direct graph frame sums, not a firmware bound:
+
+| Configuration | wifi_admit frame (B) | wifi_configure_ap chain (B) | Largest root chain (B) |
+| --- | ---: | ---: | ---: |
+| Low-memory | 224 -> 168 | 780 -> 724 | 780 -> 724 |
+| SoftAP server | 224 -> 168 | 752 -> 696 | 752 -> 696 |
+| Full switches | 256 -> 192 | 820 -> 756 | 820 -> 792 |
+
+No selected root chain increased. Full switches now peak at process
+(792 B), which is unchanged; low-memory process stays 600 B. The
+direct graph retains mutually exclusive branches and omits callback,
+runtime and exception stack as documented above.
+
+Matched -Os freestanding sectioned esp8266.c objects, GNU size text
+column before -> after, low-memory: GCC 14.2 native 44315 -> 44295 B,
+Clang 17 native 44735 -> 44702 B, Clang Cortex-M0+ 34849 -> 34841 B.
+Data/BSS unchanged. Standard SoftAP and full-switch controls also
+show small object text reductions in all three compiler/target
+combinations. These are object sizes, not linked ARM GCC Flash.
+
+Strict C11 ASan/UBSan focused matrix: 126 executable runs across six
+configurations per compiler (conditional exclusions/skips included).
+New AP rejection checks compare the complete fixture, ID and input
+password for invalid timeout and insufficient command capacity.
+Existing successful and failed wire cases and lifecycle tests pass.
+Three stack graph inventories and three graph unit tests pass.
+P3-04 and P4-01 full CI not yet confirmed at the time of writing.
+End hotspot modifications here; no speculative structural redesign.
+Proceed only to final regression, configuration/documentation freeze
+and hardware handoff in P4-02.
+
 #### Remaining optimization scope
 
-P4-01: final linked hotspot review; only small, measured changes that
-preserve existing semantics and configuration contracts.
+P4-01: completed final hotspot review and bounded Wi-Fi admission change;
+full CI pending.
 P4-02: freeze configuration, final regression and user documentation.
 Then stop optimization and qualify the library on the actual hardware;
 no new feature work before receiving HIL evidence. The 10-15 KiB

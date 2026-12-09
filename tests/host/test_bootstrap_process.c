@@ -1488,6 +1488,25 @@ static void wifi_ap_case(fixture_t *f, size_t rx, size_t tx)
             (i == 8u ? ESP8266_ERROR_UNSUPPORTED : ESP8266_ERROR_INVALID_ARG) && id == 99u);
     }
     assert(f->tx_calls == before);
+    /* The shared admission descriptor must not expose credentials or
+     * mutate the instance when timeout or storage validation fails late. */
+    const uint32_t tx_ms = f->h.config.timeouts.tx_ms;
+    f->h.config.timeouts.tx_ms = 0u;
+    uint8_t snapshot[sizeof(*f)];
+    memcpy(snapshot, f, sizeof(*f));
+    assert(esp8266_wifi_configure_ap(&f->h, &config, &id) ==
+        ESP8266_ERROR_INVALID_ARG && id == 99u);
+    assert(!memcmp(snapshot, f, sizeof(*f)));
+    assert(!memcmp(password, "12345678", sizeof(password)));
+    f->h.config.timeouts.tx_ms = tx_ms;
+    const size_t capacity = f->h.config.workspace.command.capacity;
+    f->h.config.workspace.command.capacity = 16u;
+    memcpy(snapshot, f, sizeof(*f));
+    assert(esp8266_wifi_configure_ap(&f->h, &config, &id) ==
+        ESP8266_ERROR_BUFFER_OVERFLOW && id == 99u);
+    assert(!memcmp(snapshot, f, sizeof(*f)));
+    assert(!memcmp(password, "12345678", sizeof(password)));
+    f->h.config.workspace.command.capacity = capacity;
     const char *wire = "AT+CWSAP=\"a\\,b\\\"c\\\\d\",\"12345678\",11,3,10,1\r\n";
     wifi_wire(f, wire, "ERROR\r\n");
     assert(esp8266_wifi_configure_ap(&f->h, &config, &id) == ESP8266_PENDING);
