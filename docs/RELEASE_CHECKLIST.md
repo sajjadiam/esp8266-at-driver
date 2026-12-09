@@ -20,7 +20,13 @@ not certify a new commit.
 - [ ] Verify all documentation and examples against the exact candidate.
 - [ ] Explicit owner release approval, source archive checksum and version/tag decision.
 
-Latest confirmed host baseline: c984870240a393e6cce34bb5652b7cec511bb042
+P4-02 handoff: the selected core candidate is `9261ee34d175314ad2972d6a3d6ef17b07ae03dd`.
+See [hardware handoff](HARDWARE_HANDOFF.md) for candidate workflow links,
+known hardware blocker and ordered test plan. Candidate CI was still
+running at documentation freeze; verify the exact checkout before
+qualification. No hardware or release gates are closed here.
+
+Historical confirmed host baseline: c984870240a393e6cce34bb5652b7cec511bb042
 ([CI #100](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48025905634)).
 See [exact-checkout evidence](ESP08B5_REGRESSION.md). The candidate-specific
 checkboxes remain open until a final candidate is selected and its own CI

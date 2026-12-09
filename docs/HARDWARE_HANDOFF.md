@@ -1,0 +1,162 @@
+# Hardware qualification handoff (P4-02)
+
+Status: optimization frozen on 2026-12-09; pre-release engineering
+candidate, not hardware-qualified. Core candidate:
+[9261ee34d175314ad2972d6a3d6ef17b07ae03dd](https://github.com/sajjadiam/esp8266-at-driver/commit/9261ee34d175314ad2972d6a3d6ef17b07ae03dd).
+P4-02 is documentation-only. Use an exact checkout and record its SHA.
+Do not start new optimization work or change the external Motor Driver
+repository as part of this freeze. Hardware evidence may identify
+specific defects requiring a later corrective change.
+
+## Software evidence and remaining gates
+
+| Evidence | Status at documentation freeze |
+| --- | --- |
+| P3-02 host / ARM | [PASS](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48286124754) / [PASS](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48286124795) |
+| P3-03 host / ARM | [PASS](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48288519349) / [PASS](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48288519444) |
+| P3-04 host / ARM | [PASS](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48290634959) / [PASS](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48290634936) |
+| P4-01 candidate host / ARM | [Pending](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48291628308) / [Pending](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48291628204) |
+| Actual board TCP connection, binary traffic | Open; previous protocol fault |
+| Product Flash/RAM, stack high-water, service latency | Open |
+| Production release / tag | Not authorized |
+
+Check current workflow conclusions for the exact checkout before
+declaring software qualification complete. Do not treat successful
+older CI as a substitute. The [release checklist](RELEASE_CHECKLIST.md)
+remains authoritative for the release gates.
+
+## Build configurations
+
+Use [the configuration header](../src/esp8266_config.h) as the single
+source of defaults. No new preset macro or ABI is imposed. Apply all
+numeric definitions to core, ports and consumer translation units
+and clean-rebuild when changing any. Do not define derived NETWORK.
+Use the explicit [minimal typed SoftAP server configuration](../README.md#minimal-typed-softap-server-configuration)
+as the base for both hardware test variants.
+
+| Switch suffix (ESP8266_ENABLE_) | A: per-slot control | B: low memory |
+| --- | ---: | ---: |
+| WIFI, WIFI_AP, TCP, TCP_SERVER | 1 | 1 |
+| RX_LINEAR_BUFFER, PROFILE_ESP_AT_2_3 | 1 | 1 |
+| SERVER_SHARED_RX | 0 | 1 |
+| COMPACT_PROFILE_RULES | 0 | 1 |
+| SOFTWARE_RESET, POWER_CYCLE | 1 | 0 |
+| TCP_CLIENT, WIFI_STA, WIFI_SCAN, UDP, TLS, PASSIVE_RX | 0 | 0 |
+| CUSTOM_AT, DEFAULT_COMMAND_TABLE, RX_RING_BUFFER | 0 | 0 |
+| STATISTICS, LOGGING, EVENT_QUEUE, AUTO_RECOVERY | 0 | 0 |
+
+All other optional ENABLE switches are 0, as in the explicit base.
+Diagnostic builds may enable only required diagnostics, with a clean
+rebuild and separate resource accounting. Runtime feature mask must
+match compiled and needed features; it does not enable excluded code.
+Supply actual qualified profile identity, limits, capabilities, stems
+and rules, not the six-form synthetic benchmark. Variant B requires
+strictly sorted sparse rules, no duplicate keys or mixed dense/sparse
+representations. See [server guide](TCP_SERVER_GUIDE.md).
+
+For initial board regression use A with five records, five disjoint
+2048-byte payload buffers and five initial RX descriptors. Retain the
+existing board UART adapter and exact firmware. A is a suggested test
+control, not a requirement to use software reset or supply cycling.
+Configure only recovery methods supported by the actual hardware and
+profile. Variant B retains five records, one immutable initial RX
+descriptor and one 2048-byte arena. Set max_connections=1 in both.
+In B, remove software reset and power-cycle methods from runtime
+policy; provide supported RESET or EN recovery and TX/RX retirement.
+Use linear RX first. Shared RX refuses premature reuse with unread
+data; do not reduce buffer capacity before validating traffic and
+service latency. Switch to B only after establishing the control
+behavior; isolate one configuration change at a time if it regresses.
+
+## Resource evidence
+
+ARM GCC Cortex-M0+, -Os, function/data sections and GC+LTO. Values
+are linked fixture section totals, not the MCU application binary.
+
+| Matched fixture | GC Flash (B) | GC+LTO Flash (B) | Static RAM (B) |
+| --- | ---: | ---: | ---: |
+| P0 SoftAP (no profile fixture) | 37708 | 35940 | 12288 |
+| P3-02 SoftAP (no profile fixture) | 35896 | 35004 | 12288 |
+| P3-02 dense six-form control | 38024 | 37132 | 12288 |
+| P3-02 combined low-memory six-form | 35320 | 33992 | 4096 |
+| P3-03 combined low-memory six-form | 35388 | 34064 | 4096 |
+
+Sources: [P0](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48090016858),
+[P3-02](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48286124795),
+[P3-03](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48288519444).
+Compare like profile contents and root sets; do not add independent
+savings or subtract a no-profile fixture from a profile-inclusive
+fixture as if equivalent. P3-02 matched dense vs low-memory saves
+3140 B Flash with LTO (8.46%) and 8192 B illustrative static RAM
+(66.67%). The 10–15 KiB product incremental Flash objective is not
+met by this evidence. Actual adapter, product profile, startup and
+stack are excluded. P4-01 linked measurements remain pending at
+freeze; inspect the candidate ARM run for its actual totals.
+
+P4-01 local Clang Cortex-M0+ non-LTO direct-core graph metric:
+maximum 724 B (low memory), 696 B (standard SoftAP), 792 B (full).
+Low-memory process remains 600 B. These are not minimum stack
+allocations: indirect calls, runtime helpers, ISR/exception stacking,
+application frames and different compiler/LTO behavior must be
+considered. Measure actual high-water under load and allow margin.
+
+## Ordered board regression
+
+Preserve the previous bench identity and port evidence in the
+[README](../README.md#external-hardware-test-evidence--2026-12-08).
+The earlier ESP-01S/STM32G0B1 test reached qualified READY, SoftAP,
+DHCP and ICMP; listener setup completed but later entered a protocol
+fault before an accepted TCP connection. The root cause is unknown.
+Do not reflash or weaken the parser merely to bypass this fault.
+
+1. Record exact driver SHA, compiler/options, all switch values,
+   MCU clock, UART settings, buffer capacities, recovery policy,
+   ESP-AT artifact hash and full GMR identity. Disable motor output
+   during isolated transport commissioning.
+2. Capture raw timestamped TX/RX (including binary bytes and framing)
+   and first-fault evidence from before bootstrap through listener
+   start and attempted client connect. Keep credentials private;
+   redact only share copies, preserving necessary framing evidence.
+3. Verify physical attach, AT/GMR exact match, READY/synchronized,
+   session identity and UART error/overflow counters.
+4. Qualify volatile settings, AP mode, AP configuration, DHCP and
+   actual IPv4 address. Confirm host association, IP/lease and ICMP
+   independently; ICMP success alone does not establish TCP support.
+5. Qualify MUX, active RX, empty census and DINFO_OFF via the typed
+   APIs. Consume each result and observe TX retirement. Start TCP
+   listener on port 502, max_connections=1, idle timeout 60 s.
+   Record the parent result and all child wire responses.
+6. Connect from the host, verify accepted link ID/session/generation,
+   and close. If fault occurs, stop the sequence, preserve first-fault
+   record, transcript and host network observations. Do not blindly
+   replay UNKNOWN results or use the historical LISTENING phase as
+   proof of current listener state.
+7. Once successful, exercise binary echo (including NUL/CR/LF),
+   fragmented/coalesced traffic, partial reads, SEND confirmation,
+   close/reconnect, stale identities, RX overflow and recovery.
+   Test arbitrary observed firmware-assigned link IDs, not just 0.
+8. Repeat for B, specifically unread-old-data/second-open conflicts
+   and safe recovery. Then run sustained traffic, measure maximum
+   service gap, UART errors, RX high-water and stack high-water.
+   Verify loss containment and no unreported data corruption.
+9. Record complete linked MAP/ELF or MAP/AXF and section totals for A
+   and B with the same compiler/linker flags, adapter and product
+   workload. Measure incremental driver plus adapter against the
+   common application baseline. Modbus MBAP and motor safety remain
+   separate application qualification.
+
+Do not mark unexecuted tests PASS. If any gate fails, provide the
+exact transcript and measurements before corrective development.
+
+## Evidence to return
+
+- Exact checkout SHA and firmware GMR/artifact hash.
+- Resolved feature macros, runtime features, build flags and MAP/AXF
+  section accounting; separate library and adapter if possible.
+- First fault status/source/state, session and transaction IDs,
+  parser/transaction state, UART counters and timestamped raw RX/TX.
+- Per-step PASS/FAIL/NOT TESTED, host IP/lease and TCP observations.
+- Actual service budgets/gaps, throughput, stack and RX high-water.
+
+Freeze is not a release claim. No new branch, version or release tag
+is part of this handoff.

@@ -15,8 +15,13 @@
   independent results, inbound socket ownership, graceful stop, public
   cancellation and recovery retention. Qualified host simulation only.
 - Refreshed command coverage and requirements traceability. The original
-  R13 scope remains open; no real HIL, target resource qualification or
-  production release is claimed.
+  R13 scope remains open; no complete HIL, product target resource
+  qualification or production release is claimed.
+- P0–P4-02 optimization freeze: optional client/passive RX/recovery
+  isolation, shared single-client RX arena, compact immutable rules,
+  Wi-Fi resource isolation, port link audit and bounded admission stack
+  reductions. See [hardware handoff](docs/HARDWARE_HANDOFF.md). Partial
+  external board evidence exists, but TCP data path remains unqualified.
 - No release tag or version publication. Historical incremental notes below
   describe their original baseline rather than current implementation.
 

@@ -5,6 +5,14 @@ caller-owned storage and an application-owned UART/timebase. Development
 is on main; this is a pre-release engineering baseline, not a hardware
 qualified release.
 
+**Optimization freeze (P4-02, 2026-12-09):** the agreed incremental
+optimization program is closed to further feature/size work. The core
+candidate is [9261ee3](https://github.com/sajjadiam/esp8266-at-driver/commit/9261ee34d175314ad2972d6a3d6ef17b07ae03dd).
+See [hardware handoff](docs/HARDWARE_HANDOFF.md) for configuration,
+measurement scope, exact candidate CI links and the ordered board test
+procedure. The known TCP protocol fault remains open; this is a
+candidate for hardware qualification, not a released product.
+
 ## Implemented scope
 
 - Bounded incremental text/binary parser, serialized AT transaction engine,
@@ -202,7 +210,7 @@ statements of no external board testing, not the release gates.
 
 ## Development priority: feature isolation and target footprint
 
-**Proposed next work package — not implemented or accepted.** Keep one portable
+**Historical work package P0–P4-02 — incremental changes implemented; hardware qualification remains open.** Keep one portable
 C11 library and preserve its general-purpose configurations. A consumer must
 be able to select only the operations needed by its application at compile
 time; a disabled feature should not retain executable paths or private data
@@ -268,8 +276,8 @@ the exact application-owned profile tables, UART adapter and startup;
 the reported caller-owned RAM uses illustrative buffer capacities.
 All-switches builds include reserved switches, not proof of implemented
 capabilities. The per-function stack report is not a worst-case call-chain
-bound. The initial ARM benchmark requires a successful CI run before
-any measured target baseline can be claimed.
+bound. The initial ARM baseline and subsequent successful linked inventories are
+recorded below and in the hardware handoff.
 
 ### Minimal typed SoftAP server configuration
 
@@ -1001,19 +1009,25 @@ New AP rejection checks compare the complete fixture, ID and input
 password for invalid timeout and insufficient command capacity.
 Existing successful and failed wire cases and lifecycle tests pass.
 Three stack graph inventories and three graph unit tests pass.
-P3-04 and P4-01 full CI not yet confirmed at the time of writing.
+P3-04 Host [48290634959](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48290634959)
+and ARM [48290634936](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48290634936)
+CI passed. P4-01 Host [48291628308](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48291628308)
+and ARM [48291628204](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48291628204)
+were in progress at handoff.
 End hotspot modifications here; no speculative structural redesign.
 Proceed only to final regression, configuration/documentation freeze
 and hardware handoff in P4-02.
 
-#### Remaining optimization scope
+#### Optimization freeze (P4-02)
 
-P4-01: completed final hotspot review and bounded Wi-Fi admission change;
-full CI pending.
-P4-02: freeze configuration, final regression and user documentation.
-Then stop optimization and qualify the library on the actual hardware;
-no new feature work before receiving HIL evidence. The 10-15 KiB
-driver/adapter target has not been achieved by this incremental work.
+P4-01 is the final core optimization. P4-02 records the configuration,
+measurement evidence and hardware handoff without changing core, ports,
+tests or build tools. See [hardware handoff](docs/HARDWARE_HANDOFF.md).
+No further speculative optimization before hardware evidence. The
+10-15 KiB driver/adapter target has not been achieved by this work.
+The following candidate-change table and measurement gates preserve the
+historical engineering rationale and open qualification work; they are
+not additional authorized optimization stages.
 
 | Priority | Candidate change | Required behavior |
 | --- | --- | --- |
@@ -1047,7 +1061,7 @@ does not bound arbitrary +IPD/TCP chunks: stream segmentation/coalescing,
 backpressure, overflow and close ordering must be verified before reducing
 buffers or adopting passive RX.
 
-### Configuration contract and measurement gates
+### Configuration contract and measurement gates (historical plan and open qualification)
 
 1. Add opt-in named build presets (e.g. minimal core, SoftAP TCP server,
    TCP client, full supported features) with explicit consumer-overridable
