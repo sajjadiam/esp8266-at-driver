@@ -4580,7 +4580,11 @@ esp8266_status_t esp8266_transaction_publish(
         .status = decision->status, .outcome = decision->outcome, .phase = t->state,
         .bytes_accepted = t->payload_offset, .response_length = t->response_length,
         .bytes_confirmed = confirmed ? t->payload_offset : 0u,
-        .bytes_confirmed_valid = confirmed
+        .bytes_confirmed_valid = confirmed,
+        .firmware_error_code = decision->status == ESP8266_ERROR_FIRMWARE ?
+            t->firmware_error_code : 0u,
+        .firmware_error_valid = decision->status == ESP8266_ERROR_FIRMWARE &&
+            decision->outcome == ESP8266_OUTCOME_FAILED && t->firmware_error_code != 0u
     };
 #if ESP8266_ENABLE_WIFI_SCAN
     handle->terminal.result.response_truncated = t->scan_truncated;
@@ -7615,6 +7619,9 @@ static esp8266_status_t esp8266_ready_line(
     if (t->state == ESP8266_TRANSACTION_COMMAND_TX) {
         return ESP8266_ERROR_PROTOCOL;
     }
+    if (t->firmware_error_code && response.kind != ESP8266_RESPONSE_ERROR) {
+        return ESP8266_ERROR_PROTOCOL;
+    }
     if (response.kind == ESP8266_RESPONSE_INFORMATION && esp8266_ready_echo(t, line)) {
         if (t->echo_seen || t->state != ESP8266_TRANSACTION_WAIT_RESPONSE ||
             t->command_offset != t->command_length) {
@@ -7633,6 +7640,14 @@ static esp8266_status_t esp8266_ready_line(
         decision = esp8266_transaction_response(h, &response, now);
     }
     if (decision.status == ESP8266_PENDING) {
+        if (response.kind == ESP8266_RESPONSE_ERROR_CODE) {
+            if (t->state != ESP8266_TRANSACTION_WAIT_RESPONSE || t->firmware_error_code ||
+                !response.error_code) {
+                return ESP8266_ERROR_PROTOCOL;
+            }
+            t->firmware_error_code = response.error_code;
+            return ESP8266_PENDING;
+        }
         if (response.kind == ESP8266_RESPONSE_INFORMATION) {
             if (t->command.completion != ESP8266_COMPLETION_OK_ERROR ||
                 t->state != ESP8266_TRANSACTION_WAIT_RESPONSE) {

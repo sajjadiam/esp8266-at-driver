@@ -1247,6 +1247,7 @@ typedef struct {
      *     Never clear on TX idle, or between internal commands of a composite operation.
      */
     bool wire_exposed;
+    uint32_t firmware_error_code; /**< Staged SYSLOG detail; zero means absent. */
     bool echo_seen; /**< One exact command echo after complete TX. */
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
     bool recv_seen; /**< Optional exact AT-port receipt, once per send. */

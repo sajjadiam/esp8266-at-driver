@@ -53,6 +53,45 @@ static bool esp8266_response_equal(
     return true;
 }
 
+/* Match the documented SYSLOG prefix and exactly eight hexadecimal digits.
+ * The current firmware category is 0x01; zero is reserved as no evidence. */
+static esp8266_response_result_t esp8266_response_error_code(const esp8266_const_buffer_t *line)
+{
+    esp8266_response_result_t result = {.kind = ESP8266_RESPONSE_INFORMATION};
+    if (line->length < 9u || line->data[0] != (uint8_t)'E') {
+        return result;
+    }
+    const esp8266_const_buffer_t prefix = {line->data, 9u};
+    if (!esp8266_response_equal(&prefix, "ERR CODE:", 9u)) {
+        return result;
+    }
+    result.kind = ESP8266_RESPONSE_MALFORMED;
+    if (line->length != 19u || line->data[9] != (uint8_t)'0' ||
+        line->data[10] != (uint8_t)'x') {
+        return result;
+    }
+    uint32_t code = 0u;
+    for (size_t i = 11u; i < line->length; ++i) {
+        const uint8_t ch = line->data[i];
+        uint32_t digit;
+        if (ch >= '0' && ch <= '9') {
+            digit = (uint32_t)(ch - '0');
+        } else if (ch >= 'a' && ch <= 'f') {
+            digit = (uint32_t)(ch - 'a') + 10u;
+        } else if (ch >= 'A' && ch <= 'F') {
+            digit = (uint32_t)(ch - 'A') + 10u;
+        } else {
+            return result;
+        }
+        code = (code << 4u) | digit;
+    }
+    if ((code >> 24u) == 1u) {
+        result.kind = ESP8266_RESPONSE_ERROR_CODE;
+        result.error_code = code;
+    }
+    return result;
+}
+
 /* Recognize the bounded set of fixed spellings. */
 static esp8266_response_kind_t esp8266_response_fixed(
     const esp8266_const_buffer_t *line,
@@ -347,5 +386,19 @@ esp8266_response_result_t esp8266_response_classify(
         return (esp8266_response_result_t){.kind = full};
     }
 #endif
+    if (policy->grammar == ESP8266_GRAMMAR_ESP_AT_2_3) {
+        const esp8266_response_result_t diagnostic = esp8266_response_error_code(line);
+        if (diagnostic.kind != ESP8266_RESPONSE_INFORMATION) {
+            return diagnostic;
+        }
+#if ESP8266_ENABLE_NETWORK
+        if (line->length >= 11u && line->data[0] == (uint8_t)'+') {
+            const esp8266_const_buffer_t prefix = {line->data, 11u};
+            if (esp8266_response_equal(&prefix, "+LINK_CONN:", 11u)) {
+                return (esp8266_response_result_t){.kind = ESP8266_RESPONSE_LINK_DETAIL};
+            }
+        }
+#endif
+    }
     return esp8266_response_connection(line, policy);
 }

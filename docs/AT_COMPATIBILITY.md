@@ -63,16 +63,18 @@ exhaustive grammar or timing contract.
 | +IPD header and binary | qualified receive grammar and current link | exact length; bytes never classified as lines; loss/overflow contained | NETWORK; parser, stream and server tests |
 | Command-specific detail | exact typed observer/child, or bounded explicitly admitted raw response | no global ignore; unmatched typed evidence faults | per command; Wi-Fi/network/server tests |
 | SEND Canceled | recognized, but no qualified cancellation wire contract | conservative fault/unknown; not safe retry or normal terminal | core; classifier |
-| ERR CODE:0x plus eight hex digits | optional SYSLOG diagnostic, example precedes ERROR | currently unsupported as a dedicated owned token; strict path may fault; review terminal pairing separately | open |
-| +LINK_CONN: detailed fields | alternate SYSMSG bit1 connection grammar | not qualified; cannot substitute for simple link identity; strict typed path faults | open; require SYSMSG qualification or dedicated parser |
+| ERR CODE:0x plus eight hex digits | ESP-AT 2.3 WAIT_RESPONSE, one report before ERROR | exact category 01; staged diagnostic published only on qualified ERROR; duplicate, success or wrong phase faults | core; test_response, test_send |
+| +LINK_CONN: detailed fields | alternate SYSMSG bit1 connection grammar | explicitly recognized as incompatible, never treated as generic command information in READY | NETWORK; test_response, test_send; detailed grammar unsupported |
 | +QUITT, smartconfig, MQTT, BLE, Ethernet, certificate diagnostics | feature/profile-specific, outside current normal-mode server scope | no blanket ignore or new feature claims | unsupported/deferred |
 
 SYSMSG bit1 selects detailed rather than simple connection reports.
-The library does not currently prove SYSMSG settings on attach; the
-simple notification grammar is a deployment prerequisite. SYSLOG can
-enable additional error detail; its actual setting and exact ordering
-on the target remain open. No automatic persistent setting change is
-introduced by this audit. Have reports are informational only in an
+The library does not currently prove SYSMSG settings on attach. Before
+driver ownership, query AT+SYSMSG? and require bit1 clear for the simple
+connection grammar. Do not silently issue a set command: SYSMSG can be
+persisted when SYSSTORE=1. SYSLOG detail is supported only in READY
+WAIT_RESPONSE (including pre-prompt CIPSEND); actual post-prompt and
+bootstrap diagnostic sequences are unqualified and fail closed. No
+automatic persistent setting change is introduced by this audit. Have reports are informational only in an
 owned listener context: the numeric field is checked against firmware
 capacity, not interpreted as the number of tracked open host records.
 The actual emission order and count interpretation require HIL.

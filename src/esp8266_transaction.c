@@ -288,6 +288,7 @@ static esp8266_transaction_decision_t esp8266_transaction_decide(esp8266_respons
     case ESP8266_RESPONSE_READY:
     case ESP8266_RESPONSE_RESTART:
         return (esp8266_transaction_decision_t){.status = ESP8266_ERROR_SYNC_LOST};
+    case ESP8266_RESPONSE_ERROR_CODE:
     case ESP8266_RESPONSE_INFORMATION:
     case ESP8266_RESPONSE_WIFI_CONNECTED:
     case ESP8266_RESPONSE_WIFI_DISCONNECT:
@@ -331,6 +332,9 @@ esp8266_transaction_decision_t esp8266_transaction_response(
     }
     if (response->status != ESP8266_OK) {
         return (esp8266_transaction_decision_t){.status = response->status};
+    }
+    if (t->firmware_error_code && response->kind != ESP8266_RESPONSE_ERROR) {
+        return (esp8266_transaction_decision_t){.status = ESP8266_ERROR_PROTOCOL};
     }
     return esp8266_transaction_decide(response->kind);
 }
@@ -430,6 +434,10 @@ esp8266_transaction_decision_t esp8266_transaction_send_response(
     if (response->kind == ESP8266_RESPONSE_CLOSED && response->link_id_valid &&
         response->link_id == h->transaction.target.link_id) {
         return (esp8266_transaction_decision_t){.status = ESP8266_ERROR_CONNECTION_LOST};
+    }
+    if ((h->transaction.firmware_error_code && response->kind != ESP8266_RESPONSE_ERROR) ||
+        (response->kind == ESP8266_RESPONSE_ERROR_CODE && phase != ESP8266_TRANSACTION_WAIT_RESPONSE)) {
+        return (esp8266_transaction_decision_t){.status = ESP8266_ERROR_PROTOCOL};
     }
     if (response->kind == ESP8266_RESPONSE_RECV_BYTES) {
         esp8266_transaction_context_t *t = &h->transaction;

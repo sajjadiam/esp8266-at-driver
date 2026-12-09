@@ -31,6 +31,8 @@ typedef enum {
     ESP8266_RESPONSE_AP_STATION, /**< Valid SoftAP peer notification, no link ID. */
     ESP8266_RESPONSE_RECV_BYTES, /**< AT port payload receipt; not a terminal result. */
     ESP8266_RESPONSE_SERVER_FULL, /**< Server capacity report, no link identity. */
+    ESP8266_RESPONSE_ERROR_CODE, /**< Optional SYSLOG diagnostic, not terminal. */
+    ESP8266_RESPONSE_LINK_DETAIL, /**< Unsupported alternate SYSMSG link report. */
     ESP8266_RESPONSE_MALFORMED /**< Recognized token with invalid fields. */
 } esp8266_response_kind_t;
 
@@ -50,6 +52,7 @@ typedef struct {
     esp8266_response_kind_t kind; /**< Token classification. */
     esp8266_link_id_t link_id; /**< Valid only when link_id_valid. */
     bool link_id_valid; /**< Connection ID established by grammar. */
+    uint32_t error_code; /**< Valid only for ERROR_CODE. */
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
     uint32_t recv_bytes; /**< Valid only for RECV_BYTES. */
 #endif

@@ -47,6 +47,16 @@ declaring software qualification complete. Do not treat successful
 older CI as a substitute. The [release checklist](RELEASE_CHECKLIST.md)
 remains authoritative for the release gates.
 
+## Firmware notification preflight
+
+Before attaching the driver, record the result of AT+SYSMSG? (bit1 must
+be clear for simple connection notifications) and AT+SYSLOG? using the
+existing external diagnostic path. Do not issue AT commands concurrently
+with an owned driver session. SYSMSG can persist under SYSSTORE=1; this
+library does not change it automatically. SYSLOG error detail is optional
+and is accepted only before a qualified command ERROR in READY. Actual
+post-prompt and bootstrap diagnostic sequences still require evidence.
+
 ## Build configurations
 
 Use [the configuration header](../src/esp8266_config.h) as the single

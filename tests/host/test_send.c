@@ -34,10 +34,10 @@ typedef struct {
     esp8266_io_status_t tx_status;
     unsigned int provider_mode;
     size_t inbound_offset, inbound_length;
-    uint8_t inbound[32];
+    uint8_t inbound[64];
     bool executor, send_fail, recv_report;
     esp8266_time_t now;
-    const char *reply_override;
+    const char *reply_override, *command_reply;
 } fixture_t;
 
 static esp8266_time_t clock_now(void *context)
@@ -73,7 +73,9 @@ static esp8266_tx_result_t write_tx(void *context, const uint8_t *source, size_t
             (f->recv_report ?
                 (f->send_fail ? "\r\nRecv 7 bytes\r\nSEND FAIL\r\n" : "\r\nRecv 7 bytes\r\nSEND OK\r\n") :
                 (f->send_fail ? "\r\nSEND FAIL\r\n" : "\r\nSEND OK\r\n"));
-        if (f->count != 16u && f->reply_override) {
+        if (f->count == 16u && f->command_reply) {
+            reply = f->command_reply;
+        } else if (f->count != 16u && f->reply_override) {
             reply = f->reply_override;
         }
         f->inbound_offset = 0u;
@@ -479,6 +481,50 @@ static void test_send_admission_boundary(void)
     }
 }
 
+/* SYSLOG evidence belongs to a fully transmitted command before its prompt.
+ * No payload may be offered after a diagnostic or contradictory terminal. */
+static void test_syslog_executor(void)
+{
+    static const char *const replies[] = {
+        "\r\nERR CODE:0x01090000\r\nERROR\r\n",
+        "\r\nERR CODE:0x01090000\r\nOK\r\n>",
+        "\r\nERR CODE:0x01090000\r\nERR CODE:0x01090000\r\nERROR\r\n",
+        "\r\nERR CODE:0x0109000g\r\nERROR\r\n",
+        "\r\nERR CODE:0x01090000\r\n",
+        "\r\n+LINK_CONN:0,1\r\nOK\r\n>"
+    };
+    for (size_t rx = 1u; rx <= 24u; ++rx) {
+        for (size_t i = 0u; i < sizeof(replies) / sizeof(replies[0]); ++i) {
+            fixture_t f;
+            setup_admission(&f, ESP8266_TX_BORROWED, true);
+            f.executor = true;
+            f.command_reply = replies[i];
+            const esp8266_budget_t budget = {rx, 4u, 1u, 0u};
+            for (unsigned int n = 0u; n < 180u &&
+                    f.h.terminal.state != ESP8266_MAILBOX_PENDING; ++n) {
+                esp8266_work_t work;
+                const esp8266_status_t status = esp8266_process(&f.h, &budget, &work);
+                assert(status == ESP8266_OK || status == ESP8266_PENDING ||
+                    status == ESP8266_ERROR_PROTOCOL);
+                if (i == 4u && f.h.transaction.firmware_error_code) {
+                    assert(f.h.terminal.state == ESP8266_MAILBOX_RESERVED);
+                    assert(f.h.transaction.phase_deadline_ms == NOW + UINT32_C(10));
+                    f.now = f.h.transaction.phase_deadline_ms;
+                }
+            }
+            esp8266_transaction_result_t result;
+            assert(esp8266_take_result(&f.h, &result) == ESP8266_OK);
+            assert(result.transaction_id == 1u && result.session_id == 5u);
+            assert(result.status == (i == 0u ? ESP8266_ERROR_FIRMWARE :
+                (i == 4u ? ESP8266_ERROR_TIMEOUT : ESP8266_ERROR_PROTOCOL)));
+            assert(result.outcome == (i == 0u ? ESP8266_OUTCOME_FAILED : ESP8266_OUTCOME_UNKNOWN));
+            assert(result.firmware_error_valid == (i == 0u));
+            assert(result.firmware_error_code == (i == 0u ? UINT32_C(0x01090000) : 0u));
+            assert(!result.bytes_accepted && !result.bytes_confirmed_valid && f.count == 16u);
+        }
+    }
+}
+
 static void test_rejections(void)
 {
     for (unsigned int i = 0u; i < 10u; ++i) {
@@ -608,6 +654,7 @@ int main(void)
     test_recv_executor_faults();
     test_recv_unowned();
     test_send_admission_boundary();
+    test_syslog_executor();
     test_rejections();
     test_target_resolution();
     test_payload_guards();

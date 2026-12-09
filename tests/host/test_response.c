@@ -177,6 +177,27 @@ static void server_full_tokens(esp8266_response_policy_t policy)
     assert(classify("HaveX 2 Connections", &policy).kind == ESP8266_RESPONSE_INFORMATION);
 }
 
+static void diagnostic_tokens(esp8266_response_policy_t policy)
+{
+    const bool qualified = policy.grammar == ESP8266_GRAMMAR_ESP_AT_2_3;
+    const esp8266_response_result_t r = classify("ERR CODE:0x0109aBcD", &policy);
+    assert(r.kind == (qualified ? ESP8266_RESPONSE_ERROR_CODE : ESP8266_RESPONSE_INFORMATION));
+    assert(!r.link_id_valid && r.error_code == (qualified ? UINT32_C(0x0109abcd) : 0u));
+    static const char *const invalid[] = {
+        "ERR CODE:0x0109000", "ERR CODE:0x010900000",
+        "ERR CODE:0x0109000g", "ERR CODE:0x02090000",
+        "ERR CODE:0X01090000", "ERR CODE:0x01090000 ",
+        "ERR CODE: 0x01090000", "ERR CODE:"
+    };
+    for (size_t i = 0u; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        assert(classify(invalid[i], &policy).kind ==
+            (qualified ? ESP8266_RESPONSE_MALFORMED : ESP8266_RESPONSE_INFORMATION));
+    }
+    assert(classify("+LINK_CONN:0,1", &policy).kind ==
+        (qualified && ESP8266_ENABLE_NETWORK ?
+            ESP8266_RESPONSE_LINK_DETAIL : ESP8266_RESPONSE_INFORMATION));
+}
+
 int main(void)
 {
     esp8266_response_policy_t policy = {.grammar = ESP8266_GRAMMAR_ESP_AT_2_3};
@@ -185,12 +206,14 @@ int main(void)
     ap_tokens(policy);
     recv_tokens(policy);
     server_full_tokens(policy);
+    diagnostic_tokens(policy);
     policy.grammar = ESP8266_GRAMMAR_ESP_AT_2_2;
     fixed_tokens(policy);
     connection_tokens(policy);
     ap_tokens(policy);
     recv_tokens(policy);
     server_full_tokens(policy);
+    diagnostic_tokens(policy);
     policy.grammar = ESP8266_GRAMMAR_UNKNOWN;
     assert(classify("OK", &policy).status == ESP8266_ERROR_UNSUPPORTED);
     const esp8266_const_buffer_t bad = {NULL, 1u};
