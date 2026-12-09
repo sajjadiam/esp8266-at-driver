@@ -208,6 +208,12 @@ static void setup_policy(fixture_t *f, esp8266_time_t now, bool fallback)
         .recovery = {.methods = methods, .method_count = fallback ? 2u : 1u,
             .max_attempts = fallback ? 2u : 1u, .backoff_ms = fallback ? 3u : 0u}
     };
+    if (!ESP8266_ENABLE_SOFTWARE_RESET) {
+        assert(esp8266_init(&f->h, &config, &f->port) == ESP8266_ERROR_INVALID_CONFIG);
+        assert(f->h.state == ESP8266_STATE_UNINITIALIZED);
+        assert(!f->arms && !f->reads && !f->writes && !f->controls);
+        return;
+    }
     assert(esp8266_init(&f->h, &config, &f->port) == ESP8266_OK);
     assert(esp8266_start(&f->h) == ESP8266_PENDING);
     for (size_t i = 0u; i < 400u && f->h.state != ESP8266_STATE_READY; ++i) {
@@ -339,6 +345,13 @@ static void test_physical_fallback(void)
 
 int main(void)
 {
+    if (ESP8266_ENABLE_PROFILE_ESP_AT_2_3 && !ESP8266_ENABLE_SOFTWARE_RESET) {
+        fixture_t f;
+        setup_policy(&f, 0u, false);
+        setup_policy(&f, 0u, true);
+        puts("PASS: disabled software reset policy rejected without callbacks");
+        return 0;
+    }
     if (ESP8266_ENABLE_PROFILE_ESP_AT_2_3) {
         test_sequences();
         test_guards();

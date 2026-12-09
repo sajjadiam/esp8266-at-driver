@@ -25,7 +25,7 @@ FEATURES = {
     "PERSISTENT_CONFIG": "PERSISTENT_CONFIG", "SLEEP": "SLEEP",
 }
 RESERVED: frozenset[str] = frozenset()
-BUILD_ONLY = frozenset({"TCP_CLIENT", "DEFAULT_COMMAND_TABLE", "PROFILE_ESP_AT_2_3",
+BUILD_ONLY = frozenset({"TCP_CLIENT", "SOFTWARE_RESET", "DEFAULT_COMMAND_TABLE", "PROFILE_ESP_AT_2_3",
                         "PROFILE_ESP_AT_2_2", "PROFILE_NONOS_AT", "CUSTOM_PROFILE"})
 MINIMAL = ("WIFI", "TCP", "CUSTOM_AT", "DEFAULT_COMMAND_TABLE", "PROFILE_ESP_AT_2_3")
 FLAGS = ("-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Wconversion",
@@ -52,6 +52,7 @@ def switches(root: Path) -> set[str]:
 def modes(names: set[str]) -> dict[str, list[str]]:
     return {
         "default": [],
+        "software_reset_off": ["-DESP8266_ENABLE_SOFTWARE_RESET=0"],
         "minimal": [f"-DESP8266_ENABLE_{n}=0" for n in MINIMAL],
         "full": [f"-DESP8266_ENABLE_{n}=1" for n in sorted(names)],
         "udp": ["-DESP8266_ENABLE_TCP=0", "-DESP8266_ENABLE_UDP=1"],

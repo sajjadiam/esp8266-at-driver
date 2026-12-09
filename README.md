@@ -308,6 +308,7 @@ ESP8266_ENABLE_CUSTOM_PROFILE=0
 ESP8266_ENABLE_STATISTICS=0
 ESP8266_ENABLE_LOGGING=0
 ESP8266_ENABLE_EVENT_QUEUE=0
+ESP8266_ENABLE_SOFTWARE_RESET=1
 ESP8266_ENABLE_AUTO_RECOVERY=0
 ESP8266_ENABLE_UART_RECONFIGURATION=0
 ESP8266_ENABLE_PERSISTENT_CONFIG=0
@@ -490,7 +491,38 @@ Data/BSS unchanged. Focused strict C11 ASan/UBSan: 90 test executable
 runs across seven configurations per compiler pass (conditional skips
 included); API audit passes nine configurations. Tests cover duplicate
 open links, closed records, invalid identity/capability and retained RX.
-ARM and complete host CI pending; no WCET or HIL claim.
+Host CI [48254275041](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48254275041)
+and ARM CI [48254274899](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48254274899)
+passed for `6370a08`. With -Os / section GC, Flash (B) before -> after:
+minimal 16612 -> 16604, default 36064 -> 35856, SoftAP 36396 -> 36232,
+TCP client 31872 -> 31664, full 50212 -> 49880. With LTO, minimal grows
+56 B while SoftAP saves 232 B. Static RAM unchanged; no WCET or HIL claim.
+
+#### Software reset isolation (P1-06A)
+
+`ESP8266_ENABLE_SOFTWARE_RESET` defaults to 1 for compatibility. Set to 0
+when the product uses only physical recovery (RESET, EN or power cycle),
+or clean attach without recovery. Remove SOFTWARE from the runtime recovery
+method list: init rejects disabled methods with INVALID_CONFIG before any
+backend callback. A selected software method injected into the executor
+is rejected as UNSUPPORTED. No software-reset boot proof is accepted in
+this build. Physical recovery, old-TX retirement, boot qualification,
+AT/GMR identity checks and manual/automatic physical recovery remain.
+This is a build-only switch; no public layout or feature-mask change.
+Raw AT, command builder, and optional port interface remain independent.
+It does not authorize raw AT+RST on an untrusted stream. Keep a usable
+physical method if recovery from a lost stream is required.
+
+Native x86-64, GCC 14.2 / Clang 17, -Os, function/data sections and
+--gc-sections, identical SoftAP target_report API roots and switches
+except SOFTWARE_RESET: GNU size text 53469 -> 51974 B (GCC),
+52500 -> 50915 B (Clang), data/BSS unchanged. Existing target presets keep
+SOFTWARE_RESET=1; softap_server_no_software_reset is an isolated control.
+Focused strict C11 ASan/UBSan tests cover both switch states, including
+physical recovery with AUTO_RECOVERY=1; disabled policies rejected before
+callbacks, software-only symbols absent, invalid switch value rejected.
+Full host/ARM CI for this change and independent physical-method pruning
+remain pending. No target execution or HIL claim.
 
 | Priority | Candidate change | Required behavior |
 | --- | --- | --- |

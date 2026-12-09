@@ -51,6 +51,7 @@ def configurations(root: Path) -> dict[str, list[str]]:
         raise ValueError("no feature guards discovered")
     return {
         "default": [],
+        "software_reset_off": ["-DESP8266_ENABLE_SOFTWARE_RESET=0"],
         "minimal": [f"-DESP8266_ENABLE_{name}=0" for name in MINIMAL],
         "full": [f"-D{name}=1" for name in macros],
         "udp": ["-DESP8266_ENABLE_TCP=0", "-DESP8266_ENABLE_UDP=1"],

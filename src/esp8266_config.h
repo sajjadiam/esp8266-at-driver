@@ -170,6 +170,11 @@
 #endif
 
 /* Module management */
+/** @brief Qualified typed software reset recovery (AT+RST). */
+#ifndef ESP8266_ENABLE_SOFTWARE_RESET
+#define ESP8266_ENABLE_SOFTWARE_RESET 1
+#endif
+
 /** @brief Automatic recovery policy; manual recovery remains in core. */
 #ifndef ESP8266_ENABLE_AUTO_RECOVERY
 #define ESP8266_ENABLE_AUTO_RECOVERY 0
@@ -279,6 +284,9 @@
 #endif
 #if (ESP8266_ENABLE_EVENT_QUEUE != 0) && (ESP8266_ENABLE_EVENT_QUEUE != 1)
 #error "ESP8266_ENABLE_EVENT_QUEUE must be 0 or 1."
+#endif
+#if (ESP8266_ENABLE_SOFTWARE_RESET != 0) && (ESP8266_ENABLE_SOFTWARE_RESET != 1)
+#error "ESP8266_ENABLE_SOFTWARE_RESET must be 0 or 1."
 #endif
 #if (ESP8266_ENABLE_AUTO_RECOVERY != 0) && (ESP8266_ENABLE_AUTO_RECOVERY != 1)
 #error "ESP8266_ENABLE_AUTO_RECOVERY must be 0 or 1."

@@ -322,7 +322,7 @@ for cc in gcc clang; do
                 defs=$(sed -n 's/^#ifndef ESP8266_ENABLE_\([A-Z0-9_]*\)$/\1/p' src/esp8266_config.h |
                     while IFS= read -r feature; do
                         case "$feature" in
-                            WIFI|WIFI_AP|TCP|TCP_SERVER|RX_LINEAR_BUFFER|PROFILE_ESP_AT_2_3)
+                            WIFI|WIFI_AP|TCP|TCP_SERVER|RX_LINEAR_BUFFER|PROFILE_ESP_AT_2_3|SOFTWARE_RESET)
                                 printf '%s ' "-DESP8266_ENABLE_$feature=1" ;;
                             DEFAULT_COMMAND_TABLE)
                                 if [ "$mode" = server_softap_table ]; then
@@ -379,6 +379,31 @@ for cc in gcc clang; do
         exit 1
     fi
     printf '%s server API symbols: PASS (off/on)\n' "$cc"
+done
+# Independently disable typed software recovery without changing physical attach.
+for cc in gcc clang; do
+    for mode in software_reset_off software_reset_off_auto; do
+        defs='-DESP8266_ENABLE_SOFTWARE_RESET=0 -DESP8266_ENABLE_TCP_SERVER=1'
+        if [ "$mode" = software_reset_off_auto ]; then
+            defs="$defs -DESP8266_ENABLE_AUTO_RECOVERY=1"
+        fi
+        build_core
+        for test in init software_reset bootstrap_process boot_qualification physical_recovery server_executor; do
+            printf '%s %s %s: ' "$cc" "$mode" "$test"
+            "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" "tests/host/test_$test.c" -o "$build/test"
+            "$build/test"
+        done
+        nm --defined-only "$build/esp8266.o" > "$build/recovery-symbols"
+        if grep -Eq '[[:space:]][Tt][[:space:]]esp8266_(software_reset_step|software_port_valid|software_profile_valid|recovery_software_valid)$' "$build/recovery-symbols"; then
+            echo "Unexpected software reset symbol" >&2
+            exit 1
+        fi
+    done
+    if "$cc" $flags -DESP8266_ENABLE_SOFTWARE_RESET=2 -Isrc -fsyntax-only src/esp8266.c > "$build/invalid-switch" 2>&1; then
+        echo "Invalid SOFTWARE_RESET accepted" >&2
+        exit 1
+    fi
+    grep -q 'ESP8266_ENABLE_SOFTWARE_RESET must be 0 or 1' "$build/invalid-switch"
 done
 # Exercise the queue independently of other optional capabilities and verify removal.
 for cc in gcc clang; do

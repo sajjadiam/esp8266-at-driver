@@ -43,17 +43,20 @@ class FeatureAuditTest(unittest.TestCase):
         lines.append(f'#define ESP8266_SW_COMPILED ({mask})')
         self.header.write_text('\n'.join(lines) + '\n')
 
-    def test_nine_configurations(self) -> None:
+    def test_ten_configurations(self) -> None:
         for cc in ("gcc", "clang"):
             with self.subTest(cc=cc):
                 report = audit(self.root, cc)
                 self.assertEqual(report["status"], "PASS")
-                self.assertEqual(len(report["configurations"]), 9)
+                self.assertEqual(len(report["configurations"]), 10)
                 row = report["configurations"]["server_enabled"]
                 self.assertEqual(row["macros"]["TCP_SERVER"], 1)
                 self.assertTrue(row["compiled_mask"] & row["feature_bits"]["TCP_SERVER"])
                 self.assertEqual(row["compiled_mask"], row["expected_mask"])
                 default = report["configurations"]["default"]
+                off = report["configurations"]["software_reset_off"]
+                self.assertEqual(off["macros"]["SOFTWARE_RESET"], 0)
+                self.assertEqual(off["compiled_mask"], default["compiled_mask"])
                 self.assertFalse(default["compiled_mask"] & default["feature_bits"]["TCP_SERVER"])
 
     def test_disabled_server_leak(self) -> None:

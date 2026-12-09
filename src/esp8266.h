@@ -1732,8 +1732,9 @@ esp8266_status_t esp8266_start(esp8266_handle_t *handle);
  *     reservation, UART/GPIO operation or replay. State event and optional INFO log at admission.
  *     All old network/firmware observations are non-authoritative until requalified; process must
  *     retire old connection records and advance the non-reused session generation before READY.
- *     Manual recovery remains available without auto recovery. Rejection changes nothing and
- *     calls no callback.
+ *     Manual recovery remains available without auto recovery. SOFTWARE requires
+ *     ESP8266_ENABLE_SOFTWARE_RESET; init rejects disabled policy entries.
+ *     Rejection changes nothing and calls no callback.
  * @param[in,out] handle Initialized owner instance unless specified.
  * @retval ESP8266_PENDING Accepted, not recovered.
  * @retval ESP8266_ERROR_INVALID_ARG NULL handle.
