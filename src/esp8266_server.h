@@ -67,6 +67,14 @@ static inline esp8266_status_t esp8266_server_build(
     return ESP8266_OK;
 }
 
+#if ESP8266_ENABLE_SERVER_SHARED_RX
+/* A single initial policy for multiple records explicitly selects shared RX. */
+static inline bool esp8266_server_shared_rx(const esp8266_network_config_t *n)
+{
+    return n->initial_rx_count == 1u && n->connections.capacity > 1u;
+}
+#endif
+
 static inline bool esp8266_server_slot_ready(const esp8266_connection_t *c, uint32_t features)
 {
     if (c->state != ESP8266_CONNECTION_UNKNOWN || c->handle.session_id ||
@@ -151,6 +159,11 @@ static inline esp8266_status_t esp8266_server_plan(
     if (!count || config->max_connections > count || !s->data || s->capacity < count) {
         return ESP8266_ERROR_INVALID_CONFIG;
     }
+#if ESP8266_ENABLE_SERVER_SHARED_RX
+    if (esp8266_server_shared_rx(&h->config.network) && config->max_connections != 1u) {
+        return ESP8266_ERROR_INVALID_CONFIG;
+    }
+#endif
     for (size_t i = 0u; i < count; ++i) {
         if (!esp8266_server_slot_ready(&s->data[i], h->config.features)) {
             return ESP8266_ERROR_INVALID_STATE;

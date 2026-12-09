@@ -325,6 +325,29 @@ static void test_server_config(void)
     assert(records[1].rx.mode == mode && !h.network.table_valid);
     assert(!h.firmware_caps.known);
     ++cases;
+    assert(esp8266_deinit(&h) == ESP8266_OK);
+    c.network.initial_rx_count = 1u;
+#if ESP8266_ENABLE_SERVER_SHARED_RX && !ESP8266_ENABLE_TCP_CLIENT
+    assert(esp8266_init(&h, &c, &p) == ESP8266_OK && !calls);
+    assert(records[0].rx.buffer.data == buffers[0] && records[1].rx.buffer.data == buffers[0]);
+    assert(esp8266_deinit(&h) == ESP8266_OK);
+    ++cases;
+    bad = c;
+    bad.features &= ~ESP8266_FEATURE_TCP_SERVER;
+    reject(&bad, &p);
+    const uint32_t incompatible[] = {ESP8266_FEATURE_CUSTOM_AT, ESP8266_FEATURE_UDP,
+        ESP8266_FEATURE_TLS, ESP8266_FEATURE_PASSIVE_RX};
+    for (size_t i = 0u; i < sizeof(incompatible) / sizeof(incompatible[0]); ++i) {
+        bad = c;
+        bad.features |= incompatible[i];
+        reject(&bad, &p);
+    }
+    bad = c;
+    bad.network.initial_rx = NULL;
+    reject(&bad, &p);
+#else
+    reject(&c, &p);
+#endif
 }
 #endif
 

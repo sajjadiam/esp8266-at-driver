@@ -126,10 +126,27 @@ static inline esp8266_status_t esp8266_server_accept(
         !storage->data || storage->capacity < count || (size_t)id >= count) {
         return ESP8266_ERROR_INVALID_CONFIG;
     }
+#if ESP8266_ENABLE_SERVER_SHARED_RX
+    const bool shared = esp8266_server_shared_rx(&h->config.network);
+    /* No new lease while any earlier binary frame still owns the arena. */
+    if (shared && (s->max_connections != 1u || h->network.rx_target.session_id ||
+                   h->network.rx_target.generation)) {
+        return ESP8266_ERROR_CONNECTION_LOST;
+    }
+#endif
     size_t open = 0u;
     /* Inspect the complete declared table: find_link also searches all slots. */
     for (size_t i = 0u; i < storage->capacity; ++i) {
         const esp8266_connection_t *c = &storage->data[i];
+#if ESP8266_ENABLE_SERVER_SHARED_RX
+        /* Closed identities retain unread data. Never overwrite another lease,
+         * even when the new firmware-assigned link differs from the old one. */
+        if (shared && (c->buffered_rx_bytes || c->firmware_pending_rx_bytes ||
+                       c->pending_rx_valid || c->rx_data_lost ||
+                       c->rx_read_offset || c->rx_write_offset)) {
+            return ESP8266_ERROR_CONNECTION_LOST;
+        }
+#endif
         if (c->state == ESP8266_CONNECTION_UNKNOWN &&
             !c->handle.generation && !c->handle.session_id) {
             continue;

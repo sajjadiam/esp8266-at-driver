@@ -736,8 +736,13 @@ typedef struct {
 /** @brief Requested network mode and host resources. */
 typedef struct {
     esp8266_connection_storage_t connections; /**< Connection storage. */
-    const esp8266_rx_config_t *initial_rx; /**< Optional per-slot initial RX policies. */
-    size_t initial_rx_count; /**< Zero or connection storage capacity. */
+    /** @brief Per-slot policies; one policy for multiple records selects shared RX
+     * with SERVER_SHARED_RX enabled. Requires TCP_SERVER, TCP_CLIENT=0,
+     * no instance UDP/TLS/PASSIVE_RX/CUSTOM_AT, and a single-client listener.
+     * The caller owns one disjoint stream arena; never rebind it while initialized.
+     */
+    const esp8266_rx_config_t *initial_rx;
+    size_t initial_rx_count; /**< Zero, capacity, or one for optional shared server RX. */
     size_t max_rx_chunk_size; /**< Host RX chunk bound. */
     size_t max_tx_chunk_size; /**< Host TX chunk bound. */
     esp8266_connection_mode_t connection_mode; /**< Requested multiplexing. */
@@ -1578,7 +1583,10 @@ typedef struct {
 /**
  * @brief Admits exclusive normal-mode TCP listener setup.
  * @details Requires a qualified empty multi-link active-RX table, prebound
- *     stream storage and ESP8266_FEATURE_TCP_SERVER. Executes QUERY, LIMIT,
+ *     stream storage and ESP8266_FEATURE_TCP_SERVER. Shared RX requires
+ *     max_connections=1; a new CONNECT with any prior unread RX invalidates
+ *     network trust without replacing or overwriting the old record.
+ *     Executes QUERY, LIMIT,
  *     START and TIMEOUT through process; no UART transmission on admission.
  *     The overall deadline is non-renewable; timeout_s is the firmware
  *     idle-connection timeout in seconds (0..7200). No implicit recovery.
@@ -2289,6 +2297,7 @@ esp8266_status_t esp8266_get_connection(
  * @details Only while link and parser permit replacement; no silent discard.
  *     Requires idle transaction, retired TX, clean parser boundary and zero retained
  *     host/firmware bytes. Storage must remain disjoint from all other live buffers.
+ *     Shared server RX cannot be rebound through this API (UNSUPPORTED).
  * @param[in,out] handle Initialized owner instance unless specified.
  * @param[in] connection Current identity from the same instance and initialization.
  * @param[in] config Receive storage and delivery policy.

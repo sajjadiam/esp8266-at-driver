@@ -38,7 +38,11 @@ typedef struct {
     const char *net_wire, *net_reply;
 #endif
 #if ESP8266_ENABLE_NETWORK
+#if ESP8266_ENABLE_SERVER_SHARED_RX
+    esp8266_connection_t links[5];
+#else
     esp8266_connection_t links[2];
+#endif
 #if ESP8266_ENABLE_UDP
     uint8_t udp_rx[2][16];
     esp8266_datagram_t udp_descriptors[2][3];
@@ -340,6 +344,12 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
                          const esp8266_recovery_method_t *methods, size_t count,
                          uint8_t attempts, uint32_t backoff)
 {
+#if ESP8266_ENABLE_SERVER_SHARED_RX && !ESP8266_ENABLE_TCP_CLIENT
+    const bool shared = owner == 10u;
+    if (shared) {
+        owner = 9u;
+    }
+#endif
     *f = (fixture_t){0};
     f->now = now;
     f->method = method;
@@ -517,6 +527,14 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
     }
 #else
     (void)events;
+#endif
+#if ESP8266_ENABLE_SERVER_SHARED_RX && !ESP8266_ENABLE_TCP_CLIENT
+    if (shared) {
+        config.network.connections.capacity = 5u;
+        config.network.initial_rx_count = 1u;
+        config.features &= ~ESP8266_FEATURE_PASSIVE_RX;
+        f->profile.limits.max_connections = 5u;
+    }
 #endif
     assert(esp8266_init(&f->h, &config, &f->port) == ESP8266_OK);
     if (owner == 2u) {
@@ -1874,15 +1892,20 @@ static void net_socket_setup(fixture_t *f, bool multi, size_t rx, size_t tx, uin
 /* Exercise parent publication with real admission, followed by the existing
  * physical reset/bootstrap executor. Only the port and profile are synthetic.
  */
-static void server_public_setup(fixture_t *f, esp8266_time_t now)
+static void server_public_setup_mode(fixture_t *f, esp8266_time_t now, unsigned int owner)
 {
-    setup(f, 9u, ESP8266_RECOVERY_RESET, now, false);
+    setup(f, owner, ESP8266_RECOVERY_RESET, now, false);
     assert(f->h.config.features & ESP8266_FEATURE_TCP_SERVER);
     lifecycle_ready(f, 4u, 4u);
     assert(net_command(f, "AT+CIPMUX?\r\n", "+CIPMUX:1\r\nOK\r\n", 0u, 4u, 4u) == ESP8266_OK);
     assert(net_command(f, "AT+CIPRECVMODE?\r\n", "+CIPRECVMODE:0\r\nOK\r\n", 0u, 4u, 4u) == ESP8266_OK);
     assert(net_command(f, "AT+CIPSTATE?\r\n", "OK\r\n", 0u, 4u, 4u) == ESP8266_OK);
     assert(net_command(f, "AT+CIPDINFO=0\r\n", "OK\r\n", ESP8266_AT_EFFECT_PARSER, 4u, 4u) == ESP8266_OK);
+}
+
+static void server_public_setup(fixture_t *f, esp8266_time_t now)
+{
+    server_public_setup_mode(f, now, 9u);
 }
 
 #if !ESP8266_ENABLE_PASSIVE_RX
@@ -2522,6 +2545,152 @@ static void test_server_public_lifecycle(void)
         }
     }
 }
+
+#if ESP8266_ENABLE_SERVER_SHARED_RX && !ESP8266_ENABLE_TCP_CLIENT
+static void shared_wire(fixture_t *f, const char *wire, size_t rx)
+{
+    enqueue_text(f, wire);
+    for (size_t i = 0u; i < 128u && (f->read_offset < f->read_length ||
+            f->h.parser.chunk_offset < f->h.parser.chunk_length); ++i) {
+        const esp8266_status_t s = step(f, rx, 4u, 0u);
+        assert(s == ESP8266_OK || s == ESP8266_PENDING);
+    }
+    assert(f->read_offset == f->read_length &&
+           f->h.parser.chunk_offset == f->h.parser.chunk_length);
+}
+
+static void test_server_shared_rx(void)
+{
+    static const char *const wires[] = {
+        "AT+CIPSERVER?\r\n", "AT+CIPSERVERMAXCONN=1\r\n",
+        "AT+CIPSERVER=1,8080\r\n", "AT+CIPSTO=60\r\n"
+    };
+    static const char *const replies[] = {"+CIPSERVER:0\r\nOK\r\n", "OK\r\n",
+        "OK\r\n", "OK\r\n"};
+    static const char *const frames[] = {
+        "0,CONNECT\r\n+IPD,0,3:abc0,CLOSED\r\n",
+        "1,CONNECT\r\n+IPD,1,3:abc1,CLOSED\r\n",
+        "2,CONNECT\r\n+IPD,2,3:abc2,CLOSED\r\n",
+        "3,CONNECT\r\n+IPD,3,3:abc3,CLOSED\r\n",
+        "4,CONNECT\r\n+IPD,4,3:abc4,CLOSED\r\n"
+    };
+    for (size_t rx = 1u; rx <= 4u; ++rx) {
+        for (size_t conflict = 0u; conflict < 3u; ++conflict) {
+            fixture_t f;
+            server_public_setup_mode(&f, 7u, 10u);
+            for (size_t i = 0u; i < 5u; ++i) {
+                assert(f.links[i].rx.buffer.data == f.socket_rx[0]);
+            }
+            esp8266_server_config_t config = {8080u, 2u, ESP8266_TRANSPORT_TCP};
+            esp8266_transaction_id_t parent = 99u;
+            assert(esp8266_server_start(&f.h, &config, 60u, 500u, &parent) ==
+                   ESP8266_ERROR_INVALID_CONFIG && parent == 99u);
+            config.max_connections = 1u;
+            assert(esp8266_server_start(&f.h, &config, 60u, 500u, &parent) == ESP8266_PENDING);
+            for (size_t j = 0u; j < 4u; ++j) {
+                socket_wire(&f, wires[j], replies[j]);
+                const esp8266_server_phase_t phase = f.h.network.server.phase;
+                for (size_t i = 0u; i < 200u && f.h.network.server.phase == phase; ++i) {
+                    const esp8266_status_t s = step(&f, rx, 4u, 0u);
+                    assert(s == ESP8266_OK || s == ESP8266_PENDING);
+                }
+                assert(f.written == strlen(wires[j]));
+            }
+            esp8266_server_result_t result;
+            assert(esp8266_server_take_result(&f.h, &result) == ESP8266_OK && result.status == ESP8266_OK);
+            assert(step(&f, rx, 4u, 0u) == ESP8266_OK);
+            esp8266_connection_handle_t old = {0}, first = {0};
+            uint8_t bytes[3];
+            esp8266_buffer_t dest = {bytes, sizeof(bytes)};
+            for (size_t i = 0u; i < 6u; ++i) {
+                const size_t slot = i % 5u;
+                shared_wire(&f, frames[slot], rx);
+                esp8266_connection_handle_t id;
+                assert(esp8266_get_connection_at(&f.h, slot, &id) == ESP8266_OK);
+                assert(id.generation == (i == 5u ? 2u : 1u));
+                if (!i) {
+                    first = id;
+                } else if (i == 5u) {
+                    size_t n = 99u;
+                    assert(esp8266_read(&f.h, &first, &dest, &n) == ESP8266_ERROR_CONNECTION_LOST && n == 99u);
+                }
+                if (old.generation) {
+                    size_t n = 99u;
+                    assert(esp8266_read(&f.h, &old, &dest, &n) == ESP8266_ERROR_NO_DATA && n == 99u);
+                }
+                assert(esp8266_configure_rx(&f.h, &id, &f.initial_rx[0]) == ESP8266_ERROR_UNSUPPORTED);
+                size_t n = 0u;
+                assert(esp8266_read(&f.h, &id, &dest, &n) == ESP8266_OK);
+                assert(n == 3u && !memcmp(bytes, "abc", 3u));
+                old = id;
+            }
+            /* Active lease: partial read, ring wrap (if configured), then TX. */
+            shared_wire(&f, "2,CONNECT\r\n+IPD,2,12:abcdefghijkl", rx);
+            esp8266_connection_handle_t live;
+            assert(esp8266_get_connection_at(&f.h, 2u, &live) == ESP8266_OK);
+            uint8_t burst[16];
+            esp8266_buffer_t partial = {burst, 8u};
+            size_t n = 0u;
+            assert(esp8266_read(&f.h, &live, &partial, &n) == ESP8266_OK);
+            assert(n == 8u && !memcmp(burst, "abcdefgh", n));
+#if ESP8266_ENABLE_RX_RING_BUFFER
+            shared_wire(&f, "+IPD,2,8:mnopqrst", rx);
+            const char *remaining = "ijklmnopqrst";
+#else
+            shared_wire(&f, "+IPD,2,4:mnop", rx);
+            const char *remaining = "ijklmnop";
+#endif
+            partial.capacity = sizeof(burst);
+            assert(esp8266_read(&f.h, &live, &partial, &n) == ESP8266_OK);
+            assert(n == strlen(remaining) && !memcmp(burst, remaining, n));
+            const esp8266_send_request_t request = {
+                .payload = {(const uint8_t *)"tx!", 3u}, .tx_mode = ESP8266_TX_BORROWED
+            };
+            esp8266_transaction_id_t sent_id;
+            socket_wire(&f, "AT+CIPSEND=2,3\r\n", "OK\r\n>");
+            assert(esp8266_send(&f.h, &live, &request, &sent_id) == ESP8266_PENDING);
+            for (size_t j = 0u; j < 200u && f.h.transaction.state != ESP8266_TRANSACTION_PAYLOAD_TX; ++j) {
+                const esp8266_status_t s = step(&f, rx, 4u, 0u);
+                assert(s == ESP8266_OK || s == ESP8266_PENDING);
+            }
+            assert(f.h.transaction.state == ESP8266_TRANSACTION_PAYLOAD_TX);
+            socket_wire(&f, "tx!", "\r\nSEND OK\r\n");
+            const esp8266_transaction_result_t sent = socket_result(&f, rx, 4u, sent_id);
+            assert(sent.status == ESP8266_OK && sent.bytes_confirmed == 3u);
+            shared_wire(&f, "2,CLOSED\r\n", rx);
+            shared_wire(&f, "4,CONNECT\r\n+IPD,4,3:xyz", rx);
+            assert(f.links[4].buffered_rx_bytes == 3u);
+            if (conflict != 2u) {
+                shared_wire(&f, "4,CLOSED\r\n", rx);
+            }
+            /* An undrained closed record or a live socket blocks any new lease. */
+            unsigned char before[sizeof(f.links)];
+            memcpy(before, f.links, sizeof(before));
+            shared_wire(&f, conflict == 1u ? "4,CONNECT\r\n" : "1,CONNECT\r\n", rx);
+            assert(!memcmp(before, f.links, sizeof(before)));
+            assert(!f.h.network.table_valid && f.links[4].buffered_rx_bytes == 3u);
+            assert(!memcmp(f.socket_rx[0], "xyz", 3u));
+            assert(f.links[conflict == 1u ? 4u : 1u].state == ESP8266_CONNECTION_CLOSED);
+            assert(f.links[4].state == (conflict == 2u ? ESP8266_CONNECTION_OPEN : ESP8266_CONNECTION_CLOSED));
+            /* Requalification uses a fresh epoch, not an alias over old records. */
+            const esp8266_session_id_t session = f.h.session_id;
+            f.public_command = false;
+            f.net_wire = NULL;
+            f.net_reply = NULL;
+            f.written = f.read_offset = f.read_length = 0u;
+            assert(esp8266_recover(&f.h) == ESP8266_PENDING);
+            lifecycle_ready(&f, 4u, 4u);
+            assert(f.h.session_id == session + 1u);
+            for (size_t i = 0u; i < 5u; ++i) {
+                assert(f.links[i].rx.buffer.data == f.socket_rx[0] && !f.links[i].handle.generation &&
+                       !f.links[i].buffered_rx_bytes);
+            }
+            assert(esp8266_deinit(&f.h) == ESP8266_OK);
+        }
+    }
+    puts("PASS (shared RX: all link IDs, drained reuse, unread rejection, new epoch)");
+}
+#endif
 #endif
 
 #if ESP8266_ENABLE_TCP_CLIENT
@@ -2636,6 +2805,9 @@ int main(void)
 #if ESP8266_ENABLE_TCP_SERVER
         test_server_recovery_result();
         test_server_public_lifecycle();
+#if ESP8266_ENABLE_SERVER_SHARED_RX && !ESP8266_ENABLE_TCP_CLIENT
+        test_server_shared_rx();
+#endif
 #if !ESP8266_ENABLE_PASSIVE_RX
         test_server_passive_disabled();
 #endif

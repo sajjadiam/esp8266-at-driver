@@ -49,6 +49,54 @@ Call only before init. A requested mode is not observed firmware state.
 For ring RX use the matching feature bit and RX_STORAGE_RING instead.
 Do not mutate descriptors or reuse storage while the instance is bound.
 
+### Optional shared RX arena (single-client listener)
+
+Build with `ESP8266_ENABLE_SERVER_SHARED_RX=1`, `ESP8266_ENABLE_TCP_SERVER=1`
+and `ESP8266_ENABLE_TCP_CLIENT=0`. Select one stream policy (linear or ring),
+and do not enable instance UDP, TLS, passive RX or raw AT. The switch is
+OFF by default and does not change ordinary per-slot configurations.
+
+Instead of the five buffers and descriptors above, keep five records but
+supply one descriptor and one buffer. For example, for linear storage:
+
+```c
+static esp8266_connection_t links[5];
+static uint8_t rx_bytes[2048];
+static const esp8266_rx_config_t rx = {
+    .mode = ESP8266_RX_STORAGE_LINEAR,
+    .buffer = {rx_bytes, sizeof(rx_bytes)},
+    .overflow = ESP8266_RX_OVERFLOW_INVALIDATE
+};
+
+/* Before esp8266_init; all other base configuration is still required. */
+static void configure_shared_server_storage(esp8266_config_t *config)
+{
+    config->features |= ESP8266_FEATURE_TCP | ESP8266_FEATURE_TCP_SERVER |
+        ESP8266_FEATURE_RX_LINEAR;
+    config->network.connections = (esp8266_connection_storage_t){links, 5u};
+    config->network.initial_rx = &rx;
+    config->network.initial_rx_count = 1u;
+    config->network.connection_mode = ESP8266_CONNECTION_MODE_MULTIPLE;
+    config->network.rx_mode = ESP8266_RX_MODE_ACTIVE;
+}
+```
+
+Set listener `max_connections=1`. All firmware link IDs remain valid;
+only one may own RX. `esp8266_configure_rx` is unsupported in this mode.
+Do not access the arena through copied connection-record pointers; consume
+bytes using `esp8266_read`. Drain data from closed sockets promptly. If a
+new CONNECT arrives before old bytes are consumed, the driver refuses the
+new identity and invalidates network trust without overwriting the arena.
+This requires application containment/recovery; it is not transparent
+reconnect or a guarantee of lossless traffic. A new qualified session
+retires the old identities and resets their offsets; it does not erase the
+buffer. Per-slot storage is preferable when overlapping connection turnover
+or unread data retention across reconnect is required.
+
+At five link IDs, 2048 bytes per buffer, the caller-owned payload saving is
+8192 bytes. The buffer size is illustrative; qualify RX rate, scheduling,
+flow control and application framing independently on the target.
+
 ## Qualification and admission
 
 After init/start and qualified READY, use typed qualify_network operations

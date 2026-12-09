@@ -488,10 +488,21 @@ static bool esp8266_network_valid(const esp8266_config_t *config)
 {
     const esp8266_network_config_t *n = &config->network;
     const uint32_t transports = ESP8266_FEATURE_TCP | ESP8266_FEATURE_UDP | ESP8266_FEATURE_TLS;
+#if ESP8266_ENABLE_SERVER_SHARED_RX
+    const bool shared = esp8266_server_shared_rx(n);
+    if (shared && (ESP8266_ENABLE_TCP_CLIENT ||
+        !(config->features & ESP8266_FEATURE_TCP_SERVER) ||
+        (config->features & (ESP8266_FEATURE_CUSTOM_AT | ESP8266_FEATURE_UDP |
+                             ESP8266_FEATURE_TLS | ESP8266_FEATURE_PASSIVE_RX)))) {
+        return false;
+    }
+#else
+    const bool shared = false;
+#endif
     if (!esp8266_storage_valid(n->connections.data, n->connections.capacity,
                                sizeof(*n->connections.data)) ||
         !esp8266_storage_valid(n->initial_rx, n->initial_rx_count, sizeof(*n->initial_rx)) ||
-        (n->initial_rx_count && n->initial_rx_count != n->connections.capacity)) {
+        (n->initial_rx_count && n->initial_rx_count != n->connections.capacity && !shared)) {
         return false;
     }
     if (!(config->features & transports)) {
@@ -513,7 +524,7 @@ static bool esp8266_network_valid(const esp8266_config_t *config)
     }
 #if ESP8266_ENABLE_TCP_SERVER
     if (config->features & ESP8266_FEATURE_TCP_SERVER) {
-        if (n->initial_rx_count != n->connections.capacity ||
+        if ((!shared && n->initial_rx_count != n->connections.capacity) ||
             n->connection_mode == ESP8266_CONNECTION_MODE_SINGLE ||
             n->rx_mode == ESP8266_RX_MODE_PASSIVE) {
             return false;
@@ -588,17 +599,28 @@ static bool esp8266_config_valid(const esp8266_config_t *config, const esp8266_p
  * ========================================================================= */
 
 /* Commit only after validation; initialize typed records, not raw object representations. */
+#if ESP8266_ENABLE_NETWORK
+static void esp8266_initialize_connections(const esp8266_network_config_t *n)
+{
+    for (size_t i = 0u; i < n->connections.capacity; ++i) {
+        n->connections.data[i] = (esp8266_connection_t){0};
+        if (n->initial_rx_count != 0u) {
+#if ESP8266_ENABLE_SERVER_SHARED_RX
+            const size_t slot = esp8266_server_shared_rx(n) ? 0u : i;
+#else
+            const size_t slot = i;
+#endif
+            n->connections.data[i].rx = n->initial_rx[slot];
+        }
+    }
+}
+#endif
+
 static void esp8266_initialize_storage(esp8266_handle_t *handle)
 {
     (void)handle;
 #if ESP8266_ENABLE_NETWORK
-    const esp8266_network_config_t *n = &handle->config.network;
-    for (size_t i = 0u; i < n->connections.capacity; ++i) {
-        n->connections.data[i] = (esp8266_connection_t){0};
-        if (n->initial_rx_count != 0u) {
-            n->connections.data[i].rx = n->initial_rx[i];
-        }
-    }
+    esp8266_initialize_connections(&handle->config.network);
 #endif
 #if ESP8266_ENABLE_STATISTICS
     if (handle->config.statistics) {
@@ -3096,6 +3118,11 @@ esp8266_status_t esp8266_configure_rx(
     if (status != ESP8266_OK) {
         return status;
     }
+#if ESP8266_ENABLE_SERVER_SHARED_RX
+    if (esp8266_server_shared_rx(&h->config.network)) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+#endif
     esp8266_connection_t *c = esp8266_net_lookup(h, id);
     if (!c || c->rx_data_lost) {
         return ESP8266_ERROR_CONNECTION_LOST;
@@ -6361,13 +6388,7 @@ static void esp8266_commit_publish(
     esp8266_server_session_lost(h, ESP8266_ERROR_SYNC_LOST);
 #endif
 #if ESP8266_ENABLE_NETWORK
-    const esp8266_network_config_t *n = &h->config.network;
-    for (size_t i = 0u; i < n->connections.capacity; ++i) {
-        n->connections.data[i] = (esp8266_connection_t){0};
-        if (n->initial_rx_count) {
-            n->connections.data[i].rx = n->initial_rx[i];
-        }
-    }
+    esp8266_initialize_connections(&h->config.network);
     h->network = (esp8266_network_context_t){0};
 #endif
 #if ESP8266_ENABLE_WIFI

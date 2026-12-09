@@ -310,12 +310,12 @@ done
 # TCP server must work without CUSTOM_AT and with either stream storage
 # implementation independently. Use the actual public-init fixture.
 for cc in gcc clang; do
-    for mode in server_linear server_ring server_typed_linear server_typed_ring server_only_ring server_softap_minimal server_softap_table; do
+    for mode in server_linear server_ring server_typed_linear server_typed_ring server_only_ring server_softap_minimal server_softap_table server_shared_linear server_shared_ring server_shared_mixed; do
         defs='-DESP8266_ENABLE_TCP_SERVER=1'
         case "$mode" in
-            server_linear|server_typed_linear)
+            server_linear|server_typed_linear|server_shared_linear|server_shared_mixed)
                 defs="$defs -DESP8266_ENABLE_RX_LINEAR_BUFFER=1 -DESP8266_ENABLE_RX_RING_BUFFER=0" ;;
-            server_ring|server_typed_ring|server_only_ring)
+            server_ring|server_typed_ring|server_only_ring|server_shared_ring)
                 defs="$defs -DESP8266_ENABLE_RX_LINEAR_BUFFER=0 -DESP8266_ENABLE_RX_RING_BUFFER=1" ;;
             server_softap_minimal|server_softap_table)
                 # Match the existing-switch SoftAP server resource preset.
@@ -337,6 +337,8 @@ for cc in gcc clang; do
         case "$mode" in
             server_typed_*) defs="$defs -DESP8266_ENABLE_CUSTOM_AT=0" ;;
             server_only_ring) defs="$defs -DESP8266_ENABLE_CUSTOM_AT=0 -DESP8266_ENABLE_TCP_CLIENT=0" ;;
+            server_shared_linear|server_shared_ring) defs="$defs -DESP8266_ENABLE_CUSTOM_AT=0 -DESP8266_ENABLE_TCP_CLIENT=0 -DESP8266_ENABLE_PASSIVE_RX=0 -DESP8266_ENABLE_SERVER_SHARED_RX=1" ;;
+            server_shared_mixed) defs="$defs -DESP8266_ENABLE_TCP_CLIENT=0 -DESP8266_ENABLE_SERVER_SHARED_RX=1 -DESP8266_ENABLE_UDP=1 -DESP8266_ENABLE_TLS=1" ;;
         esac
         build_core
         for test in init build_command bootstrap_process server_deadline server_plan server_links server_state server_executor; do
@@ -349,13 +351,13 @@ for cc in gcc clang; do
             grep -Eq "[[:space:]]T[[:space:]]esp8266_server_$api$" "$build/server-symbols"
         done
         case "$mode" in
-            server_typed_*|server_only_ring|server_softap_minimal|server_softap_table)
+            server_typed_*|server_only_ring|server_softap_minimal|server_softap_table|server_shared_linear|server_shared_ring)
                 if grep -Eq '[[:space:]]T[[:space:]]esp8266_submit$' "$build/server-symbols"; then
                     echo "Unexpected raw submit symbol in typed server build" >&2
                     exit 1
                 fi ;;
         esac
-        if [ "$mode" = server_only_ring ] || [ "$mode" = server_softap_minimal ]; then
+        if [ "$mode" = server_only_ring ] || [ "$mode" = server_softap_minimal ] || [ "$mode" = server_shared_linear ] || [ "$mode" = server_shared_ring ]; then
             if grep -Eq '[[:space:]][Tt][[:space:]]esp8266_(connect|net_host)$' "$build/server-symbols"; then
                 echo "Unexpected TCP client symbol in server-only build" >&2
                 exit 1
@@ -379,6 +381,13 @@ for cc in gcc clang; do
         exit 1
     fi
     printf '%s server API symbols: PASS (off/on)\n' "$cc"
+    for invalid in '-DESP8266_ENABLE_SERVER_SHARED_RX=2' '-DESP8266_ENABLE_SERVER_SHARED_RX=1 -DESP8266_ENABLE_TCP_SERVER=0' '-DESP8266_ENABLE_SERVER_SHARED_RX=1 -DESP8266_ENABLE_TCP_SERVER=1 -DESP8266_ENABLE_RX_LINEAR_BUFFER=0 -DESP8266_ENABLE_RX_RING_BUFFER=0'; do
+        if "$cc" $flags $invalid -Isrc -fsyntax-only src/esp8266.c > "$build/invalid-switch" 2>&1; then
+            echo "Invalid SERVER_SHARED_RX configuration accepted" >&2
+            exit 1
+        fi
+        grep -Eq 'ESP8266_ENABLE_SERVER_SHARED_RX must be 0 or 1|SERVER_SHARED_RX requires TCP_SERVER and stream storage' "$build/invalid-switch"
+    done
 done
 # Independently disable typed software recovery without changing physical attach.
 for cc in gcc clang; do

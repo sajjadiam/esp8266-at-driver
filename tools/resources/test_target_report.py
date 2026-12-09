@@ -39,6 +39,13 @@ class TargetReportTest(unittest.TestCase):
         self.assertTrue(network)
         self.assertIn("-DESP8266_ENABLE_TCP_SERVER=1", defs)
         self.assertIn("-DESP8266_ENABLE_TCP_CLIENT=0", defs)
+        control, control_roots, _ = configs["softap_server_shared_rx_control"]
+        shared, shared_roots, _ = configs["softap_server_shared_rx"]
+        self.assertEqual(control_roots, roots)
+        self.assertEqual(shared_roots, roots)
+        self.assertEqual(set(control) - set(defs), {"-DESP8266_ENABLE_SERVER_SHARED_RX=1"})
+        self.assertEqual(set(shared) - set(control), {"-DBENCH_PAYLOAD_SLOTS=1"})
+        self.assertFalse(set(control) - set(shared))
         off, off_roots, _ = configs["softap_server_no_software_reset"]
         self.assertEqual(off_roots, roots)
         self.assertEqual(set(off) - set(defs), {"-DESP8266_ENABLE_SOFTWARE_RESET=0"})

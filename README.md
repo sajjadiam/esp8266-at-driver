@@ -287,6 +287,7 @@ ESP8266_ENABLE_WIFI_SCAN=0
 ESP8266_ENABLE_TCP=1
 ESP8266_ENABLE_TCP_CLIENT=0
 ESP8266_ENABLE_TCP_SERVER=1
+ESP8266_ENABLE_SERVER_SHARED_RX=0
 ESP8266_ENABLE_UDP=0
 ESP8266_ENABLE_TLS=0
 ESP8266_ENABLE_IPV6=0
@@ -558,9 +559,63 @@ Focused strict C11 ASan/UBSan: 46 executable runs across both compilers,
 power cycle ON/OFF and OFF with software reset OFF and auto recovery ON.
 Disabled-only and mixed policies are rejected atomically; synthetic
 invalid phases and disabled methods cannot call the backend. Invalid
-numeric switch rejected. Full host/ARM CI pending. No target execution
-or HIL claim. RESET and EN are deliberately not split into extra switches
-in this increment; their common executor is retained.
+numeric switch rejected. Host CI [48260420336](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48260420336)
+and ARM CI [48260420494](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48260420494)
+passed for `323b611`. SoftAP linked Flash (B), with identical roots:
+
+| Software reset | Power cycle | GC | GC+LTO |
+| --- | --- | ---: | ---: |
+| ON | ON | 36232 | 35328 |
+| ON | OFF | 36156 | 35216 |
+| OFF | ON | 35056 | 34020 |
+| OFF | OFF | 34984 | 33720 |
+
+Static fixture RAM 12288 B unchanged. RESET and EN retain their common
+executor. No target execution or HIL claim.
+
+#### Shared server RX arena (P1-07)
+
+`ESP8266_ENABLE_SERVER_SHARED_RX` defaults to 0; requires TCP_SERVER and
+compiled linear or ring storage. Enable it and set TCP_CLIENT=0 to allow
+one initial RX descriptor for multiple connection records. An instance
+selecting this policy must enable TCP_SERVER and must not enable UDP,
+TLS, PASSIVE_RX or CUSTOM_AT. Keep all firmware link records and use
+max_connections=1. Ordinary per-slot initialization remains supported.
+Shared RX cannot be rebound through configure_rx. Init and qualified
+session publication assign the one descriptor to every record, without
+clearing the caller's payload memory. Admission refuses a new identity
+while any previous socket owns an incomplete frame or unread data;
+a conflicting CONNECT invalidates network trust without changing any
+record or overwriting data. Read closed data promptly; this mode is not
+transparent reconnect. See [TCP server integration](docs/TCP_SERVER_GUIDE.md).
+
+Native GCC 14.2 / Clang 17, x86-64, -Os, function/data sections and
+--gc-sections; target_report SoftAP API and fixture roots, host main.
+Identical enabled switches in the two shared-control rows; the only
+storage difference is bench_payload[5][2048] versus [1][2048].
+
+| Fixture | GCC text / bss (B) | Clang text / bss (B) | Payload (B) |
+| --- | ---: | ---: | ---: |
+| Shared policy off, five buffers | 53418 / 13080 | 52351 / 13040 | 10240 |
+| Shared policy on, five buffers | 53708 / 13080 | 52612 / 13040 | 10240 |
+| Shared policy on, one buffer | 53708 / 4888 | 52612 / 4848 | 2048 |
+
+Data unchanged (1232 B GCC, 1320 B Clang). The native fixture BSS saving
+is exactly 8192 B; the enabled guard costs 290 / 261 B linked text.
+Fixture roots measure static storage, not a bootable application. The
+ARM inventory now checks the actual sized payload symbol; no ARM result
+for this increment yet. The earlier 12288 B target fixture would have
+4096 B with only the payload array reduced, before measuring any other
+section effects. Do not equate this with full firmware RAM or stack.
+
+Focused strict C11 ASan/UBSan: 70 executable runs across five configurations
+per compiler (conditional skips included), with shared linear, ring and
+mixed compiled features. Public bootstrap tests exercise all five IDs,
+partial read, ring wrap, send, close, stale identity, same/different-ID
+unread conflicts, second open and recovery to a fresh session. Init rejects
+unsupported shared configurations before callbacks. Feature and API audits
+pass twelve configurations; six invalid-switch probes reject. Full host
+and ARM CI pending. No target execution or HIL claim.
 
 | Priority | Candidate change | Required behavior |
 | --- | --- | --- |
@@ -585,12 +640,11 @@ parallel state machines for each preset.
 
 One simultaneous accepted connection does **not** mean CIPMUX=0 or link ID
 zero. ESP-AT 2.3 listener uses multi-link normal mode. Existing API requires
-prebound storage for all five firmware-assigned link IDs even with server
-limit one. A future optional compact single-accepted-stream storage model
-may map arbitrary valid link IDs to one payload arena and retain session/
-generation identity, reject unexpected second links and prevent stale
-buffer reuse. Treat it principally as RAM optimization, not presumed Flash
-saving. Keep current storage model until tested. MBAP maximum ADU 260 B
+prebound records for all five firmware-assigned link IDs even with server
+limit one. The opt-in shared RX policy above permits one payload arena,
+retaining session/generation identity and rejecting premature reuse; the
+standard per-slot policy remains the default. This is RAM optimization
+with a measured text cost, not a Flash saving. MBAP maximum ADU 260 B
 does not bound arbitrary +IPD/TCP chunks: stream segmentation/coalescing,
 backpressure, overflow and close ordering must be verified before reducing
 buffers or adopting passive RX.

@@ -70,6 +70,11 @@
 #define ESP8266_ENABLE_NETWORK \
     (ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS)
 
+/** @brief Optional single-buffer RX policy for an exclusive TCP server. */
+#ifndef ESP8266_ENABLE_SERVER_SHARED_RX
+#define ESP8266_ENABLE_SERVER_SHARED_RX 0
+#endif
+
 /* Network services */
 /** @brief IPv6-specific operations. */
 #ifndef ESP8266_ENABLE_IPV6
@@ -227,6 +232,9 @@
 #if (ESP8266_ENABLE_TCP_SERVER != 0) && (ESP8266_ENABLE_TCP_SERVER != 1)
 #error "ESP8266_ENABLE_TCP_SERVER must be 0 or 1."
 #endif
+#if (ESP8266_ENABLE_SERVER_SHARED_RX != 0) && (ESP8266_ENABLE_SERVER_SHARED_RX != 1)
+#error "ESP8266_ENABLE_SERVER_SHARED_RX must be 0 or 1."
+#endif
 #if (ESP8266_ENABLE_UDP != 0) && (ESP8266_ENABLE_UDP != 1)
 #error "ESP8266_ENABLE_UDP must be 0 or 1."
 #endif
@@ -327,6 +335,10 @@
 #endif
 #if ESP8266_ENABLE_TCP_SERVER && !ESP8266_ENABLE_TCP
 #error "TCP_SERVER requires TCP support."
+#endif
+#if ESP8266_ENABLE_SERVER_SHARED_RX && (!ESP8266_ENABLE_TCP_SERVER || \
+    !(ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER))
+#error "SERVER_SHARED_RX requires TCP_SERVER and stream storage."
 #endif
 #if ESP8266_ENABLE_PASSIVE_RX && !ESP8266_ENABLE_NETWORK
 #error "PASSIVE_RX requires NETWORK support."

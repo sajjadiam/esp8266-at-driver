@@ -50,7 +50,12 @@ esp8266_port_t bench_port;
 uint8_t bench_line[256], bench_command[256], bench_chunk[128];
 #if ESP8266_ENABLE_NETWORK
 esp8266_connection_t bench_links[5];
-uint8_t bench_payload[5][2048];
+#ifndef BENCH_PAYLOAD_SLOTS
+#define BENCH_PAYLOAD_SLOTS 5
+#endif
+_Static_assert(BENCH_PAYLOAD_SLOTS == 5 || BENCH_PAYLOAD_SLOTS == 1,
+               "invalid fixture payload count");
+uint8_t bench_payload[BENCH_PAYLOAD_SLOTS][2048];
 #endif
 /* Link entry only. Not a bootable image; never execute on hardware. */
 void bench_entry(void) {}
@@ -107,6 +112,13 @@ def configurations() -> dict[str, tuple[list[str], tuple[str, ...], bool]]:
                      "wifi_query_hostname"), True),
         "softap_server": (defs(*tcp, "WIFI_AP", "TCP_SERVER"),
                           BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
+        "softap_server_shared_rx_control": (
+            defs(*tcp, "WIFI_AP", "TCP_SERVER", "SERVER_SHARED_RX"),
+            BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
+        "softap_server_shared_rx": (
+            defs(*tcp, "WIFI_AP", "TCP_SERVER", "SERVER_SHARED_RX") +
+            ["-DBENCH_PAYLOAD_SLOTS=1"],
+            BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
         "softap_server_no_software_reset": (
             defs(*(n for n in tcp if n != "SOFTWARE_RESET"), "WIFI_AP", "TCP_SERVER"),
             BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
@@ -229,6 +241,10 @@ def measure(prefix: str, work: Path, defs: list[str], apis: tuple[str, ...],
     missing = set(roots) - symbols.keys()
     if missing:
         raise ValueError("missing sized link roots: " + ", ".join(sorted(missing)))
+    if network:
+        expected = 2048 if "-DBENCH_PAYLOAD_SLOTS=1" in defs else 5 * 2048
+        if symbols["bench_payload"]["bytes"] != expected:
+            raise ValueError("unexpected fixture payload size")
     rows = parse_sections(run(prefix + "objdump", "-h", str(elf)))
     frames = []
     for path in sorted(work.glob("*.su")):

@@ -25,7 +25,7 @@ FEATURES = {
     "PERSISTENT_CONFIG": "PERSISTENT_CONFIG", "SLEEP": "SLEEP",
 }
 RESERVED: frozenset[str] = frozenset()
-BUILD_ONLY = frozenset({"TCP_CLIENT", "SOFTWARE_RESET", "POWER_CYCLE",
+BUILD_ONLY = frozenset({"TCP_CLIENT", "SOFTWARE_RESET", "POWER_CYCLE", "SERVER_SHARED_RX",
                         "DEFAULT_COMMAND_TABLE", "PROFILE_ESP_AT_2_3",
                         "PROFILE_ESP_AT_2_2", "PROFILE_NONOS_AT", "CUSTOM_PROFILE"})
 MINIMAL = ("WIFI", "TCP", "CUSTOM_AT", "DEFAULT_COMMAND_TABLE", "PROFILE_ESP_AT_2_3")
@@ -55,6 +55,9 @@ def modes(names: set[str]) -> dict[str, list[str]]:
         "default": [],
         "software_reset_off": ["-DESP8266_ENABLE_SOFTWARE_RESET=0"],
         "power_cycle_off": ["-DESP8266_ENABLE_POWER_CYCLE=0"],
+        "server_shared_rx": ["-DESP8266_ENABLE_TCP_SERVER=1", "-DESP8266_ENABLE_TCP_CLIENT=0",
+                             "-DESP8266_ENABLE_SERVER_SHARED_RX=1", "-DESP8266_ENABLE_CUSTOM_AT=0",
+                             "-DESP8266_ENABLE_PASSIVE_RX=0"],
         "minimal": [f"-DESP8266_ENABLE_{n}=0" for n in MINIMAL],
         "full": [f"-DESP8266_ENABLE_{n}=1" for n in sorted(names)],
         "udp": ["-DESP8266_ENABLE_TCP=0", "-DESP8266_ENABLE_UDP=1"],
