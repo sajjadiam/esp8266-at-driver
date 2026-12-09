@@ -737,8 +737,49 @@ linear/ring with all four switches combined; shared RX public lifecycle,
 compact/dense builder equivalence, physical recovery and profile
 matching pass. Disabled software reset policy rejected. Four target
 report unit tests pass; new preset tests check identical roots and
-exact switch differences. Full host/ARM CI for this change pending.
+exact switch differences. Host [48277645079](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48277645079)
+and ARM [48277645054](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48277645054)
+CI passed for `a1d890d`. Matched ARM dense baseline versus low-memory:
+38320 -> 35624 B Flash GC, 37452 -> 34308 B GC+LTO, 12288 -> 4096 B
+static RAM. The five-buffer low-memory control has identical Flash.
 No new core API, configuration switch or production preset is imposed.
+
+#### Wi-Fi typed resource isolation (P2-03)
+
+Reuse WIFI_STA, WIFI_AP and DNS guards for typed canonical stem
+selection and the shared IPv4/MAC decoders. No new switch or public
+layout change. Disabled typed stems are not selected, and the decoder
+rejects an unavailable or mismatched observation rather than defaulting
+to another interface. Both interfaces retain their exact query grammar.
+CWDHCP remains common to STA/AP. Raw AT, profile tables, unsolicited
+response classification and fault containment are unchanged.
+See the [ESP-AT 2.3 ESP8266 Wi-Fi commands](https://docs.espressif.com/projects/esp-at/en/release-v2.3.0.0_esp8266/AT_Command_Set/Wi-Fi_AT_Commands.html).
+
+Native GCC 14.2 / Clang 17, x86-64, -Os, freestanding, function/data
+sections, -fno-pie/-no-pie and --gc-sections. Same API/fixture roots
+within each comparison; no synthetic profile resources in these rows.
+The low-memory core uses all four P2-02 switch changes and one buffer.
+
+| Preset | GCC text before -> after (B) | Clang text before -> after (B) |
+| --- | ---: | ---: |
+| SoftAP server | 54296 -> 54036 | 53287 -> 53166 |
+| TCP client | 47959 -> 47695 | 46906 -> 46823 |
+| Default | 54098 -> 53906 | 53224 -> 53173 |
+| Full switches | 76737 -> 76680 | 75868 -> 76029 |
+| Low-memory core | 53468 -> 53179 | 52412 -> 52291 |
+
+Data/BSS unchanged. Full-switch Clang text increases 161 B; this is
+a measured tradeoff, not a universal saving. No ARM saving inferred.
+Source subtree and bootstrap test of the reconstructed local baseline
+match the GitHub P2-02 tree/blob. Strict C11 ASan/UBSan bootstrap and
+URC tests pass in seven configurations per compiler (28 executions):
+default, typed STA, STA+DNS, dual+DNS+compact, SoftAP, combined
+low-memory, Wi-Fi base without either interface. Added cross-interface
+IPv4/MAC rejection cases exercise existing RX/TX budget partitions.
+Object string checks verify disabled stems/prefixes in typed-only
+builds, including typed STA with default table on. CI adds these
+checks to its existing configurations. Full host/ARM CI pending;
+no HIL or runtime WCET claim.
 
 | Priority | Candidate change | Required behavior |
 | --- | --- | --- |

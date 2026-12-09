@@ -1588,6 +1588,10 @@ static void test_wifi_query_failures(void)
         {ESP8266_WIFI_MODE_STATION, esp8266_wifi_qualify_sta_ipv4, "AT+CIPSTA?\r\n",
             "+CIPSTA:ip:\"192.168.9.200\"\r\nWIFI DISCONNECT\r\n"
             "+CIPSTA:gateway:\"192.168.9.1\"\r\n+CIPSTA:netmask:\"255.255.255.0\"\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_STATION, esp8266_wifi_qualify_sta_ipv4, "AT+CIPSTA?\r\n",
+            "+CIPAP:ip:\"192.168.9.1\"\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_STATION, esp8266_wifi_query_sta_mac, "AT+CIPSTAMAC?\r\n",
+            "+CIPAPMAC:\"02:01:02:03:04:05\"\r\nOK\r\n"},
         {ESP8266_WIFI_MODE_STATION, esp8266_wifi_query_sta_mac, "AT+CIPSTAMAC?\r\n",
             "+CIPSTAMAC:\"01:02:03:04:05:06\"\r\nOK\r\n"},
         {ESP8266_WIFI_MODE_STATION, esp8266_wifi_query_sta_mac, "AT+CIPSTAMAC?\r\n",
@@ -1613,6 +1617,8 @@ static void test_wifi_query_failures(void)
             "+CIPAP:netmask:\"255.0.255.0\"\r\nOK\r\n"},
         {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_qualify_ap_ipv4, "AT+CIPAP?\r\n",
             "+CIPSTA:ip:\"192.168.9.1\"\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_query_ap_mac, "AT+CIPAPMAC?\r\n",
+            "+CIPSTAMAC:\"02:01:02:03:04:05\"\r\nOK\r\n"},
         {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_query_ap_mac, "AT+CIPAPMAC?\r\n",
             "+CIPAPMAC:\"00:00:00:00:00:00\"\r\nOK\r\n"},
 #endif

@@ -41,6 +41,13 @@ for cc in gcc clang; do
             typed_network) defs='-DESP8266_ENABLE_CUSTOM_AT=0' ;;
         esac
         build_core
+        if [ "$mode" = typed_network ]; then
+            strings -a "$build/esp8266.o" > "$build/wifi-strings"
+            if grep -Ex '(AT\+CWSAP|AT\+CIPAP|AT\+CIPAPMAC|AT\+CWDHCPS|AT\+CIPDNS|\+CIPAP:(ip|gateway|netmask):|\+CIPAPMAC:)' "$build/wifi-strings"; then
+                echo "Unexpected disabled AP/DNS stem or prefix" >&2
+                exit 1
+            fi
+        fi
         # The owner example is compile-checked, not target-executed.
         "$cc" $flags $defs -ffreestanding -Isrc -Iexamples -c examples/owner_service.c -o "$build/owner_service.o"
         printf '%s %s: ' "$cc" "$mode"
@@ -391,6 +398,11 @@ for cc in gcc clang; do
         if [ "$mode" = server_softap_minimal ] || [ "$mode" = server_low_memory_linear ] || [ "$mode" = server_low_memory_ring ]; then
             if grep -Eq '[[:space:]][TtRrDd][[:space:]]esp8266_(connect|net_host|wifi_join|wifi_leave|wifi_scan|wifi_configure_dns|pull_rx|send_datagram|receive_datagram|default_commands)$' "$build/server-symbols"; then
                 echo "Unexpected disabled feature symbol in minimal SoftAP server build" >&2
+                exit 1
+            fi
+            strings -a "$build/esp8266.o" > "$build/wifi-strings"
+            if grep -Ex '(AT\+CWJAP|AT\+CWQAP|AT\+CIPSTA|AT\+CIPSTAMAC|AT\+CWHOSTNAME|AT\+CIPDNS|\+CIPSTA:(ip|gateway|netmask):|\+CIPSTAMAC:)' "$build/wifi-strings"; then
+                echo "Unexpected disabled STA/DNS stem or prefix" >&2
                 exit 1
             fi
             for api in wifi_prepare_volatile wifi_set_mode wifi_configure_ap wifi_set_dhcp_server_enabled wifi_qualify_ap_ipv4 send read disconnect qualify_network; do

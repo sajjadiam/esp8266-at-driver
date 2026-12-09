@@ -2484,18 +2484,27 @@ static esp8266_status_t esp8266_wifi_admit(
             effects == ESP8266_AT_EFFECT_NONE ? ESP8266_AT_QUERY : ESP8266_AT_SET
     };
     const char *stem = command == ESP8266_CMD_SYSSTORE ? "AT+SYSSTORE" :
+#if ESP8266_ENABLE_WIFI_STA
         command == ESP8266_CMD_CWJAP ? "AT+CWJAP" :
         command == ESP8266_CMD_CWQAP ? "AT+CWQAP" :
-        command == ESP8266_CMD_CWDHCP ? "AT+CWDHCP" :
         command == ESP8266_CMD_CIPSTA ? "AT+CIPSTA" :
+        command == ESP8266_CMD_CIPSTAMAC ? "AT+CIPSTAMAC" :
+        command == ESP8266_CMD_CWHOSTNAME ? "AT+CWHOSTNAME" :
+#if ESP8266_ENABLE_DNS
+        command == ESP8266_CMD_CIPDNS ? "AT+CIPDNS" :
+#endif
+#endif
+#if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
+        command == ESP8266_CMD_CWDHCP ? "AT+CWDHCP" :
+#endif
+#if ESP8266_ENABLE_WIFI_AP
         command == ESP8266_CMD_CWSAP ? "AT+CWSAP" :
         command == ESP8266_CMD_CIPAP ? "AT+CIPAP" :
         command == ESP8266_CMD_CWDHCPS ? "AT+CWDHCPS" :
-        command == ESP8266_CMD_CIPSTAMAC ? "AT+CIPSTAMAC" :
         command == ESP8266_CMD_CIPAPMAC ? "AT+CIPAPMAC" :
-        command == ESP8266_CMD_CWHOSTNAME ? "AT+CWHOSTNAME" :
-        command == ESP8266_CMD_CIPDNS ? "AT+CIPDNS" : "AT+CWMODE";
-    if (!esp8266_submit_rule_valid(h, &cmd, &rule, stem)) {
+#endif
+        command == ESP8266_CMD_CWMODE ? "AT+CWMODE" : NULL;
+    if (!stem || !esp8266_submit_rule_valid(h, &cmd, &rule, stem)) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
     esp8266_transaction_context_t next = {
@@ -7005,9 +7014,23 @@ static bool esp8266_wifi_parse_ipv4(const esp8266_const_buffer_t *line,
 static bool esp8266_wifi_ipv4_line(esp8266_transaction_context_t *t,
                                       const esp8266_const_buffer_t *line)
 {
+#if ESP8266_ENABLE_WIFI_AP
     static const char *const ap[] = {"+CIPAP:ip:", "+CIPAP:gateway:", "+CIPAP:netmask:"};
+#endif
+#if ESP8266_ENABLE_WIFI_STA
     static const char *const sta[] = {"+CIPSTA:ip:", "+CIPSTA:gateway:", "+CIPSTA:netmask:"};
-    const char *const *prefixes = t->wifi_observation == ESP8266_WIFI_OBS_AP_IPV4 ? ap : sta;
+#endif
+    const char *const *prefixes =
+#if ESP8266_ENABLE_WIFI_AP
+        t->wifi_observation == ESP8266_WIFI_OBS_AP_IPV4 ? ap :
+#endif
+#if ESP8266_ENABLE_WIFI_STA
+        t->wifi_observation == ESP8266_WIFI_OBS_STA_IPV4 ? sta :
+#endif
+        NULL;
+    if (!prefixes) {
+        return false;
+    }
     esp8266_ipv4_t *const values[] = {&t->ipv4_candidate.address,
         &t->ipv4_candidate.gateway, &t->ipv4_candidate.netmask};
     for (size_t field = 0u; field < 3u; ++field) {
@@ -7067,8 +7090,17 @@ static bool esp8266_wifi_mac_nibble(uint8_t byte, uint8_t *value)
 static bool esp8266_wifi_mac_line(esp8266_transaction_context_t *t,
                                   const esp8266_const_buffer_t *line)
 {
-    const char *prefix = t->wifi_observation == ESP8266_WIFI_OBS_AP_MAC ?
-        "+CIPAPMAC:" : "+CIPSTAMAC:";
+    const char *prefix =
+#if ESP8266_ENABLE_WIFI_AP
+        t->wifi_observation == ESP8266_WIFI_OBS_AP_MAC ? "+CIPAPMAC:" :
+#endif
+#if ESP8266_ENABLE_WIFI_STA
+        t->wifi_observation == ESP8266_WIFI_OBS_STA_MAC ? "+CIPSTAMAC:" :
+#endif
+        NULL;
+    if (!prefix) {
+        return false;
+    }
     size_t at = 0u;
     while (at < line->length && prefix[at] && line->data[at] == (uint8_t)prefix[at]) {
         ++at;
