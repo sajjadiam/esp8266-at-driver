@@ -361,6 +361,10 @@ def main() -> None:
                 )
                 row = report["results"][key]["totals"]
                 print(f"{key}: {row}", flush=True)
+                if name == "softap_server_low_memory" and opt == "-Os" and variant == "gc":
+                    for frame in sorted(report["results"][key]["stack_frames"],
+                                        key=lambda item: (-item["bytes"], item["function"]))[:12]:
+                        print(f"{key} single stack frame: {frame}", flush=True)
     (output / "report.json").write_text(
         json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8",
     )

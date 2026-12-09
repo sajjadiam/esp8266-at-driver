@@ -570,3 +570,18 @@ for cc in gcc clang; do
         "$build/test"
     done
 done
+
+# Compile the minimal attach/physical-only core with all optional features off.
+for cc in gcc clang; do
+    defs=$(sed -n 's/^#ifndef ESP8266_ENABLE_\([A-Z0-9_]*\)$/\1/p' src/esp8266_config.h |
+        while IFS= read -r feature; do
+            case "$feature" in
+                PROFILE_ESP_AT_2_3) printf '%s ' "-DESP8266_ENABLE_$feature=1" ;;
+                *) printf '%s ' "-DESP8266_ENABLE_$feature=0" ;;
+            esac
+        done)
+    build_core
+    printf '%s minimal physical-only init: ' "$cc"
+    "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_init.c -o "$build/test"
+    "$build/test"
+done

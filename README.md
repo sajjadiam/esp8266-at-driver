@@ -813,7 +813,53 @@ and 488 B Clang (static). Not a call-chain or target high-water bound.
 Focused strict C11 ASan/UBSan diagnostics: 90 executable runs across
 both compilers including conditional skips. Source and port subtree
 hashes match bde2a58. CI adds both link audits and logging-only checks.
-No core/API change; full CI for P3-01 pending.
+No core/API change. Host CI
+[48284059432](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48284059432)
+and ARM CI [48284059311](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48284059311)
+passed for f97c956.
+
+#### Server admission stack footprint (P3-02)
+
+The executor now builds into its own zero-initialized private plan
+rather than staging a second complete plan. The standalone planner
+retains unchanged-output-on-error semantics. All preflight checks and
+the clock sample precede state publication. Timeout resolution shares
+the same policy but the parent preflight uses only transaction options,
+not a complete command descriptor. No public layout, wire protocol,
+heap allocation or persistent workspace increase. The otherwise unused
+recovery boundary helper is also gated when all of its users are off.
+
+Same low-memory switches, -Os, freestanding, function/data sections
+and -fstack-usage. Measured compiler single frames and esp8266.c object
+GNU size text column (B), before -> after:
+
+| Compiler/target | Admission frame (B) | Object text (B) |
+| --- | ---: | ---: |
+| GCC 14.2 x86-64 | 560 -> 352 | 44284 -> 44185 |
+| Clang 17 x86-64 | 488 -> 360 | 44725 -> 44655 |
+| Clang 17 Cortex-M0+ Thumb | 440 -> 328 | 34789 -> 34789 |
+
+GCC reports the optimized part.0 frame as dynamic,bounded and a separate
+8 B wrapper; Clang reports static frames. These are compiler frame
+records, not maximum call-chain stack. ARM Clang output is a cross-
+compiled object, not linked ARM GCC Flash or a target execution.
+Data/BSS unchanged. With all switches on the ARM Clang object text
+increases 38 B while the admission frame falls 440 -> 328 B. The ARM
+inventory now logs the twelve largest single frames in the low-memory
+-Os/GC preset; all frame evidence remains in report.json.
+
+Strict C11 ASan/UBSan focused matrix: 126 executable runs across six
+configurations per compiler (conditional exclusions included): server,
+compact, combined low-memory linear/ring, full and minimal. Client
+send fixture is run only in client-enabled configurations; actual
+server send remains covered by the server lifecycle tests. Eight new
+late admission failures compare the complete fixture byte-for-byte
+and reject any clock callback. Zero optional prompt/send timeout is
+accepted for non-SEND commands. Minimal build initially exposed an
+unused helper when software reset and all typed/raw users were off;
+the new guard and minimal regression fix this. Source subtree and
+executor test baseline match f97c956. Full CI and ARM GCC linked
+measurement pending. No HIL or stack high-water claim.
 
 | Priority | Candidate change | Required behavior |
 | --- | --- | --- |

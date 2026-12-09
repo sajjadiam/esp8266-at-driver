@@ -633,6 +633,60 @@ static void test_public_api(void)
     assert(f.links[4].state == ESP8266_CONNECTION_OPEN && f.links[4].buffered_rx_bytes == 3u);
 }
 
+/* Every late preflight rejection must leave caller-owned storage unchanged. */
+static uint32_t rejected_clock(void *context)
+{
+    (void)context;
+    assert(false);
+    return 0u;
+}
+
+static void test_admission_atomic(void)
+{
+    static const esp8266_status_t expected[] = {
+        ESP8266_ERROR_BUFFER_OVERFLOW, ESP8266_ERROR_UNSUPPORTED,
+        ESP8266_ERROR_INVALID_STATE, ESP8266_ERROR_ID_EXHAUSTED,
+        ESP8266_ERROR_INVALID_CONFIG, ESP8266_ERROR_INVALID_CONFIG,
+        ESP8266_ERROR_INVALID_STATE, ESP8266_ERROR_INVALID_STATE
+    };
+    fixture_t f;
+    for (size_t i = 0u; i < sizeof(expected) / sizeof(expected[0]); ++i) {
+        setup(&f);
+        esp8266_profile_t selected = profile;
+        f.h.profile = &selected;
+        f.port.required.now_ms = rejected_clock;
+        memset(f.wire, 0xA5, sizeof(f.wire));
+        memset(f.line, 0x5A, sizeof(f.line));
+        memset(f.chunk, 0x3C, sizeof(f.chunk));
+        switch (i) {
+        case 0u: f.h.config.workspace.command.capacity = 16u; break;
+        case 1u:
+#if ESP8266_ENABLE_COMPACT_PROFILE_RULES
+            --selected.compact_rule_count;
+#else
+            selected.rule_count = (size_t)ESP8266_CMD_CIPSTO;
+#endif
+            break;
+        case 2u: selected.limits.max_frame_length = 0u; break;
+        case 3u: f.h.next_transaction_id = UINT32_MAX - 3u; break;
+        case 4u: f.h.config.timeouts.command_ms = 0u; break;
+        case 5u: f.h.config.timeouts.prompt_ms = UINT32_MAX; break;
+        case 6u: f.h.network.server.session_id = f.h.session_id; break;
+        default: f.h.config.network.max_rx_chunk_size = 0u; break;
+        }
+        uint8_t before[sizeof(f)];
+        memcpy(before, &f, sizeof(f));
+        assert(esp8266_server_execute_start(&f.h, &config, 60u, 500u) == expected[i]);
+        assert(!memcmp(before, &f, sizeof(f)));
+    }
+    /* Non-SEND commands do not require nonzero prompt/send intervals. */
+    setup(&f);
+    f.h.config.timeouts.prompt_ms = 0u;
+    f.h.config.timeouts.send_result_ms = 0u;
+    assert(esp8266_server_execute_start(&f.h, &config, 60u, 500u) == ESP8266_PENDING);
+    assert(f.h.network.server.executor_active && f.h.network.server.plan.stop.length);
+}
+
 static void test_rejections(void)
 {
     fixture_t f;
@@ -672,6 +726,7 @@ int main(void)
 #if ESP8266_ENABLE_DEFAULT_COMMAND_TABLE
     test_lifecycle(true);
 #endif
+    test_admission_atomic();
     test_rejections();
     test_socket_operations();
     test_close_reuse_conflict();

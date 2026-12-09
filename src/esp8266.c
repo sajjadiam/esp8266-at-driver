@@ -991,6 +991,7 @@ esp8266_status_t esp8266_start(esp8266_handle_t *handle)
  * API 04: esp8266_recover
  * ========================================================================= */
 
+#if ESP8266_ENABLE_SOFTWARE_RESET || ESP8266_ENABLE_CUSTOM_AT || ESP8266_ENABLE_NETWORK || ESP8266_ENABLE_WIFI
 /* Software reset needs a previously trusted command boundary, not just an idle slot. */
 static bool esp8266_recovery_boundary_valid(const esp8266_handle_t *handle)
 {
@@ -1002,6 +1003,7 @@ static bool esp8266_recovery_boundary_valid(const esp8266_handle_t *handle)
         parser->chunk_offset == parser->chunk_length &&
         parser->frame_remaining == 0u && !parser->frame_deadline_valid;
 }
+#endif
 
 #if ESP8266_ENABLE_SOFTWARE_RESET
 /* Do not infer reset support from a command name or mix sparse command tables. */
@@ -1835,24 +1837,32 @@ static bool esp8266_submit_send_valid(
 #endif
 
 /* Resolve zero overrides without extending any active transaction deadline. */
-static bool esp8266_submit_timeouts(
+static bool esp8266_submit_options(
     const esp8266_handle_t *handle,
-    esp8266_command_t *command
+    esp8266_transaction_options_t *o,
+    bool send
 )
 {
     const esp8266_timeout_config_t *d = &handle->config.timeouts;
-    esp8266_transaction_options_t *o = &command->options;
     o->tx_timeout_ms = o->tx_timeout_ms ? o->tx_timeout_ms : d->tx_ms;
     o->response_timeout_ms = o->response_timeout_ms ? o->response_timeout_ms : d->command_ms;
     o->prompt_timeout_ms = o->prompt_timeout_ms ? o->prompt_timeout_ms : d->prompt_ms;
     o->send_timeout_ms = o->send_timeout_ms ? o->send_timeout_ms : d->send_result_ms;
     o->overall_timeout_ms = o->overall_timeout_ms ? o->overall_timeout_ms : d->overall_ms;
-    const bool send = command->completion == ESP8266_COMPLETION_PROMPT_SEND;
     return esp8266_interval_valid(o->tx_timeout_ms, true) &&
         esp8266_interval_valid(o->response_timeout_ms, true) &&
         esp8266_interval_valid(o->prompt_timeout_ms, send) &&
         esp8266_interval_valid(o->send_timeout_ms, send) &&
         esp8266_interval_valid(o->overall_timeout_ms, true);
+}
+
+static bool esp8266_submit_timeouts(
+    const esp8266_handle_t *handle,
+    esp8266_command_t *command
+)
+{
+    return esp8266_submit_options(handle, &command->options,
+        command->completion == ESP8266_COMPLETION_PROMPT_SEND);
 }
 
 /* Reject declared overlapping spans before staging; object validity is a precondition. */
@@ -2107,7 +2117,7 @@ esp8266_status_t esp8266_server_execute_start(
         return ESP8266_ERROR_BUSY;
     }
     esp8266_server_state_t next = {0};
-    esp8266_status_t status = esp8266_server_plan(h, config, timeout_s, &next.plan);
+    esp8266_status_t status = esp8266_server_plan_stage(h, config, timeout_s, &next.plan);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -2123,8 +2133,8 @@ esp8266_status_t esp8266_server_execute_start(
     if (!first_child) {
         return ESP8266_ERROR_ID_EXHAUSTED;
     }
-    esp8266_command_t command = {0};
-    if (!esp8266_submit_timeouts(h, &command)) {
+    esp8266_transaction_options_t options = {0};
+    if (!esp8266_submit_options(h, &options, false)) {
         return ESP8266_ERROR_INVALID_CONFIG;
     }
     /* begin clears its target, so initialize the phase separately from the plan. */

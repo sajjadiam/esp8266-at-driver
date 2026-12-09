@@ -111,7 +111,10 @@ static inline bool esp8266_server_slot_ready(const esp8266_connection_t *c, uint
  * The future executor must query it, own URCs before START TX, and revalidate
  * at each transition. Output must be disjoint from all bound driver storage.
  */
-static inline esp8266_status_t esp8266_server_plan(
+/* Private staging: caller owns a zero-initialized, disjoint plan. On
+ * failure it may be partially written; never publish it before success.
+ */
+static inline esp8266_status_t esp8266_server_plan_stage(
     const esp8266_handle_t *h, const esp8266_server_config_t *config,
     uint16_t timeout_s, esp8266_server_plan_t *plan)
 {
@@ -167,16 +170,15 @@ static inline esp8266_status_t esp8266_server_plan(
             return ESP8266_ERROR_INVALID_STATE;
         }
     }
-    esp8266_server_plan_t next = {0};
     uint8_t parameters[7];
     esp8266_status_t status = esp8266_server_build(h, ESP8266_CMD_CIPSERVER, true,
-        "AT+CIPSERVER", NULL, 0u, &next.query);
+        "AT+CIPSERVER", NULL, 0u, &plan->query);
     if (status != ESP8266_OK) {
         return status;
     }
     size_t n = esp8266_server_decimal(parameters, config->max_connections);
     status = esp8266_server_build(h, ESP8266_CMD_CIPSERVERMAXCONN, false,
-        "AT+CIPSERVERMAXCONN", parameters, n, &next.limit);
+        "AT+CIPSERVERMAXCONN", parameters, n, &plan->limit);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -184,25 +186,38 @@ static inline esp8266_status_t esp8266_server_plan(
     parameters[1] = ',';
     n = 2u + esp8266_server_decimal(parameters + 2u, config->port);
     status = esp8266_server_build(h, ESP8266_CMD_CIPSERVER, false,
-        "AT+CIPSERVER", parameters, n, &next.start);
+        "AT+CIPSERVER", parameters, n, &plan->start);
     if (status != ESP8266_OK) {
         return status;
     }
     n = esp8266_server_decimal(parameters, timeout_s);
     status = esp8266_server_build(h, ESP8266_CMD_CIPSTO, false,
-        "AT+CIPSTO", parameters, n, &next.timeout);
+        "AT+CIPSTO", parameters, n, &plan->timeout);
     if (status != ESP8266_OK) {
         return status;
     }
     /* Stop accepting without implicitly destroying existing connections. */
     static const uint8_t stop[] = "0,0";
-    status = esp8266_server_build(h, ESP8266_CMD_CIPSERVER, false,
-        "AT+CIPSERVER", stop, sizeof(stop) - 1u, &next.stop);
-    if (status != ESP8266_OK) {
-        return status;
+    return esp8266_server_build(h, ESP8266_CMD_CIPSERVER, false,
+        "AT+CIPSERVER", stop, sizeof(stop) - 1u, &plan->stop);
+}
+
+/* Standalone planner preserves the output on any failure. The executor
+ * already owns private staging and does not need a second complete plan.
+ */
+static inline esp8266_status_t esp8266_server_plan(
+    const esp8266_handle_t *h, const esp8266_server_config_t *config,
+    uint16_t timeout_s, esp8266_server_plan_t *plan)
+{
+    if (!plan) {
+        return ESP8266_ERROR_INVALID_ARG;
     }
-    *plan = next;
-    return ESP8266_OK;
+    esp8266_server_plan_t next = {0};
+    const esp8266_status_t status = esp8266_server_plan_stage(h, config, timeout_s, &next);
+    if (status == ESP8266_OK) {
+        *plan = next;
+    }
+    return status;
 }
 
 #endif /* ESP8266_ENABLE_TCP_SERVER */
