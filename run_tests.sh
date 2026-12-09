@@ -280,6 +280,33 @@ for cc in gcc clang; do
     done
     printf '%s TCP_CLIENT dependency checks: PASS\n' "$cc"
 done
+# Passive framing is optional; the prefix safety boundary is not.
+for cc in gcc clang; do
+    for mode in passive_on passive_off; do
+        case "$mode" in
+            passive_on) defs='-DESP8266_ENABLE_PASSIVE_RX=1' ;;
+            passive_off) defs='-DESP8266_ENABLE_PASSIVE_RX=0' ;;
+        esac
+        build_core
+        for test in parser_passive parser_dispatch parser_partition bootstrap_process; do
+            printf '%s %s %s: ' "$cc" "$mode" "$test"
+            "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" "tests/host/test_$test.c" -o "$build/test"
+            "$build/test"
+        done
+        nm --defined-only "$build/esp8266_parser.o" > "$build/parser-symbols"
+        if [ "$mode" = passive_off ]; then
+            if grep -Eq '[[:space:]][Tt][[:space:]]esp8266_(parser_pending_step|parser_recvdata_step|pending_finish|recvdata_finish)$' "$build/parser-symbols"; then
+                echo "Unexpected passive parser symbol in disabled build" >&2
+                exit 1
+            fi
+        else
+            for api in pending_step recvdata_step; do
+                grep -Eq "[[:space:]]T[[:space:]]esp8266_parser_$api$" "$build/parser-symbols"
+            done
+        fi
+        printf '%s %s parser symbols: PASS\n' "$cc" "$mode"
+    done
+done
 # TCP server must work without CUSTOM_AT and with either stream storage
 # implementation independently. Use the actual public-init fixture.
 for cc in gcc clang; do

@@ -412,6 +412,7 @@ esp8266_status_t esp8266_parser_binary_discard(esp8266_parser_context_t *parser)
     return ESP8266_OK;
 }
 
+#if ESP8266_ENABLE_PASSIVE_RX
 /* P06 retained header bounds exclude the terminal LF or comma. */
 enum {
     ESP8266_PENDING_HEADER_MAX = 21,
@@ -617,6 +618,8 @@ esp8266_ipd_result_t esp8266_parser_recvdata_step(
     return (esp8266_ipd_result_t){.kind = ESP8266_PARSE_MORE};
 }
 
+#endif
+
 /* =========================================================================
  * Internal P07: esp8266_parser_frame_arm
  * ========================================================================= */
@@ -693,17 +696,28 @@ static esp8266_ipd_result_t esp8266_dispatch_header(
     uint8_t byte
 )
 {
+#if ESP8266_ENABLE_PASSIVE_RX
     if (parser->line_length >= ESP8266_RECVDATA_PREFIX_LENGTH &&
         esp8266_parser_prefix(line, ESP8266_RECVDATA_PREFIX_LENGTH, "+CIPRECVDATA",
                                ESP8266_RECVDATA_PREFIX_LENGTH)) {
         return esp8266_parser_recvdata_step(parser, line, &input->recvdata, byte);
     }
+#else
+    /* Keep prefix recognition, but never authorize a passive binary response. */
+    if (parser->line_length < ESP8266_IPD_PREFIX_LENGTH ||
+        !esp8266_parser_prefix(line, ESP8266_IPD_PREFIX_LENGTH, "+IPD",
+                               ESP8266_IPD_PREFIX_LENGTH)) {
+        return esp8266_ipd_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+    }
+#endif
     if (input->ipd_mode == ESP8266_DISPATCH_IPD_ACTIVE) {
         return esp8266_parser_ipd_step(parser, line, &input->active, byte);
     }
+#if ESP8266_ENABLE_PASSIVE_RX
     if (input->ipd_mode == ESP8266_DISPATCH_IPD_PASSIVE) {
         return esp8266_parser_pending_step(parser, line, &input->passive, byte);
     }
+#endif
     return esp8266_ipd_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
 }
 

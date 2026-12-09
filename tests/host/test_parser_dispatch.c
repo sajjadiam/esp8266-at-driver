@@ -70,6 +70,7 @@ static void esp8266_test_stream(size_t split, bool discard)
     if (!discard) { assert(memcmp(delivered, expected, sizeof(expected)) == 0); }
 }
 
+#if ESP8266_ENABLE_PASSIVE_RX
 static void esp8266_test_passive(void)
 {
     uint8_t rx[] = "+IPD,1,7\r\n+CIPRECVDATA:2,AB\r\nOK\r\n>";
@@ -110,6 +111,56 @@ static void esp8266_test_passive(void)
     }
     assert(pending == 1u && frames == 1u && prompts == 1u && lines == 1u);
 }
+
+#else
+/* Disabled grammar must not consume a payload or resynchronize on embedded OK. */
+static void esp8266_test_passive_disabled(void)
+{
+    static const char *const wires[] = {
+        "+CIPRECVDATA:4,OK\r\nOK\r\n", "+IPD,1,7\r\nOK\r\n",
+        "+IPD,1,4:OK\r\nOK\r\n"
+    };
+    for (size_t i = 0u; i < sizeof(wires) / sizeof(wires[0]); ++i) {
+        for (size_t split = 1u; split <= 24u; ++split) {
+            uint8_t line[80], rx[24];
+            const esp8266_workspace_t workspace = {
+                .line = {line, sizeof(line)}, .rx_chunk = {rx, sizeof(rx)}
+            };
+            const esp8266_dispatch_input_t input = {
+                .active = {.max_frame_length = 100u, .max_link_id = 4u, .multiple = true},
+                .frame_ms = 100u, .max_bytes = split,
+                .ipd_mode = i == 2u ? ESP8266_DISPATCH_IPD_PASSIVE : ESP8266_DISPATCH_IPD_ACTIVE
+            };
+            esp8266_parser_context_t parser = {0};
+            esp8266_status_t status = ESP8266_OK;
+            const size_t total = strlen(wires[i]);
+            for (size_t base = 0u; base < total && status == ESP8266_OK;) {
+                const size_t count = total - base < split ? total - base : split;
+                memcpy(rx, wires[i] + base, count);
+                parser.chunk_length = count;
+                parser.chunk_offset = 0u;
+                while (parser.chunk_offset < count && status == ESP8266_OK) {
+                    const esp8266_dispatch_result_t result =
+                        esp8266_parser_dispatch(&parser, &workspace, &input);
+                    status = result.status;
+                    assert(result.kind != ESP8266_PARSE_PAYLOAD &&
+                           result.kind != ESP8266_PARSE_FRAME_START &&
+                           result.kind != ESP8266_PARSE_PENDING_DATA &&
+                           result.kind != ESP8266_PARSE_LINE);
+                }
+                base += parser.chunk_offset;
+                if (status != ESP8266_OK) {
+                    assert(base == (i == 0u ? 13u : i == 1u ? 9u : 5u));
+                }
+            }
+            assert(status == ESP8266_ERROR_PARSER && parser.state == ESP8266_PARSER_LOST);
+            assert(!parser.frame_deadline_valid && !parser.frame_remaining);
+            assert(esp8266_parser_dispatch(&parser, &workspace, &input).status ==
+                   ESP8266_ERROR_SYNC_LOST);
+        }
+    }
+}
+#endif
 
 static void esp8266_test_guard(void)
 {
@@ -152,8 +203,12 @@ int main(void)
         esp8266_test_stream(split, false);
         esp8266_test_stream(split, true);
     }
+#if ESP8266_ENABLE_PASSIVE_RX
     esp8266_test_passive();
+#else
+    esp8266_test_passive_disabled();
+#endif
     esp8266_test_guard();
-    puts("P08 dispatcher PASS (48 chunk/discard cases, passive, guard)");
+    puts("P08 dispatcher PASS (48 chunk/discard cases, passive selection, guard)");
     return 0;
 }

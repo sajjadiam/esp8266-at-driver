@@ -1879,6 +1879,34 @@ static void server_public_setup(fixture_t *f, esp8266_time_t now)
     assert(net_command(f, "AT+CIPDINFO=0\r\n", "OK\r\n", ESP8266_AT_EFFECT_PARSER, 4u, 4u) == ESP8266_OK);
 }
 
+#if !ESP8266_ENABLE_PASSIVE_RX
+/* A qualified active network must reject unsolicited passive wire records. */
+static void test_server_passive_disabled(void)
+{
+    static const char *const wires[] = {
+        "+CIPRECVDATA:4,OK\r\nOK\r\n", "+IPD,1,4\r\nOK\r\n"
+    };
+    for (size_t i = 0u; i < sizeof(wires) / sizeof(wires[0]); ++i) {
+        for (size_t rx = 1u; rx <= 4u; ++rx) {
+            fixture_t f;
+            server_public_setup(&f, 7u);
+            assert(f.h.network.table_valid && f.h.network.rx_mode == ESP8266_RX_MODE_ACTIVE);
+            enqueue_text(&f, wires[i]);
+            for (size_t j = 0u; j < 64u && f.h.state == ESP8266_STATE_READY; ++j) {
+                (void)step(&f, rx, 4u, 0u);
+            }
+            assert(f.h.state == ESP8266_STATE_FAULT && f.h.fault.latched);
+            assert(f.h.fault.source == ESP8266_ERROR_SOURCE_PARSER);
+            assert(f.h.fault.status == (i == 0u ? ESP8266_ERROR_PROTOCOL : ESP8266_ERROR_PARSER));
+            assert(!f.h.network.table_valid);
+            for (size_t k = 0u; k < 2u; ++k) {
+                assert(!f.links[k].buffered_rx_bytes && !f.links[k].firmware_pending_rx_bytes);
+            }
+        }
+    }
+}
+#endif
+
 static void test_server_recovery_result(void)
 {
     static const char *const wires[] = {
@@ -2602,6 +2630,9 @@ int main(void)
 #if ESP8266_ENABLE_TCP_SERVER
         test_server_recovery_result();
         test_server_public_lifecycle();
+#if !ESP8266_ENABLE_PASSIVE_RX
+        test_server_passive_disabled();
+#endif
 #endif
 #if ESP8266_ENABLE_TCP_CLIENT && ESP8266_ENABLE_PASSIVE_RX
         test_passive_pull();

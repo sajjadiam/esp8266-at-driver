@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#if ESP8266_ENABLE_PASSIVE_RX
 #define TEST_CAPACITY 80u
 
 typedef struct {
@@ -290,8 +291,11 @@ static void esp8266_test_mode_mismatch(void)
     assert(r.kind == ESP8266_PARSE_FRAMING_ERROR && f.parser.state == ESP8266_PARSER_LOST);
 }
 
+#endif
+
 int main(void)
 {
+#if ESP8266_ENABLE_PASSIVE_RX
     esp8266_test_pending();
     esp8266_test_recvdata();
     esp8266_test_bad_pending();
@@ -301,5 +305,8 @@ int main(void)
     esp8266_test_capacity();
     esp8266_test_mode_mismatch();
     puts("PASS passive grammar, authorization, 160 capacity cases and 261 payload splits");
+#else
+    puts("SKIP passive primitives (disabled); rejection tested in parser_dispatch");
+#endif
     return 0;
 }

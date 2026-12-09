@@ -346,11 +346,47 @@ focused sanitized server/UDP regression pass; the full local matrix hit
 its execution time limit. Target ELF and HIL qualification are pending.
 These object sizes are not linked target Flash or application RAM.
 
+#### Passive RX isolation (P1-02)
+
+The existing `ESP8266_ENABLE_PASSIVE_RX=0` now removes the private passive
+IPD and CIPRECVDATA decoder declarations, definitions and dispatcher
+fields. Prefix recognition stays unconditional: an unexpected passive
+response must fail closed, not be parsed as ordinary AT text. Active IPD,
+frame deadlines, sticky framing loss and public connection/handle fields
+are unchanged. Observed receive mode remains part of network qualification.
+The switch does not remove raw command table entries or add an ACTIVE_RX
+switch. Compile every translation unit with the same configuration.
+
+Measured against local P1-01 (`6cc9cb6`), identical minimal SoftAP server
+switches (TCP_CLIENT=0, PASSIVE_RX=0), x86-64, `-Os`, freestanding,
+function/data sections, five core objects, GNU `size`, before linking:
+
+| Compiler | Before text (B) | After text (B) | Reduction (B) |
+| --- | ---: | ---: | ---: |
+| GCC 14.2 | 54701 | 53403 | 1298 |
+| Clang 17 | 55301 | 53668 | 1633 |
+
+Object data remains 728 B (GCC) / 768 B (Clang); object BSS remains zero.
+The native private dispatcher input decreases from 48 to 32 B; the public
+handle (1176 B) and connection (120 B) are unchanged in this configuration.
+These are not linked ARM Flash, target stack or application RAM measurements.
+Local strict C11 ASan/UBSan: focused GCC/Clang tests in default, passive-off,
+minimal core, minimal SoftAP server and UDP/passive-off builds pass; disabled
+passive primitive tests skip by design and rejection is exercised in the
+active dispatcher. The disabled parser rejects unsolicited receive-data,
+passive notifications under active grammar and attempts to authorize a
+disabled passive grammar across 24 chunk sizes each. Server READY rejection
+is checked with a qualified active network, alongside normal server lifecycle.
+Four default/passive-off CTest runs (49 tests each), API/feature audits and
+two 100000-run parser fuzz campaigns pass. The fuzz linker emitted an
+`.eh_frame_hdr` diagnostic but exited successfully; no sanitizer failure
+was reported. Full shell regression matrix, ARM ELF and HIL are not claimed.
+
 | Priority | Candidate change | Required behavior |
 | --- | --- | --- |
 | P0 | Measure existing build switches and fix the protocol regression | Establish a reproducible minimal linked baseline before structural changes. |
 | P1 | `ESP8266_ENABLE_TCP_CLIENT` (implemented, target qualification pending) | Compile out outbound CIPSTART, remote-host validation, client reservation/URC and client-only response paths; keep shared send/read/close, accepted sockets and TCP server independent of the client. Audit both headers and implementations. |
-| P1 | Independent active RX / passive RX selection (e.g. new `ESP8266_ENABLE_ACTIVE_RX`) | Remove unused receive grammar/delivery paths and private state, but keep enough bounded framing/URC detection to reject unexpected wire modes safely. Server currently requires active RX and linear or ring storage. No passive-server support implied. |
+| P1 | Passive decoder isolation implemented; independent active RX selection remains optional future work | Remove unused receive grammar/delivery paths and private state, but keep enough bounded framing/URC detection to reject unexpected wire modes safely. Server currently requires active RX and linear or ring storage. No passive-server support implied. |
 | P1 | Server executor and network qualification | Inspect QUERY/LIMIT/START/TIMEOUT, parent/child mailbox, planning/building, census, mode-setting and rule validation for duplicate work/state. Share a bounded internal transaction engine; retain parent result semantics, old-TX retirement and exact wire confirmation. Do not delete query or timeout steps just to meet a size target. |
 | P2 | Separate reusable bootstrap from optional recovery methods | Evaluate independently selectable software reset, physical EN/reset/power-cycle and auto recovery, while preserving exact AT/GMR identity, fresh RX epoch, and fail-closed session handling. No unsafe attach shortcuts. Keep at least one appropriate recovery path in the product. |
 | P2 | Compact exact-profile and command resources | Avoid full default tables and dense per-command/per-form rule arrays where a sparse immutable table suffices. Evaluate indexed/packed descriptors and sharing canonical strings without unsafe packed accesses. Preserve stable public command IDs and profile admission; never promote unobserved firmware capabilities. |

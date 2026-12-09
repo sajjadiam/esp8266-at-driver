@@ -70,10 +70,12 @@ static void esp8266_test_partition(const uint8_t *wire, size_t length,
     esp8266_dispatch_input_t input = {
         .active = {.max_frame_length = 1024u, .max_link_id = 4u,
                    .multiple = (mode & 2u) != 0u, .remote_info = (mode & 4u) != 0u},
+#if ESP8266_ENABLE_PASSIVE_RX
         .passive = {.max_pending_length = 4096u, .max_link_id = 4u,
                     .multiple = (mode & 2u) != 0u},
         .recvdata = {.max_actual_length = 1024u, .response_expected = true,
                      .remote_info = (mode & 4u) != 0u},
+#endif
         .ipd_mode = (mode & 1u) ? ESP8266_DISPATCH_IPD_PASSIVE : ESP8266_DISPATCH_IPD_ACTIVE,
         .frame_ms = 100u, .now = UINT32_MAX - 20u,
         .max_bytes = split, .prompt_expected = true
@@ -118,9 +120,11 @@ static void esp8266_test_partition(const uint8_t *wire, size_t length,
             } else if (result.kind != ESP8266_PARSE_MORE) {
                 esp8266_test_token(trace, &result);
                 if (result.kind == ESP8266_PARSE_PROMPT) { input.prompt_expected = false; }
+#if ESP8266_ENABLE_PASSIVE_RX
                 if (result.kind == ESP8266_PARSE_FRAME_START) {
                     input.recvdata.response_expected = false;
                 }
+#endif
             }
             assert(parser.chunk_offset > before && parser.chunk_offset <= count);
             assert(parser.line_length <= workspace.line.capacity);

@@ -8102,6 +8102,7 @@ static esp8266_status_t esp8266_stream_header(esp8266_handle_t *h,
     if (!esp8266_stream_transport(h, c)) {
         return ESP8266_ERROR_CONNECTION_LOST;
     }
+#if ESP8266_ENABLE_PASSIVE_RX
     if (token->kind == ESP8266_PARSE_PENDING_DATA) {
         /* Notification is an absolute firmware observation, not an increment. */
         c->firmware_pending_rx_bytes = token->header.length;
@@ -8114,6 +8115,7 @@ static esp8266_status_t esp8266_stream_header(esp8266_handle_t *h,
 #endif
         return ESP8266_PENDING;
     }
+#endif
 #if (ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS) && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
     if (!esp8266_stream_storage(h, c)) {
         c->rx_data_lost = true;
@@ -8273,6 +8275,11 @@ static esp8266_status_t esp8266_ready_execute(
         }
         parsed += token.consumed;
         /* Only the expected pull may authorize +CIPRECVDATA. */
+#if ESP8266_ENABLE_PASSIVE_RX
+        const bool recvdata_expected = input.recvdata.response_expected;
+#else
+        const bool recvdata_expected = false;
+#endif
         if (h->parser.state != ESP8266_PARSER_TEXT &&
             (!stream || (h->parser.state == ESP8266_PARSER_HEADER &&
              (h->parser.line_length < 4u ||
@@ -8280,7 +8287,7 @@ static esp8266_status_t esp8266_ready_execute(
               h->config.workspace.line.data[1] != (uint8_t)'I' ||
               h->config.workspace.line.data[2] != (uint8_t)'P' ||
               h->config.workspace.line.data[3] != (uint8_t)'D') &&
-              !input.recvdata.response_expected))) {
+              !recvdata_expected))) {
             now = port->required.now_ms(port->context);
             return esp8266_ready_fault(h, ESP8266_ERROR_PROTOCOL, 0u,
                                        ESP8266_ERROR_SOURCE_PARSER, now);
@@ -8292,8 +8299,11 @@ static esp8266_status_t esp8266_ready_execute(
 #if ESP8266_ENABLE_NETWORK
         /* Bind the binary owner before a local stop can publish a result while
          * leaving READY synchronized. The next step checks transaction deadline. */
-        if (stream && (token.kind == ESP8266_PARSE_FRAME_START ||
-                       token.kind == ESP8266_PARSE_PENDING_DATA)) {
+        if (stream && (token.kind == ESP8266_PARSE_FRAME_START
+#if ESP8266_ENABLE_PASSIVE_RX
+                       || token.kind == ESP8266_PARSE_PENDING_DATA
+#endif
+                       )) {
             status = esp8266_parser_guard(&h->parser, now, false);
             if (status != ESP8266_OK) {
                 return esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_PARSER, now);

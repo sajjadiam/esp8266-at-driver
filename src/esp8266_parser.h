@@ -163,6 +163,7 @@ esp8266_binary_result_t esp8266_parser_binary_commit(
  */
 esp8266_status_t esp8266_parser_binary_discard(esp8266_parser_context_t *parser);
 
+#if ESP8266_ENABLE_PASSIVE_RX
 /** @brief Qualified passive IPD notification grammar (ESP-AT 2.2/2.3). */
 typedef struct {
     uint32_t max_pending_length; /**< Inclusive reported count limit, not a frame limit. */
@@ -210,8 +211,8 @@ typedef struct {
  * @note Maximum retained header 77 octets. Caller must revoke authorization at FRAME_START,
  *     validate session/connection generation, reserve storage, and await terminal AT result.
  *     No UDP boundary, payload routing, semantic IP or successful transaction claim.
- *     Primitives remain available even in network-disabled builds for framing safety;
- *     dispatcher must never authorize an unsupported operation.
+ *     Passive primitives are compiled only with PASSIVE_RX; prefix recognition
+ *     remains available in all builds.
  */
 esp8266_ipd_result_t esp8266_parser_recvdata_step(
     esp8266_parser_context_t *parser,
@@ -219,6 +220,8 @@ esp8266_ipd_result_t esp8266_parser_recvdata_step(
     const esp8266_recvdata_grammar_t *grammar,
     uint8_t byte
 );
+
+#endif
 
 /**
  * @brief Arm one absolute frame deadline at the recognized HEADER prefix.
@@ -265,8 +268,10 @@ typedef enum {
 /** @brief Dispatcher permissions, fixed for each in-progress header. */
 typedef struct {
     esp8266_ipd_grammar_t active;
+#if ESP8266_ENABLE_PASSIVE_RX
     esp8266_pending_grammar_t passive;
     esp8266_recvdata_grammar_t recvdata;
+#endif
     esp8266_time_t now;
     uint32_t frame_ms;
     size_t max_bytes;
