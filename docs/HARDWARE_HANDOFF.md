@@ -25,6 +25,10 @@ Receipt is optional for success; mandatory reporting across supported
 firmware has not been established. API signatures are unchanged; private
 transaction storage gains one flag. Rebuild all translation units.
 Host/ARM CI and physical echo must be checked on the corrective revision.
+The follow-up host cases replay the ten-byte CIPSEND shape with a synthetic
+link ID, optional receipt, SEND FAIL, interleaved active RX and SoftAP URCs,
+malformed/duplicate/mismatched receipts, idle/pre-command ownership and
+missing terminal timeout with no replay. These are simulations, not HIL.
 
 ## Software evidence and remaining gates
 

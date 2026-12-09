@@ -36,12 +36,13 @@ typedef struct {
     size_t inbound_offset, inbound_length;
     uint8_t inbound[32];
     bool executor, send_fail, recv_report;
+    esp8266_time_t now;
+    const char *reply_override;
 } fixture_t;
 
 static esp8266_time_t clock_now(void *context)
 {
-    (void)context;
-    return NOW;
+    return ((fixture_t *)context)->now;
 }
 
 static esp8266_rx_result_t read_rx(void *context, uint8_t *data, size_t capacity)
@@ -72,8 +73,12 @@ static esp8266_tx_result_t write_tx(void *context, const uint8_t *source, size_t
             (f->recv_report ?
                 (f->send_fail ? "\r\nRecv 7 bytes\r\nSEND FAIL\r\n" : "\r\nRecv 7 bytes\r\nSEND OK\r\n") :
                 (f->send_fail ? "\r\nSEND FAIL\r\n" : "\r\nSEND OK\r\n"));
+        if (f->count != 16u && f->reply_override) {
+            reply = f->reply_override;
+        }
         f->inbound_offset = 0u;
         f->inbound_length = strlen(reply);
+        assert(f->inbound_length <= sizeof(f->inbound));
         memcpy(f->inbound, reply, f->inbound_length);
     }
     return (esp8266_tx_result_t){n, f->tx_status};
@@ -109,6 +114,7 @@ static esp8266_status_t provider(void *context, uint32_t offset,
 static void setup_admission(fixture_t *f, esp8266_tx_mode_t mode, bool typed)
 {
     *f = (fixture_t){0};
+    f->now = NOW;
     memcpy(f->borrowed, payload, sizeof(payload));
     f->limit = SIZE_MAX;
     f->port.context = f;
@@ -345,6 +351,87 @@ static void test_recv_contract(void)
     assert(response(&f, ESP8266_RESPONSE_SEND_OK).status == ESP8266_OK);
 }
 
+/* Drive real public admission and executor through negative receipts and silence.
+ * The fake clock is held during fragmented RX and advanced only at expiry. */
+static void test_recv_executor_faults(void)
+{
+    static const char *const replies[] = {
+        "\r\nRecv 6 bytes\r\n",
+        "\r\nRecv 8 bytes\r\n",
+        "\r\nRecv 4294967296 bytes\r\n",
+        "\r\nRecv 7 byte\r\n",
+        "\r\nRecv 7 bytes\r\nRecv 7 bytes\r\n",
+        "\r\nRecv 7 bytes\r\n"
+    };
+    for (size_t rx = 1u; rx <= 20u; ++rx) {
+        for (size_t i = 0u; i < sizeof(replies) / sizeof(replies[0]); ++i) {
+            fixture_t f;
+            setup_admission(&f, ESP8266_TX_BORROWED, true);
+            f.executor = true;
+            f.reply_override = replies[i];
+            f.h.config.timeouts.frame_ms = 9u;
+            const esp8266_budget_t budget = {rx, 4u, 1u, 0u};
+            const bool silence = i == sizeof(replies) / sizeof(replies[0]) - 1u;
+            for (unsigned int step = 0u; step < 160u &&
+                    f.h.terminal.state != ESP8266_MAILBOX_PENDING; ++step) {
+                esp8266_work_t work;
+                const esp8266_status_t status = esp8266_process(&f.h, &budget, &work);
+                assert(status == ESP8266_OK || status == ESP8266_PENDING ||
+                    (!silence && status == ESP8266_ERROR_PROTOCOL));
+                if (silence && f.h.transaction.recv_seen) {
+                    break;
+                }
+            }
+            if (silence) {
+                assert(f.h.transaction.recv_seen && f.h.terminal.state == ESP8266_MAILBOX_RESERVED);
+                assert(f.h.transaction.phase_deadline_ms == NOW + UINT32_C(12));
+                f.now = f.h.transaction.phase_deadline_ms;
+                esp8266_work_t work;
+                assert(esp8266_process(&f.h, &budget, &work) == ESP8266_OK);
+            }
+            esp8266_transaction_result_t result;
+            assert(esp8266_take_result(&f.h, &result) == ESP8266_OK);
+            assert(result.transaction_id == 1u && result.session_id == 5u);
+            assert(result.status == (silence ? ESP8266_ERROR_TIMEOUT : ESP8266_ERROR_PROTOCOL));
+            assert(result.outcome == ESP8266_OUTCOME_UNKNOWN && !result.bytes_confirmed_valid);
+            assert(result.bytes_accepted == sizeof(payload) && !f.h.synchronized);
+            assert(f.count == 16u + sizeof(payload));
+            const esp8266_send_request_t request = {
+                .payload = {f.borrowed, sizeof(payload)}, .tx_mode = ESP8266_TX_BORROWED
+            };
+            esp8266_transaction_id_t id = 99u;
+            assert(esp8266_send(&f.h, &f.links[0].handle, &request, &id) != ESP8266_PENDING);
+            assert(id == 99u);
+            const size_t calls = f.calls;
+            esp8266_work_t work;
+            (void)esp8266_process(&f.h, &budget, &work);
+            assert(f.calls == calls && f.count == 16u + sizeof(payload));
+            assert(esp8266_take_result(&f.h, &result) == ESP8266_ERROR_NO_DATA);
+        }
+    }
+}
+
+/* A receipt cannot own an idle mailbox or a send before its prompt. */
+static void test_recv_unowned(void)
+{
+    for (unsigned int active = 0u; active < 2u; ++active) {
+        fixture_t f;
+        setup_admission(&f, ESP8266_TX_BORROWED, true);
+        if (!active) {
+            assert(esp8266_cancel(&f.h, 1u) == ESP8266_OK);
+            esp8266_transaction_result_t result;
+            assert(esp8266_take_result(&f.h, &result) == ESP8266_OK);
+        }
+        const char line[] = "Recv 7 bytes\r\n";
+        memcpy(f.inbound, line, sizeof(line) - 1u);
+        f.inbound_length = sizeof(line) - 1u;
+        const esp8266_budget_t budget = {32u, 4u, 1u, 0u};
+        esp8266_work_t work;
+        assert(esp8266_process(&f.h, &budget, &work) == ESP8266_ERROR_PROTOCOL);
+        assert(f.h.state == ESP8266_STATE_FAULT && !f.h.synchronized && !f.count);
+    }
+}
+
 static void test_rejections(void)
 {
     for (unsigned int i = 0u; i < 10u; ++i) {
@@ -471,6 +558,8 @@ int main(void)
     test_modes(ESP8266_TX_BORROWED);
     test_executor(ESP8266_TX_BORROWED);
     test_recv_contract();
+    test_recv_executor_faults();
+    test_recv_unowned();
     test_rejections();
     test_target_resolution();
     test_payload_guards();

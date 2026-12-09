@@ -67,7 +67,8 @@ typedef struct {
     const char *incoming;
     size_t read_offset, written, phase;
     esp8266_time_t now;
-    bool silence, present, reuse_during_close, uart_fault;
+    bool silence, present, reuse_during_close, uart_fault, ten_byte_send;
+    const char *send_reply;
 #if ESP8266_ENABLE_WIFI_AP
     bool ap_notifications;
 #endif
@@ -105,6 +106,11 @@ static esp8266_tx_result_t write_tx(void *context, const uint8_t *data, size_t l
     fixture_t *f = context;
     assert(f->phase < sizeof(commands) / sizeof(commands[0]));
     const char *expected = commands[f->phase];
+    if (f->ten_byte_send && f->phase == 4u) {
+        expected = "AT+CIPSEND=4,10\r\n";
+    } else if (f->ten_byte_send && f->phase == 5u) {
+        expected = "1234567890";
+    }
     assert(length <= strlen(expected) - f->written);
     assert(!memcmp(expected + f->written, data, length));
     if (f->phase == 2u) {
@@ -123,6 +129,12 @@ static esp8266_tx_result_t write_tx(void *context, const uint8_t *data, size_t l
                 f->incoming = "+DIST_STA_IP:\"02:12:34:56:78:9a\",\"192.168.4.2\"\r\nOK\r\n";
             }
 #endif
+            if (f->ten_byte_send && f->phase == 4u) {
+                f->incoming = "AT+CIPSEND=4,10\r\n\r\nOK\r\n\r\n>";
+            }
+            if (f->ten_byte_send && f->phase == 5u) {
+                f->incoming = f->send_reply;
+            }
             if (f->reuse_during_close && f->phase == 6u) {
                 f->incoming = "4,CLOSED\r\n4,CONNECT\r\nOK\r\n";
             }
@@ -344,6 +356,63 @@ static void test_softap_notifications(void)
     }
 }
 #endif
+
+/* Reproduce the observed ten-byte CIPSEND transcript (fixture link ID 4).
+ * A second case interleaves active RX and SoftAP reports before SEND OK. */
+static void test_hardware_echo_receipt(void)
+{
+    static const char *const replies[] = {
+        "\r\nRecv 10 bytes\r\nSEND OK\r\n",
+        "\r\nRecv 10 bytes\r\nSEND FAIL\r\n",
+        "\r\nRecv 10 bytes\r\n+IPD,4,7:+IPD:>\r\r\nSEND OK\r\n",
+#if ESP8266_ENABLE_WIFI_AP
+        "\r\n+STA_CONNECTED:\"02:12:34:56:78:9a\"\r\nRecv 10 bytes\r\n"
+        "+DIST_STA_IP:\"02:12:34:56:78:9a\",\"192.168.4.2\"\r\n"
+        "+STA_DISCONNECTED:\"02:12:34:56:78:9a\"\r\nSEND OK\r\n",
+#endif
+    };
+    for (size_t rx = 1u; rx <= 24u; ++rx) {
+        for (size_t i = 0u; i < sizeof(replies) / sizeof(replies[0]); ++i) {
+            fixture_t f;
+            setup_listener(&f);
+            f.ten_byte_send = true;
+            f.send_reply = replies[i];
+            const esp8266_connection_handle_t first = f.links[4].handle;
+            uint8_t bytes[16];
+            esp8266_buffer_t dest = {bytes, sizeof(bytes)};
+            size_t count = 0u;
+            assert(esp8266_read(&f.h, &first, &dest, &count) == ESP8266_OK && count == 3u);
+            const esp8266_send_request_t request = {
+                .payload = {(const uint8_t *)"1234567890", 10u}, .tx_mode = ESP8266_TX_BORROWED
+            };
+            esp8266_transaction_id_t id;
+            assert(esp8266_send(&f.h, &first, &request, &id) == ESP8266_PENDING);
+            const esp8266_budget_t budget = {rx, 4u, 1u, 0u};
+            for (unsigned int n = 0u; n < 400u &&
+                    f.h.terminal.state != ESP8266_MAILBOX_PENDING; ++n) {
+                esp8266_work_t work;
+                const esp8266_status_t status = esp8266_process(&f.h, &budget, &work);
+                assert(status == ESP8266_OK || status == ESP8266_PENDING);
+            }
+            esp8266_transaction_result_t result;
+            assert(esp8266_take_result(&f.h, &result) == ESP8266_OK);
+            const bool failed = i == 1u;
+            assert(result.transaction_id == id && result.session_id == 7u);
+            assert(result.status == (failed ? ESP8266_ERROR_SEND_FAILED : ESP8266_OK));
+            assert(result.outcome == (failed ? ESP8266_OUTCOME_FAILED : ESP8266_OUTCOME_SUCCEEDED));
+            assert(result.bytes_accepted == 10u && result.bytes_confirmed_valid == !failed);
+            assert(result.bytes_confirmed == (failed ? 0u : 10u) && f.phase == 6u);
+            if (!failed) {
+                assert(f.h.synchronized && f.h.network.table_valid && !f.h.fault.latched);
+                assert(f.links[4].handle.generation == first.generation);
+            }
+            if (i == 2u) {
+                assert(esp8266_read(&f.h, &first, &dest, &count) == ESP8266_OK);
+                assert(count == 7u && !memcmp(bytes, "+IPD:>\r", 7u));
+            }
+        }
+    }
+}
 
 static void test_socket_operations(void)
 {
@@ -807,6 +876,7 @@ int main(void)
     test_admission_atomic();
     test_rejections();
     test_socket_operations();
+    test_hardware_echo_receipt();
 #if ESP8266_ENABLE_WIFI_AP
     test_softap_notifications();
 #endif
