@@ -35,7 +35,7 @@ typedef struct {
     unsigned int provider_mode;
     size_t inbound_offset, inbound_length;
     uint8_t inbound[32];
-    bool executor, send_fail;
+    bool executor, send_fail, recv_report;
 } fixture_t;
 
 static esp8266_time_t clock_now(void *context)
@@ -69,7 +69,9 @@ static esp8266_tx_result_t write_tx(void *context, const uint8_t *source, size_t
     if (f->executor && n && (f->count == 16u || f->count == 16u + sizeof(payload))) {
         assert(f->inbound_offset == f->inbound_length);
         const char *reply = f->count == 16u ? "\r\nOK\r\n>" :
-            (f->send_fail ? "\r\nSEND FAIL\r\n" : "\r\nSEND OK\r\n");
+            (f->recv_report ?
+                (f->send_fail ? "\r\nRecv 7 bytes\r\nSEND FAIL\r\n" : "\r\nRecv 7 bytes\r\nSEND OK\r\n") :
+                (f->send_fail ? "\r\nSEND FAIL\r\n" : "\r\nSEND OK\r\n"));
         f->inbound_offset = 0u;
         f->inbound_length = strlen(reply);
         memcpy(f->inbound, reply, f->inbound_length);
@@ -277,11 +279,12 @@ static void test_executor(esp8266_tx_mode_t mode)
 {
     for (size_t rx = 1u; rx <= 4u; ++rx) {
         for (size_t tx = 1u; tx <= 4u; ++tx) {
-            for (unsigned int fail = 0u; fail < 2u; ++fail) {
+            for (unsigned int fail = 0u; fail < 4u; ++fail) {
                 fixture_t f;
                 setup_admission(&f, mode, true);
                 f.executor = true;
-                f.send_fail = fail != 0u;
+                f.send_fail = (fail & 1u) != 0u;
+                f.recv_report = (fail & 2u) != 0u;
                 f.limit = 2u;
                 f.h.config.timeouts.frame_ms = 9u;
                 if (mode == ESP8266_TX_COPY) {
@@ -304,16 +307,42 @@ static void test_executor(esp8266_tx_mode_t mode)
                 esp8266_transaction_result_t result;
                 assert(esp8266_take_result(&f.h, &result) == ESP8266_OK);
                 assert(result.transaction_id == 1u && result.session_id == 5u);
-                assert(result.status == (fail ? ESP8266_ERROR_SEND_FAILED : ESP8266_OK));
-                assert(result.outcome == (fail ? ESP8266_OUTCOME_FAILED : ESP8266_OUTCOME_SUCCEEDED));
+                assert(result.status == (f.send_fail ? ESP8266_ERROR_SEND_FAILED : ESP8266_OK));
+                assert(result.outcome == (f.send_fail ? ESP8266_OUTCOME_FAILED : ESP8266_OUTCOME_SUCCEEDED));
                 assert(result.bytes_accepted == sizeof(payload));
-                assert(result.bytes_confirmed_valid == !fail);
-                assert(result.bytes_confirmed == (fail ? 0u : sizeof(payload)));
-                assert(f.h.synchronized == !fail);
+                assert(result.bytes_confirmed_valid == !f.send_fail);
+                assert(result.bytes_confirmed == (f.send_fail ? 0u : sizeof(payload)));
+                assert(f.h.synchronized == !f.send_fail);
                 assert(esp8266_take_result(&f.h, &result) == ESP8266_ERROR_NO_DATA);
             }
         }
     }
+}
+
+static void test_recv_contract(void)
+{
+    fixture_t f;
+    setup(&f, ESP8266_TX_BORROWED);
+    const esp8266_response_result_t receipt = {
+        .kind = ESP8266_RESPONSE_RECV_BYTES, .recv_bytes = sizeof(payload)
+    };
+    prompt_chain(&f);
+    assert(esp8266_transaction_send_response(&f.h, &receipt, NOW).status == ESP8266_ERROR_PROTOCOL);
+    while (f.h.transaction.state == ESP8266_TRANSACTION_PAYLOAD_TX) {
+        assert(esp8266_transaction_payload_step(&f.h, NOW, 3u).status == ESP8266_OK);
+    }
+    esp8266_response_result_t bad = receipt;
+    --bad.recv_bytes;
+    assert(esp8266_transaction_send_response(&f.h, &bad, NOW).status == ESP8266_ERROR_PROTOCOL);
+    bad.recv_bytes += 2u;
+    assert(esp8266_transaction_send_response(&f.h, &bad, NOW).status == ESP8266_ERROR_PROTOCOL);
+    const esp8266_time_t deadline = f.h.transaction.phase_deadline_ms;
+    const esp8266_time_t overall = f.h.transaction.overall_deadline_ms;
+    assert(esp8266_transaction_send_response(&f.h, &receipt, NOW).status == ESP8266_PENDING);
+    assert(f.h.transaction.recv_seen && f.h.terminal.state == ESP8266_MAILBOX_RESERVED);
+    assert(f.h.transaction.phase_deadline_ms == deadline && f.h.transaction.overall_deadline_ms == overall);
+    assert(esp8266_transaction_send_response(&f.h, &receipt, NOW).status == ESP8266_ERROR_PROTOCOL);
+    assert(response(&f, ESP8266_RESPONSE_SEND_OK).status == ESP8266_OK);
 }
 
 static void test_rejections(void)
@@ -441,6 +470,7 @@ int main(void)
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
     test_modes(ESP8266_TX_BORROWED);
     test_executor(ESP8266_TX_BORROWED);
+    test_recv_contract();
     test_rejections();
     test_target_resolution();
     test_payload_guards();

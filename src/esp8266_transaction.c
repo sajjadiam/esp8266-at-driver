@@ -431,6 +431,16 @@ esp8266_transaction_decision_t esp8266_transaction_send_response(
         response->link_id == h->transaction.target.link_id) {
         return (esp8266_transaction_decision_t){.status = ESP8266_ERROR_CONNECTION_LOST};
     }
+    if (response->kind == ESP8266_RESPONSE_RECV_BYTES) {
+        esp8266_transaction_context_t *t = &h->transaction;
+        if (phase != ESP8266_TRANSACTION_WAIT_SEND_RESULT || t->recv_seen ||
+            t->payload_offset != esp8266_send_length(&t->command) ||
+            response->recv_bytes != t->payload_offset) {
+            return (esp8266_transaction_decision_t){.status = ESP8266_ERROR_PROTOCOL};
+        }
+        t->recv_seen = true;
+        return (esp8266_transaction_decision_t){.status = ESP8266_PENDING};
+    }
     return esp8266_send_decide(&h->transaction, response->kind, now);
 }
 

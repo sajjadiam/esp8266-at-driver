@@ -1248,6 +1248,9 @@ typedef struct {
      */
     bool wire_exposed;
     bool echo_seen; /**< One exact command echo after complete TX. */
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
+    bool recv_seen; /**< Optional exact AT-port receipt, once per send. */
+#endif
 #if ESP8266_ENABLE_TCP_SERVER
     bool server_child; /**< Internal child; never a public result. */
 #endif

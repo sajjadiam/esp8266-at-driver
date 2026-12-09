@@ -168,6 +168,40 @@ static esp8266_response_kind_t esp8266_response_ap(const esp8266_const_buffer_t 
 }
 #endif
 
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
+/* Exact length-delimited AT-port receipt, not a send completion. */
+static esp8266_response_result_t esp8266_response_recv(const esp8266_const_buffer_t *line)
+{
+    esp8266_response_result_t result = {.kind = ESP8266_RESPONSE_INFORMATION};
+    if (line->length < 5u || line->data[0] != (uint8_t)'R') {
+        return result;
+    }
+    const esp8266_const_buffer_t prefix = {line->data, 5u};
+    if (!esp8266_response_equal(&prefix, "Recv ", 5u)) {
+        return result;
+    }
+    result.kind = ESP8266_RESPONSE_MALFORMED;
+    if (line->length < 12u || line->length > 21u) {
+        return result;
+    }
+    const size_t end = line->length - 6u;
+    const esp8266_const_buffer_t suffix = {line->data + end, 6u};
+    if (!esp8266_response_equal(&suffix, " bytes", 6u)) {
+        return result;
+    }
+    uint32_t count = 0u;
+    for (size_t i = 5u; i < end; ++i) {
+        if (esp8266_parser_decimal_step(&count, UINT32_MAX, line->data[i]) !=
+            ESP8266_DECIMAL_OK) {
+            return result;
+        }
+    }
+    result.kind = ESP8266_RESPONSE_RECV_BYTES;
+    result.recv_bytes = count;
+    return result;
+}
+#endif
+
 /* Recognize exact connection suffix, with optional comma-delimited ID. */
 static esp8266_response_kind_t esp8266_response_connection_suffix(
     const esp8266_const_buffer_t *line,
@@ -266,6 +300,12 @@ esp8266_response_result_t esp8266_response_classify(
     const esp8266_response_kind_t ap = esp8266_response_ap(line);
     if (ap != ESP8266_RESPONSE_INFORMATION) {
         return (esp8266_response_result_t){.kind = ap};
+    }
+#endif
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
+    const esp8266_response_result_t recv = esp8266_response_recv(line);
+    if (recv.kind != ESP8266_RESPONSE_INFORMATION) {
+        return recv;
     }
 #endif
     return esp8266_response_connection(line, policy);

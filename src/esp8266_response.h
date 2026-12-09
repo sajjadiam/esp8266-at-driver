@@ -29,6 +29,7 @@ typedef enum {
     ESP8266_RESPONSE_RESTART, /**< Restart warning. */
     ESP8266_RESPONSE_SEND_CANCELED, /**< Send cancellation report. */
     ESP8266_RESPONSE_AP_STATION, /**< Valid SoftAP peer notification, no link ID. */
+    ESP8266_RESPONSE_RECV_BYTES, /**< AT port payload receipt; not a terminal result. */
     ESP8266_RESPONSE_MALFORMED /**< Recognized token with invalid fields. */
 } esp8266_response_kind_t;
 
@@ -48,6 +49,9 @@ typedef struct {
     esp8266_response_kind_t kind; /**< Token classification. */
     esp8266_link_id_t link_id; /**< Valid only when link_id_valid. */
     bool link_id_valid; /**< Connection ID established by grammar. */
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
+    uint32_t recv_bytes; /**< Valid only for RECV_BYTES. */
+#endif
 } esp8266_response_result_t;
 
 /**

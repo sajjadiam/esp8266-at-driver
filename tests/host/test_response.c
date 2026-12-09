@@ -133,16 +133,37 @@ static void ap_tokens(esp8266_response_policy_t policy)
     assert(classify("+STA_CONNECTED_EXTRA:0", &policy).kind == ESP8266_RESPONSE_INFORMATION);
 }
 
+static void recv_tokens(esp8266_response_policy_t policy)
+{
+    const esp8266_response_result_t r = classify("Recv 10 bytes", &policy);
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
+    assert(r.kind == ESP8266_RESPONSE_RECV_BYTES && r.recv_bytes == 10u && !r.link_id_valid);
+    assert(classify("Recv 4294967295 bytes", &policy).recv_bytes == UINT32_MAX);
+    static const char *const invalid[] = {
+        "Recv  bytes", "Recv -1 bytes", "Recv 4294967296 bytes",
+        "Recv 00000000000 bytes", "Recv 10 byte", "Recv 10 bytesX",
+        "Recv 1 0 bytes", "Recv +10 bytes", "Recv 10 bytes "
+    };
+    for (size_t i = 0u; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        assert(classify(invalid[i], &policy).kind == ESP8266_RESPONSE_MALFORMED);
+    }
+#else
+    assert(r.kind == ESP8266_RESPONSE_INFORMATION);
+#endif
+}
+
 int main(void)
 {
     esp8266_response_policy_t policy = {.grammar = ESP8266_GRAMMAR_ESP_AT_2_3};
     fixed_tokens(policy);
     connection_tokens(policy);
     ap_tokens(policy);
+    recv_tokens(policy);
     policy.grammar = ESP8266_GRAMMAR_ESP_AT_2_2;
     fixed_tokens(policy);
     connection_tokens(policy);
     ap_tokens(policy);
+    recv_tokens(policy);
     policy.grammar = ESP8266_GRAMMAR_UNKNOWN;
     assert(classify("OK", &policy).status == ESP8266_ERROR_UNSUPPORTED);
     const esp8266_const_buffer_t bad = {NULL, 1u};

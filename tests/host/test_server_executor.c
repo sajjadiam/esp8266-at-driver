@@ -56,7 +56,7 @@ static const char *const commands[] = {
 };
 static const char *const responses[] = {
     "+CIPSERVER:0\r\nOK\r\n", "OK\r\n", "4,CONNECT\r\n+IPD,4,3:abc\r\nOK\r\n", "OK\r\n",
-    "1,CONNECT\r\n+IPD,1,2:uv\r\nOK\r\n>", "\r\nSEND OK\r\n",
+    "1,CONNECT\r\n+IPD,1,2:uv\r\nOK\r\n>", "\r\nRecv 3 bytes\r\nSEND OK\r\n",
     "1,CLOSED\r\n4,CLOSED\r\nOK\r\n", "OK\r\n"
 };
 typedef struct {

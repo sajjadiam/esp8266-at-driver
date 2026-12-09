@@ -8,6 +8,24 @@ Do not start new optimization work or change the external Motor Driver
 repository as part of this freeze. Hardware evidence may identify
 specific defects requiring a later corrective change.
 
+## Hardware follow-up: CIPSEND receipt (2026-12-09)
+
+Owner-reported hardware evidence on ab5e038: SoftAP URC regression passed
+with a phone; DHCP assigned 192.168.4.2, TCP accept/close/reconnect and
+10-byte RX passed. Windows DHCP/ARP remains a separate unresolved issue.
+The first echo attempt reached CIPSEND prompt and accepted all 10 payload
+bytes, then faulted on the valid line `Recv 10 bytes`. No SEND OK was
+observed before the fault; remote delivery is unproven.
+
+P0 recognizes the bounded decimal receipt in send-enabled builds and
+accepts it once only in WAIT_SEND_RESULT after all admitted payload bytes
+were accepted. It does not publish a result or extend deadlines; SEND OK
+remains the stack acceptance indicator and does not prove remote delivery.
+Receipt is optional for success; mandatory reporting across supported
+firmware has not been established. API signatures are unchanged; private
+transaction storage gains one flag. Rebuild all translation units.
+Host/ARM CI and physical echo must be checked on the corrective revision.
+
 ## Software evidence and remaining gates
 
 | Evidence | Status at documentation freeze |
