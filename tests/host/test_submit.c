@@ -161,6 +161,17 @@ static void test_partial_aliases(void)
     assert(id == 1u && !memcmp(f.wire, "AT+GMR\r\n", 8u));
 }
 
+/* Admission must sample the clock before modifying transaction or workspace. */
+static esp8266_time_t clock_before_admission(void *context)
+{
+    const fixture_t *f = context;
+    assert(f->handle.transaction.state == ESP8266_TRANSACTION_IDLE);
+    assert(f->handle.transaction.command_offset == 7u);
+    assert(f->handle.terminal.state == ESP8266_MAILBOX_EMPTY);
+    assert(f->handle.next_transaction_id == 1u && f->wire[0] == 0xA5u);
+    return clock_now(context);
+}
+
 static void test_admission(void)
 {
     fixture_t f;
@@ -169,6 +180,13 @@ static void test_admission(void)
     uint8_t text[] = "AT+GMR";
     c.command.data = text;
     c.options.overall_timeout_ms = 10u;
+    /* Synthetic stale progress in an idle context must not survive commit. */
+    f.handle.transaction.command_offset = 7u;
+    f.handle.transaction.payload_offset = 3u;
+    f.handle.transaction.response_length = 4u;
+    f.handle.transaction.echo_seen = true;
+    f.handle.transaction.wire_exposed = true;
+    f.port.required.now_ms = clock_before_admission;
     esp8266_transaction_id_t id = 0u;
     assert(esp8266_submit(&f.handle, &c, &id) == ESP8266_PENDING);
     assert(id == 1u && f.handle.next_transaction_id == 2u);
@@ -176,6 +194,7 @@ static void test_admission(void)
     const esp8266_transaction_context_t *t = &f.handle.transaction;
     assert(t->id == id && t->session_id == 7u && t->state == ESP8266_TRANSACTION_COMMAND_TX);
     assert(t->command_offset == 0u && t->payload_offset == 0u && t->response_length == 0u);
+    assert(!t->echo_seen && !t->wire_exposed);
     assert(t->started_ms == f.now && t->phase_deadline_ms == 2u && t->overall_deadline_ms == 7u);
     assert(t->phase_deadline_valid && t->overall_deadline_valid);
     assert(t->command.options.response_timeout_ms == 20u && t->command_length == 8u);

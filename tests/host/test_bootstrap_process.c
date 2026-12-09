@@ -2511,6 +2511,18 @@ static void test_server_public_lifecycle(void)
             fixture_t f;
             server_public_setup(&f, UINT32_MAX - 100u);
             esp8266_transaction_id_t parent = 0u, id = 0u;
+            /* Late timeout rejection must not change any fixture byte or ID. */
+            const uint32_t tx_ms = f.h.config.timeouts.tx_ms;
+            f.h.config.timeouts.tx_ms = 0u;
+            uint8_t before[sizeof(f)];
+            memcpy(before, &f, sizeof(f));
+            assert(esp8266_set_connection_mode(&f.h, ESP8266_CONNECTION_MODE_MULTIPLE, &id) ==
+                   ESP8266_ERROR_INVALID_CONFIG && id == 0u);
+            assert(!memcmp(before, &f, sizeof(f)));
+            assert(esp8266_set_receive_mode(&f.h, ESP8266_RX_MODE_ACTIVE, &id) ==
+                   ESP8266_ERROR_INVALID_CONFIG && id == 0u);
+            assert(!memcmp(before, &f, sizeof(f)));
+            f.h.config.timeouts.tx_ms = tx_ms;
             assert(esp8266_server_start(&f.h, &config, 60u, 500u, &parent) == ESP8266_PENDING);
             for (size_t j = 0u; j < 4u; ++j) {
                 socket_wire(&f, wires[j], replies[j]);
@@ -2538,6 +2550,15 @@ static void test_server_public_lifecycle(void)
                 .payload = {(const uint8_t *)"xyz", 3u}, .tx_mode = ESP8266_TX_BORROWED
             };
             socket_wire(&f, "AT+CIPSEND=1,3\r\n", "OK\r\n>");
+            f.h.config.timeouts.tx_ms = 0u;
+            memcpy(before, &f, sizeof(f));
+            assert(esp8266_send(&f.h, &connection, &request, &id) ==
+                   ESP8266_ERROR_INVALID_ARG && id == 0u);
+            assert(!memcmp(before, &f, sizeof(f)));
+            assert(esp8266_disconnect(&f.h, &connection, &id) ==
+                   ESP8266_ERROR_INVALID_CONFIG && id == 0u);
+            assert(!memcmp(before, &f, sizeof(f)));
+            f.h.config.timeouts.tx_ms = tx_ms;
             assert(esp8266_send(&f.h, &connection, &request, &id) == ESP8266_PENDING);
             for (unsigned int i = 0u; i < 200u &&
                  f.h.transaction.state != ESP8266_TRANSACTION_PAYLOAD_TX; ++i) {

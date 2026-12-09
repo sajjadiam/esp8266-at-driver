@@ -858,8 +858,53 @@ and reject any clock callback. Zero optional prompt/send timeout is
 accepted for non-SEND commands. Minimal build initially exposed an
 unused helper when software reset and all typed/raw users were off;
 the new guard and minimal regression fix this. Source subtree and
-executor test baseline match f97c956. Full CI and ARM GCC linked
-measurement pending. No HIL or stack high-water claim.
+executor test baseline match f97c956. ARM CI
+[48286124795](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48286124795)
+passed for fc2e31e: low-memory Flash 35320 B GC / 33992 B GC+LTO,
+static RAM 4096 B, server_execute_start single GCC ARM frame 312 B.
+Host CI was still running when this measurement was recorded.
+No HIL or stack high-water claim.
+
+#### Transaction admission stack footprint (P3-03)
+
+Nine admission sites now use a private esp8266_admission_t containing
+only the command and initial operation metadata, with existing feature
+guards. After all fallible checks and the clock callback, initialize
+the retained transaction context, stage bytes, reserve the mailbox,
+publish the transaction ID, then notify. No callback during commit;
+the serialized-owner and disjoint-storage contracts remain required.
+No public layout, wire protocol, heap, or persistent workspace change.
+
+Same P3-02 source and switches, -Os, freestanding, function/data
+sections and -fstack-usage. Single compiler frames (B):
+
+| Low-memory function | GCC 14.2 native | Clang 17 Cortex-M0+ |
+| --- | ---: | ---: |
+| disconnect | 416 -> 336 | 112 -> 112 |
+| net_admit | inlined | 224 -> 160 |
+| net_set_mode | 368 -> 288 | 280 -> 208 |
+| process | 400 -> 320 | 72 -> 72 |
+| server_schedule_child | inlined | 192 -> 128 |
+| submit_admit_at | inlined | 48 -> 56 |
+
+In the full ARM Clang configuration net_send falls 408 -> 264 B,
+net_admit 320 -> 184 B and server_schedule_child 280 -> 144 B,
+while submit_admit_at increases 72 -> 96 B. Compiler inlining differs;
+these are not call-chain maxima. Low-memory esp8266.c object text
+increases 130 B GCC native, 80 B Clang native and 60 B ARM Clang.
+Full ARM Clang object text decreases 8 B. Data/BSS unchanged.
+The modest text increase in low-memory builds is a deliberate
+stack/code tradeoff; linked ARM GCC measurements remain pending.
+
+Strict C11 ASan/UBSan focused matrix: 126 executable runs across six
+configurations per compiler (conditional exclusions included):
+server, compact, low-memory linear/ring, full and minimal. Client
+send fixture only in client-enabled configurations. New tests verify
+the clock observes pre-admission state, stale progress is reset at
+commit, and invalid timeout rejection leaves fixture bytes and IDs
+unchanged for both mode setters, send and disconnect. Existing
+lifecycle, raw, typed Wi-Fi, passive and server-child tests retained.
+No full CI, target execution, WCET or stack high-water claim.
 
 | Priority | Candidate change | Required behavior |
 | --- | --- | --- |

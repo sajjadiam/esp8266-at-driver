@@ -1923,11 +1923,36 @@ enum {
 };
 #endif
 
-/* Prepare a complete transaction descriptor without changing the instance or user buffers. */
+/* Only admission metadata is staged on the stack. Progress and response
+ * evidence are initialized in the instance after every fallible check.
+ */
+typedef struct {
+    esp8266_command_t command;
+#if ESP8266_ENABLE_NETWORK
+    esp8266_connection_handle_t target;
+    uint8_t network_observation;
+    uint8_t network_value;
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
+    size_t network_slot;
+#if ESP8266_ENABLE_TCP && ESP8266_ENABLE_PASSIVE_RX && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
+    uint32_t pull_requested;
+#endif
+#endif
+#endif
+#if ESP8266_ENABLE_WIFI
+    uint8_t wifi_observation;
+    esp8266_wifi_mode_t wifi_mode;
+#endif
+#if ESP8266_ENABLE_TCP_SERVER
+    bool server_child;
+#endif
+} esp8266_admission_t;
+
+/* Prepare admission metadata without changing the instance or user buffers. */
 static esp8266_status_t esp8266_submit_prepare(
     const esp8266_handle_t *handle,
     const esp8266_command_t *command,
-    esp8266_transaction_context_t *next,
+    esp8266_admission_t *next,
     bool datagram
 )
 {
@@ -2038,30 +2063,53 @@ static void esp8266_submit_notify(esp8266_handle_t *handle)
 #endif
 }
 
+/* Commit after the last fallible check and clock callback. All retained
+ * spans are disjoint by contract; no callbacks run until publication.
+ */
 static esp8266_status_t esp8266_submit_admit_at(
-    esp8266_handle_t *handle, esp8266_transaction_context_t *next,
+    esp8266_handle_t *handle, const esp8266_admission_t *next,
     esp8266_transaction_id_t *transaction_id, esp8266_time_t now
 )
 {
-    esp8266_submit_stage(handle, next);
-    next->id = handle->next_transaction_id;
-    next->session_id = handle->session_id;
-    next->started_ms = now;
-    next->phase_deadline_ms = (esp8266_time_t)(now + next->command.options.tx_timeout_ms);
-    next->overall_deadline_ms = (esp8266_time_t)(now + next->command.options.overall_timeout_ms);
-    next->phase_deadline_valid = true;
-    next->overall_deadline_valid = true;
-    next->state = ESP8266_TRANSACTION_COMMAND_TX;
+    esp8266_transaction_context_t *t = &handle->transaction;
+    *t = (esp8266_transaction_context_t){0};
+    t->command = next->command;
+#if ESP8266_ENABLE_NETWORK
+    t->target = next->target;
+    t->network_observation = next->network_observation;
+    t->network_value = next->network_value;
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
+    t->network_slot = next->network_slot;
+#if ESP8266_ENABLE_TCP && ESP8266_ENABLE_PASSIVE_RX && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
+    t->pull_requested = next->pull_requested;
+#endif
+#endif
+#endif
+#if ESP8266_ENABLE_WIFI
+    t->wifi_observation = next->wifi_observation;
+    t->wifi_mode = next->wifi_mode;
+#endif
+#if ESP8266_ENABLE_TCP_SERVER
+    t->server_child = next->server_child;
+#endif
+    esp8266_submit_stage(handle, t);
+    t->id = handle->next_transaction_id;
+    t->session_id = handle->session_id;
+    t->started_ms = now;
+    t->phase_deadline_ms = (esp8266_time_t)(now + t->command.options.tx_timeout_ms);
+    t->overall_deadline_ms = (esp8266_time_t)(now + t->command.options.overall_timeout_ms);
+    t->phase_deadline_valid = true;
+    t->overall_deadline_valid = true;
+    t->state = ESP8266_TRANSACTION_COMMAND_TX;
     handle->terminal = (esp8266_terminal_mailbox_t){.state = ESP8266_MAILBOX_RESERVED};
-    handle->transaction = *next;
-    handle->next_transaction_id = next->id == UINT32_MAX ? 0u : next->id + 1u;
-    *transaction_id = next->id;
+    handle->next_transaction_id = t->id == UINT32_MAX ? 0u : t->id + 1u;
+    *transaction_id = t->id;
     esp8266_submit_notify(handle);
     return ESP8266_PENDING;
 }
 
 static esp8266_status_t esp8266_submit_admit(
-    esp8266_handle_t *handle, esp8266_transaction_context_t *next,
+    esp8266_handle_t *handle, const esp8266_admission_t *next,
     esp8266_transaction_id_t *transaction_id)
 {
     return esp8266_submit_admit_at(handle, next, transaction_id,
@@ -2364,7 +2412,7 @@ static esp8266_status_t esp8266_server_schedule_child(esp8266_handle_t *h)
         esp8266_server_abort_setup(h, ESP8266_ERROR_INVALID_STATE);
         return ESP8266_OK;
     }
-    esp8266_transaction_context_t next = {
+    esp8266_admission_t next = {
         .command.command = {text->data, text->length}, .server_child = true
     };
     esp8266_status_t status = esp8266_submit_text_valid(h, &next.command.command);
@@ -2406,7 +2454,7 @@ esp8266_status_t esp8266_submit(
 #endif
         return status;
     }
-    esp8266_transaction_context_t next = {0};
+    esp8266_admission_t next = {0};
     status = esp8266_submit_prepare(handle, command, &next, false);
     if (status != ESP8266_OK) {
         return status;
@@ -2517,7 +2565,7 @@ static esp8266_status_t esp8266_wifi_admit(
     if (!stem || !esp8266_submit_rule_valid(h, &cmd, &rule, stem)) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
-    esp8266_transaction_context_t next = {
+    esp8266_admission_t next = {
         .wifi_observation = observation, .wifi_mode = mode
     };
     status = esp8266_submit_prepare(h, &cmd, &next, false);
@@ -3043,7 +3091,7 @@ static esp8266_status_t esp8266_scan_admit(
     if (!esp8266_submit_rule_valid(h, cmd, &rule, prepare ? "AT+CWLAPOPT" : "AT+CWLAP")) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
-    esp8266_transaction_context_t next = {
+    esp8266_admission_t next = {
         .wifi_observation = prepare ? ESP8266_WIFI_OBS_SCAN_PREPARE : ESP8266_WIFI_OBS_SCAN
     };
     status = esp8266_submit_prepare(h, cmd, &next, false);
@@ -3280,7 +3328,7 @@ static esp8266_status_t esp8266_net_admit(
     if (status != ESP8266_OK) {
         return status;
     }
-    esp8266_transaction_context_t next = {
+    esp8266_admission_t next = {
         .command = *cmd, .network_slot = slot, .network_value = (uint8_t)transport,
         .network_observation = opening ? ESP8266_NET_OBS_CONNECT : ESP8266_NET_OBS_CLOSE
     };
@@ -3482,7 +3530,7 @@ esp8266_status_t esp8266_qualify_network(
     if (!esp8266_net_form(h, &cmd)) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
-    esp8266_transaction_context_t next = {0};
+    esp8266_admission_t next = {0};
     status = esp8266_submit_prepare(h, &cmd, &next, false);
     return status == ESP8266_OK ? esp8266_submit_admit(h, &next, id) : status;
 }
@@ -3533,7 +3581,7 @@ static esp8266_status_t esp8266_net_set_mode(
     if (status != ESP8266_OK) {
         return status;
     }
-    esp8266_transaction_context_t next = {
+    esp8266_admission_t next = {
         .command = cmd, .network_value = one ? 1u : 0u,
         .network_observation = mux ? ESP8266_NET_OBS_MUX_SET : ESP8266_NET_OBS_RX_SET
     };
@@ -3614,7 +3662,7 @@ static esp8266_status_t esp8266_net_send(
     }
     n += esp8266_net_decimal(text + n, length);
     cmd.command.length = n;
-    esp8266_transaction_context_t next = {0};
+    esp8266_admission_t next = {0};
     status = esp8266_submit_prepare(h, &cmd, &next, datagram);
     if (status != ESP8266_OK) {
         return status;
@@ -7864,7 +7912,7 @@ esp8266_status_t esp8266_pull_rx(esp8266_handle_t *h,
     if (status != ESP8266_OK) {
         return status;
     }
-    esp8266_transaction_context_t next = {
+    esp8266_admission_t next = {
         .command = cmd, .target = *connection, .pull_requested = length,
         .network_observation = ESP8266_NET_OBS_PULL
     };
