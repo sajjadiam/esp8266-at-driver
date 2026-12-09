@@ -393,6 +393,17 @@ typedef struct {
     esp8266_at_syntax_t syntax; /**< Parameter syntax. */
     bool supported; /**< Rule exists and form is supported. */
 } esp8266_command_rule_t;
+#if ESP8266_ENABLE_COMPACT_PROFILE_RULES
+/** @brief One supported command/form in a sorted sparse rule table.
+ * @details Sort strictly by command ID, then form. No duplicates or unsupported
+ *     entries; omitted forms are unsupported. No packed or unaligned fields.
+ */
+typedef struct {
+    uint16_t id; /**< Stable esp8266_command_id_t value. */
+    uint8_t form; /**< Stable esp8266_at_command_type_t value. */
+    esp8266_command_rule_t rule; /**< Same semantics as a dense rule. */
+} esp8266_compact_rule_t;
+#endif
 /** @brief Protocol maxima in bytes or records; zero means unknown. */
 typedef struct {
     uint32_t max_command_length; /**< Wire command including terminator. */
@@ -415,6 +426,9 @@ typedef enum {
  * @details A user profile may reuse a qualified built-in grammar with its own immutable rules.
  *     GRAMMAR_CUSTOM requires the future bounded parser extension contract; reject it until that
  *     contract is implemented. Version matching alone cannot prove grammar compatibility.
+ *     With COMPACT_PROFILE_RULES enabled, choose either dense rules/rule_count or
+ *     compact_rules/compact_rule_count, never both. Keep all storage immutable
+ *     and alive through deinit. Rebuild every translation unit when changing the switch.
  */
 typedef struct {
     esp8266_command_table_t commands; /**< Profile command stems. */
@@ -426,6 +440,10 @@ typedef struct {
     esp8266_firmware_caps_t capabilities; /**< Documented capabilities, subject to detection. */
     esp8266_firmware_family_t family; /**< Firmware family. */
     esp8266_grammar_t grammar; /**< Grammar selector. */
+#if ESP8266_ENABLE_COMPACT_PROFILE_RULES
+    const esp8266_compact_rule_t *compact_rules; /**< Alternative to dense rules. */
+    size_t compact_rule_count; /**< Number of sorted entries, not rows. */
+#endif
 } esp8266_profile_t;
 /** @brief Immutable profile registry retained through deinit. */
 typedef struct {

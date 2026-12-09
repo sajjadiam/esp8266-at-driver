@@ -53,6 +53,7 @@ def configurations(root: Path) -> dict[str, list[str]]:
         "default": [],
         "software_reset_off": ["-DESP8266_ENABLE_SOFTWARE_RESET=0"],
         "power_cycle_off": ["-DESP8266_ENABLE_POWER_CYCLE=0"],
+        "compact_profile": ["-DESP8266_ENABLE_COMPACT_PROFILE_RULES=1"],
         "server_shared_rx": ["-DESP8266_ENABLE_TCP_SERVER=1", "-DESP8266_ENABLE_TCP_CLIENT=0",
                              "-DESP8266_ENABLE_SERVER_SHARED_RX=1", "-DESP8266_ENABLE_CUSTOM_AT=0",
                              "-DESP8266_ENABLE_PASSIVE_RX=0"],

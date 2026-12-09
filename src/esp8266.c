@@ -9,6 +9,7 @@
 #include "esp8266_recovery.h"
 #include "esp8266_gmr.h"
 #include "esp8266_span.h"
+#include "esp8266_profile_rules.h"
 #if ESP8266_ENABLE_TCP_SERVER
 #include "esp8266_server_links.h"
 #include "esp8266_server_executor.h"
@@ -272,20 +273,48 @@ static bool esp8266_command_table_valid(const esp8266_command_table_t *table)
         table->count <= (size_t)ESP8266_CMD_COUNT;
 }
 
-/* Validate populated per-form rules; missing rows and unsupported forms remain sparse. */
-static bool esp8266_profile_rules_valid(const esp8266_profile_t *profile)
+/* Validate rule metadata without asserting support by the connected firmware. */
+static bool esp8266_rule_valid(const esp8266_command_rule_t *r)
 {
     const uint32_t fw_all = (ESP8266_FW_UDP_DATAGRAM << 1) - UINT32_C(1);
     const uint32_t effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK |
         ESP8266_AT_EFFECT_PARSER | ESP8266_AT_EFFECT_UART | ESP8266_AT_EFFECT_PERSISTENT |
         ESP8266_AT_EFFECT_RESET;
+    return !r->supported || ((r->required_capabilities & (uint32_t)~fw_all) == 0u &&
+        (r->effects & (uint32_t)~effects) == 0u &&
+        (unsigned int)r->completion <= (unsigned int)ESP8266_COMPLETION_CUSTOM &&
+        (unsigned int)r->syntax <= (unsigned int)ESP8266_AT_SYNTAX_CUSTOM);
+}
+
+/* Validate both representations before any use or callback. */
+static bool esp8266_profile_rules_valid(const esp8266_profile_t *profile)
+{
+#if ESP8266_ENABLE_COMPACT_PROFILE_RULES
+    if (!esp8266_storage_valid(profile->compact_rules, profile->compact_rule_count,
+                               sizeof(*profile->compact_rules)) ||
+        profile->compact_rule_count > (size_t)ESP8266_CMD_COUNT * ESP8266_AT_TYPE_COUNT ||
+        (profile->compact_rule_count && (profile->rules || profile->rule_count))) {
+        return false;
+    }
+    for (size_t i = 0u; i < profile->compact_rule_count; ++i) {
+        const esp8266_compact_rule_t *r = &profile->compact_rules[i];
+        if (r->id >= (unsigned int)ESP8266_CMD_COUNT ||
+            r->form >= (unsigned int)ESP8266_AT_TYPE_COUNT ||
+            !r->rule.supported || !esp8266_rule_valid(&r->rule)) {
+            return false;
+        }
+        if (i) {
+            const esp8266_compact_rule_t *prev = r - 1;
+            if (prev->id > r->id || (prev->id == r->id && prev->form >= r->form)) {
+                return false;
+            }
+        }
+    }
+#endif
     for (size_t i = 0u; i < profile->rule_count; ++i) {
         for (size_t j = 0u; j < (size_t)ESP8266_AT_TYPE_COUNT; ++j) {
             const esp8266_command_rule_t *r = &profile->rules[i][j];
-            if (r->supported && ((r->required_capabilities & (uint32_t)~fw_all) != 0u ||
-                (r->effects & (uint32_t)~effects) != 0u ||
-                (unsigned int)r->completion > (unsigned int)ESP8266_COMPLETION_CUSTOM ||
-                (unsigned int)r->syntax > (unsigned int)ESP8266_AT_SYNTAX_CUSTOM)) {
+            if (!esp8266_rule_valid(r)) {
                 return false;
             }
         }
@@ -988,13 +1017,15 @@ static bool esp8266_software_port_valid(const esp8266_port_t *port)
 static bool esp8266_software_profile_valid(const esp8266_handle_t *handle)
 {
     const esp8266_profile_t *profile = handle->profile;
-    if (!profile || !profile->rules ||
-        profile->rule_count <= (size_t)ESP8266_CMD_RST ||
-        profile->limits.max_command_length < sizeof("AT+RST\r\n") - 1u) {
+    if (!profile || profile->limits.max_command_length < sizeof("AT+RST\r\n") - 1u) {
         return false;
     }
 
-    const esp8266_command_rule_t *rule = &profile->rules[ESP8266_CMD_RST][ESP8266_AT_EXECUTE];
+    const esp8266_command_rule_t *rule =
+        esp8266_profile_rule(profile, ESP8266_CMD_RST, ESP8266_AT_EXECUTE);
+    if (!rule) {
+        return false;
+    }
     const uint32_t required = rule->required_capabilities | ESP8266_FW_BASE_AT |
         ESP8266_FW_NORMAL_MODE;
     if (!rule->supported || rule->syntax != ESP8266_AT_SYNTAX_STANDARD ||
@@ -1231,10 +1262,10 @@ static const esp8266_command_rule_t *esp8266_build_rule(
 )
 {
     const esp8266_profile_t *profile = handle->profile;
-    if (!profile->rules || (size_t)request->id >= profile->rule_count) {
+    const esp8266_command_rule_t *rule = esp8266_profile_rule(profile, request->id, request->type);
+    if (!rule) {
         return NULL;
     }
-    const esp8266_command_rule_t *rule = &profile->rules[request->id][request->type];
     const uint32_t required = rule->required_capabilities | ESP8266_FW_BASE_AT;
     if (!rule->supported || (handle->firmware_caps.known & required) != required ||
         (handle->firmware_caps.supported & required) != required) {
@@ -1449,7 +1480,7 @@ static esp8266_status_t esp8266_submit_validate(
     if (!handle->next_transaction_id) {
         return ESP8266_ERROR_ID_EXHAUSTED;
     }
-    if (!handle->profile || !handle->profile->rules ||
+    if (!handle->profile || !esp8266_profile_has_rules(handle->profile) ||
         handle->profile->grammar == ESP8266_GRAMMAR_UNKNOWN ||
         handle->profile->grammar == ESP8266_GRAMMAR_CUSTOM ||
         !handle->profile->limits.max_command_length) {

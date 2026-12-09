@@ -158,6 +158,11 @@
 #define ESP8266_ENABLE_CUSTOM_PROFILE 0
 #endif
 
+/** @brief Optional sparse per-form profile rule representation. */
+#ifndef ESP8266_ENABLE_COMPACT_PROFILE_RULES
+#define ESP8266_ENABLE_COMPACT_PROFILE_RULES 0
+#endif
+
 /* Diagnostics and notifications */
 /** @brief Optional caller-owned diagnostic counters. */
 #ifndef ESP8266_ENABLE_STATISTICS
@@ -288,6 +293,9 @@
 #endif
 #if (ESP8266_ENABLE_CUSTOM_PROFILE != 0) && (ESP8266_ENABLE_CUSTOM_PROFILE != 1)
 #error "ESP8266_ENABLE_CUSTOM_PROFILE must be 0 or 1."
+#endif
+#if (ESP8266_ENABLE_COMPACT_PROFILE_RULES != 0) && (ESP8266_ENABLE_COMPACT_PROFILE_RULES != 1)
+#error "ESP8266_ENABLE_COMPACT_PROFILE_RULES must be 0 or 1."
 #endif
 #if (ESP8266_ENABLE_STATISTICS != 0) && (ESP8266_ENABLE_STATISTICS != 1)
 #error "ESP8266_ENABLE_STATISTICS must be 0 or 1."

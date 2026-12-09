@@ -410,6 +410,47 @@ static void test_default_mapping(void)
 #endif
 }
 
+#if ESP8266_ENABLE_COMPACT_PROFILE_RULES
+/* Compare the complete command/form domain, including absent entries. */
+static void test_compact_equivalence(void)
+{
+    esp8266_compact_rule_t entries[(size_t)ESP8266_CMD_COUNT * ESP8266_AT_TYPE_COUNT];
+    size_t count = 0u;
+    for (size_t i = 0u; i < (size_t)ESP8266_CMD_COUNT; ++i) {
+        for (size_t j = 0u; j < (size_t)ESP8266_AT_TYPE_COUNT; ++j) {
+            if (rules[i][j].supported) {
+                entries[count++] = (esp8266_compact_rule_t){(uint16_t)i, (uint8_t)j, rules[i][j]};
+            }
+        }
+    }
+    esp8266_profile_t selected = profile;
+    selected.rules = NULL;
+    selected.rule_count = 0u;
+    selected.compact_rules = entries;
+    selected.compact_rule_count = count;
+    const esp8266_handle_t dense = fixture(&profile), compact = fixture(&selected);
+    for (size_t i = 0u; i < (size_t)ESP8266_CMD_COUNT; ++i) {
+        for (size_t j = 0u; j < (size_t)ESP8266_AT_TYPE_COUNT; ++j) {
+            for (size_t k = 0u; k < 2u; ++k) {
+                const esp8266_command_request_t req = {
+                    .id = (esp8266_command_id_t)i, .type = (esp8266_at_command_type_t)j,
+                    .parameters = {(const uint8_t *)"1", k}
+                };
+                uint8_t a[64], b[64];
+                memset(a, 0xA5, sizeof(a));
+                memset(b, 0xA5, sizeof(b));
+                esp8266_buffer_t da = {a, sizeof(a)}, db = {b, sizeof(b)};
+                size_t na = SIZE_MAX, nb = SIZE_MAX;
+                assert(esp8266_build_command(&dense, &req, &da, &na) ==
+                       esp8266_build_command(&compact, &req, &db, &nb));
+                assert(na == nb && !memcmp(a, b, sizeof(a)));
+            }
+        }
+    }
+    puts("PASS compact/dense builder equivalence (all IDs/forms)");
+}
+#endif
+
 int main(void)
 {
     test_forms();
@@ -417,6 +458,9 @@ int main(void)
     test_caps_and_table();
     test_limits();
     test_default_mapping();
+#if ESP8266_ENABLE_COMPACT_PROFILE_RULES
+    test_compact_equivalence();
+#endif
     puts("PASS API 05: forms, capacity sweep, table priority, caps, controls, wire limit");
     return 0;
 }

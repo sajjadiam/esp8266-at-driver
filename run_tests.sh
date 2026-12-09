@@ -504,3 +504,18 @@ for cc in gcc clang; do
     nm "$build/on.o" | grep -Eq '[[:space:]]T[[:space:]]esp8266_reset_statistics$'
     printf '%s statistics getter/reset symbols: PASS (off/on)\n' "$cc"
 done
+# Compact profile rules remain opt-in and retain dense profile compatibility.
+for cc in gcc clang; do
+    defs='-DESP8266_ENABLE_COMPACT_PROFILE_RULES=1 -DESP8266_ENABLE_TCP_SERVER=1 -DESP8266_ENABLE_WIFI_AP=1'
+    build_core
+    for test in init build_command bootstrap_process software_reset server_plan server_executor submit send profile_match; do
+        printf '%s compact_profile %s: ' "$cc" "$test"
+        "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" "tests/host/test_$test.c" -o "$build/test"
+        "$build/test"
+    done
+    if "$cc" $flags -DESP8266_ENABLE_COMPACT_PROFILE_RULES=2 -Isrc -fsyntax-only src/esp8266.c > "$build/invalid-switch" 2>&1; then
+        echo "Invalid COMPACT_PROFILE_RULES accepted" >&2
+        exit 1
+    fi
+    grep -q 'ESP8266_ENABLE_COMPACT_PROFILE_RULES must be 0 or 1' "$build/invalid-switch"
+done

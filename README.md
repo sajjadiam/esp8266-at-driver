@@ -306,6 +306,7 @@ ESP8266_ENABLE_PROFILE_ESP_AT_2_3=1
 ESP8266_ENABLE_PROFILE_ESP_AT_2_2=0
 ESP8266_ENABLE_PROFILE_NONOS_AT=0
 ESP8266_ENABLE_CUSTOM_PROFILE=0
+ESP8266_ENABLE_COMPACT_PROFILE_RULES=0
 ESP8266_ENABLE_STATISTICS=0
 ESP8266_ENABLE_LOGGING=0
 ESP8266_ENABLE_EVENT_QUEUE=0
@@ -614,8 +615,72 @@ mixed compiled features. Public bootstrap tests exercise all five IDs,
 partial read, ring wrap, send, close, stale identity, same/different-ID
 unread conflicts, second open and recovery to a fresh session. Init rejects
 unsupported shared configurations before callbacks. Feature and API audits
-pass twelve configurations; six invalid-switch probes reject. Full host
-and ARM CI pending. No target execution or HIL claim.
+pass twelve configurations; six invalid-switch probes reject. Host CI
+[48264163922](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48264163922)
+and target CI [48264163971](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48264163971)
+passed for `35423a1`. With -Os/GC, shared guard off/on costs 36184/36404 B
+Flash; LTO 35320/35496 B. The identical shared-enabled control with five
+versus one payload buffer measures 12288/4096 B static RAM in both
+variants, unchanged Flash. No target execution or HIL claim.
+
+#### Compact profile rule resources (P2-01)
+
+`ESP8266_ENABLE_COMPACT_PROFILE_RULES` defaults to 0; opt in to an
+alternative immutable sparse table. Dense profiles remain accepted
+when enabled. This switch adds two fields to `esp8266_profile_t` only
+when enabled; rebuild every translation unit, including application
+profile resources. No packed structs, heap, change in command IDs,
+instance feature mask, or firmware identity/capability qualification.
+
+```c
+/* Illustrative subset only, not a qualified firmware profile. */
+static const esp8266_compact_rule_t rules[] = {
+    {ESP8266_CMD_CIPSERVER, ESP8266_AT_QUERY, {.supported = true}},
+    {ESP8266_CMD_CIPSERVER, ESP8266_AT_SET,
+        {.supported = true, .effects = ESP8266_AT_EFFECT_NETWORK}}
+};
+/* In the actual profile initializer: */
+/* .compact_rules = rules, .compact_rule_count = sizeof(rules) / sizeof(rules[0]) */
+```
+
+Leave `rules`/`rule_count` zero when selecting the compact fields.
+Order entries strictly by ID, then form; omit unsupported forms.
+Init rejects duplicates, unsorted keys, out-of-range keys, unsupported
+entries, invalid metadata, invalid pointer/count and mixed formats
+before any backend callback. Lookup is O(log N), bounded by the stable
+ID/form space; dense lookup remains O(1). The common lookup is used by
+the builder, raw/typed admission, server planner and software reset.
+Stem table priority, exact AT/GMR identity and runtime capability
+checks are unchanged. Retain appropriate rule and stem resources for
+all needed operations. Enabling the switch alone does not shrink dense
+arrays. No claimed WCET improvement.
+
+Native GCC 14.2 / Clang 17, x86-64, -Os, freestanding, function/data
+sections, -fno-pie/-no-pie and --gc-sections. Same SoftAP API/fixture
+roots plus an explicitly rooted synthetic six-form descriptor/table.
+Dense rows end at CIPSTO (highest selected ID); this avoids charging
+unused trailing rows to the dense baseline.
+
+| Resource | Dense | Compact |
+| --- | ---: | ---: |
+| Rule table symbol (B) | 3440 | 144 |
+| Profile descriptor symbol (B) | 96 | 112 |
+| GCC linked text (B) | 57848 | 55297 |
+| Clang linked text (B) | 56823 | 54250 |
+
+Net linked text saving 2551/2573 B includes lookup and alignment costs;
+data/BSS unchanged. With no profile fixture and switch off, P1-07 ->
+P2-01 text 54304 -> 54296 B GCC and 53241 -> 53287 B Clang with these
+same flags. Real products may have different rule counts, enum ABI and
+link placement; do not treat these savings as measured Cortex-M0+ Flash.
+ARM report adds two synthetic resource controls; existing presets still
+exclude application profile resources. Focused strict C11 ASan/UBSan:
+54 executable runs across both compilers, dense, compact and full
+builds, including conditional skips. All ID/form builder comparisons,
+init rejection, exact matching, software reset and server executor pass;
+bootstrap typed paths also use compact rules when enabled. API and
+feature audits pass 13 configurations. ARM syntax-only check passed;
+full host and ARM linked CI pending. No product firmware or HIL claim.
 
 | Priority | Candidate change | Required behavior |
 | --- | --- | --- |

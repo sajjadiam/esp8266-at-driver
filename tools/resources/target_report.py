@@ -1,7 +1,8 @@
 """Cortex-M0+ link-root footprint inventory (not runnable firmware or HIL).
 
 Measure selected public operations with GNU ld roots, not an empty main.
-Profile rules/identity and product UART backend are deliberately excluded.
+Product profile identity/rules and UART backend are excluded; opt-in
+controls include a synthetic six-form rule table and profile descriptor.
 """
 from __future__ import annotations
 
@@ -56,6 +57,39 @@ esp8266_connection_t bench_links[5];
 _Static_assert(BENCH_PAYLOAD_SLOTS == 5 || BENCH_PAYLOAD_SLOTS == 1,
                "invalid fixture payload count");
 uint8_t bench_payload[BENCH_PAYLOAD_SLOTS][2048];
+#endif
+#if defined(BENCH_PROFILE_RULES)
+/* Synthetic rule subset, never a qualified firmware profile. */
+#define SET_RULE {.supported = true, .effects = ESP8266_AT_EFFECT_NETWORK}
+#define SEND_RULE {.supported = true, .effects = ESP8266_AT_EFFECT_NETWORK, \
+                   .completion = ESP8266_COMPLETION_PROMPT_SEND}
+#if ESP8266_ENABLE_COMPACT_PROFILE_RULES
+const esp8266_compact_rule_t bench_rules[] = {
+    {ESP8266_CMD_CIPCLOSE, ESP8266_AT_SET, SET_RULE},
+    {ESP8266_CMD_CIPSEND, ESP8266_AT_SET, SEND_RULE},
+    {ESP8266_CMD_CIPSERVER, ESP8266_AT_QUERY, {.supported = true}},
+    {ESP8266_CMD_CIPSERVER, ESP8266_AT_SET, SET_RULE},
+    {ESP8266_CMD_CIPSERVERMAXCONN, ESP8266_AT_SET, SET_RULE},
+    {ESP8266_CMD_CIPSTO, ESP8266_AT_SET, SET_RULE}
+};
+const esp8266_profile_t bench_profile = {
+    .compact_rules = bench_rules, .compact_rule_count = sizeof(bench_rules) / sizeof(bench_rules[0])
+};
+#else
+const esp8266_command_rule_t bench_rules[ESP8266_CMD_CIPSTO + 1][ESP8266_AT_TYPE_COUNT] = {
+    [ESP8266_CMD_CIPCLOSE][ESP8266_AT_SET] = SET_RULE,
+    [ESP8266_CMD_CIPSEND][ESP8266_AT_SET] = SEND_RULE,
+    [ESP8266_CMD_CIPSERVER][ESP8266_AT_QUERY] = {.supported = true},
+    [ESP8266_CMD_CIPSERVER][ESP8266_AT_SET] = SET_RULE,
+    [ESP8266_CMD_CIPSERVERMAXCONN][ESP8266_AT_SET] = SET_RULE,
+    [ESP8266_CMD_CIPSTO][ESP8266_AT_SET] = SET_RULE
+};
+const esp8266_profile_t bench_profile = {
+    .rules = bench_rules, .rule_count = sizeof(bench_rules) / sizeof(bench_rules[0])
+};
+#endif
+#undef SET_RULE
+#undef SEND_RULE
 #endif
 /* Link entry only. Not a bootable image; never execute on hardware. */
 void bench_entry(void) {}
@@ -112,6 +146,13 @@ def configurations() -> dict[str, tuple[list[str], tuple[str, ...], bool]]:
                      "wifi_query_hostname"), True),
         "softap_server": (defs(*tcp, "WIFI_AP", "TCP_SERVER"),
                           BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
+        "softap_server_dense_rules": (
+            defs(*tcp, "WIFI_AP", "TCP_SERVER") + ["-DBENCH_PROFILE_RULES=1"],
+            BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
+        "softap_server_compact_rules": (
+            defs(*tcp, "WIFI_AP", "TCP_SERVER", "COMPACT_PROFILE_RULES") +
+            ["-DBENCH_PROFILE_RULES=1"],
+            BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
         "softap_server_shared_rx_control": (
             defs(*tcp, "WIFI_AP", "TCP_SERVER", "SERVER_SHARED_RX"),
             BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
@@ -226,6 +267,8 @@ def measure(prefix: str, work: Path, defs: list[str], apis: tuple[str, ...],
             sizes[source.name] = parse_size(run(prefix + "size", "-B", str(obj)))
     storage = STORAGE + (NETWORK_STORAGE if network else ())
     roots = ["esp8266_" + name for name in apis] + ["bench_" + name for name in storage]
+    profile_resources = ("bench_profile", "bench_rules") if "-DBENCH_PROFILE_RULES=1" in defs else ()
+    roots.extend(profile_resources)
     elf = work / "image.elf"
     link = [cc, *CPU, opt, "-nostartfiles", "--specs=nosys.specs",
             "-fstack-usage", "-Wl,-T," + str(linker),
@@ -259,6 +302,7 @@ def measure(prefix: str, work: Path, defs: list[str], apis: tuple[str, ...],
         "sections": rows, "totals": account(rows),
         "object_sizes": sizes if not lto else None,
         "storage": {name: symbols["bench_" + name]["bytes"] for name in storage},
+        "profile_resources": {name: symbols[name]["bytes"] for name in profile_resources},
         "symbols": symbols, "stack_frames": frames,
         "stack_note": "single frames only; LTO evidence may be unavailable",
     }

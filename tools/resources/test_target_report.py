@@ -39,6 +39,13 @@ class TargetReportTest(unittest.TestCase):
         self.assertTrue(network)
         self.assertIn("-DESP8266_ENABLE_TCP_SERVER=1", defs)
         self.assertIn("-DESP8266_ENABLE_TCP_CLIENT=0", defs)
+        dense, dense_roots, _ = configs["softap_server_dense_rules"]
+        compact, compact_roots, _ = configs["softap_server_compact_rules"]
+        self.assertEqual(dense_roots, roots)
+        self.assertEqual(compact_roots, roots)
+        self.assertEqual(set(dense) - set(defs), {"-DBENCH_PROFILE_RULES=1"})
+        self.assertEqual(set(compact) - set(dense), {"-DESP8266_ENABLE_COMPACT_PROFILE_RULES=1"})
+        self.assertEqual(set(dense) - set(compact), {"-DESP8266_ENABLE_COMPACT_PROFILE_RULES=0"})
         control, control_roots, _ = configs["softap_server_shared_rx_control"]
         shared, shared_roots, _ = configs["softap_server_shared_rx"]
         self.assertEqual(control_roots, roots)

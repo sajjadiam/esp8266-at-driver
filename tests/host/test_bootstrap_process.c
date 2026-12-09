@@ -70,6 +70,9 @@ typedef struct {
     uint32_t boot_delay;
     esp8266_recovery_method_t method;
     esp8266_profile_t profile;
+#if ESP8266_ENABLE_COMPACT_PROFILE_RULES && (ESP8266_ENABLE_CUSTOM_AT || ESP8266_ENABLE_NETWORK || ESP8266_ENABLE_WIFI)
+    esp8266_compact_rule_t compact[(size_t)ESP8266_CMD_COUNT * ESP8266_AT_TYPE_COUNT];
+#endif
     const esp8266_profile_t *registry[1];
 #if ESP8266_ENABLE_EVENT_QUEUE
     esp8266_event_t events[8];
@@ -374,8 +377,21 @@ static void setup_policy(fixture_t *f, unsigned int owner, esp8266_recovery_meth
     f->registry[0] = &f->profile;
 #if ESP8266_ENABLE_CUSTOM_AT || ESP8266_ENABLE_NETWORK || ESP8266_ENABLE_WIFI
     if (owner == 4u || owner == 5u || owner == 6u || owner == 7u || owner == 8u || owner == 9u) {
+#if ESP8266_ENABLE_COMPACT_PROFILE_RULES
+        size_t count = 0u;
+        for (size_t i = 0u; i < (size_t)ESP8266_CMD_COUNT; ++i) {
+            for (size_t j = 0u; j < (size_t)ESP8266_AT_TYPE_COUNT; ++j) {
+                if (rules[i][j].supported) {
+                    f->compact[count++] = (esp8266_compact_rule_t){(uint16_t)i, (uint8_t)j, rules[i][j]};
+                }
+            }
+        }
+        f->profile.compact_rules = f->compact;
+        f->profile.compact_rule_count = count;
+#else
         f->profile.rules = rules;
         f->profile.rule_count = ESP8266_CMD_COUNT;
+#endif
     }
 #if ESP8266_ENABLE_WIFI
     if (owner == 8u) {

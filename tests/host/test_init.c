@@ -428,6 +428,45 @@ static void test_profile(void)
     assert(esp8266_init(&h, &c, &p) == ESP8266_OK);
     assert(h.profile == NULL && h.firmware_caps.known == 0u);
     ++cases;
+#if ESP8266_ENABLE_COMPACT_PROFILE_RULES
+    esp8266_compact_rule_t compact[] = {
+        {ESP8266_CMD_AT, ESP8266_AT_EXECUTE, {.supported = true}},
+        {ESP8266_CMD_AT, ESP8266_AT_QUERY, {.supported = true}},
+        {ESP8266_CMD_GMR, ESP8266_AT_EXECUTE, {.supported = true}}
+    };
+    profile.compact_rules = compact;
+    profile.compact_rule_count = sizeof(compact) / sizeof(compact[0]);
+    reject(&c, &p); /* Both representations. */
+    profile.rules = NULL;
+    profile.rule_count = 0u;
+    h = (esp8266_handle_t){0};
+    assert(esp8266_init(&h, &c, &p) == ESP8266_OK && !calls);
+    ++cases;
+    profile.compact_rule_count = 0u;
+    reject(&c, &p);
+    profile.compact_rule_count = (size_t)ESP8266_CMD_COUNT * ESP8266_AT_TYPE_COUNT + 1u;
+    reject(&c, &p);
+    profile.compact_rule_count = sizeof(compact) / sizeof(compact[0]);
+    profile.compact_rules = NULL;
+    reject(&c, &p);
+    profile.compact_rules = compact;
+    const esp8266_compact_rule_t original = compact[1];
+    for (unsigned int i = 0u; i < 9u; ++i) {
+        compact[1] = original;
+        switch (i) {
+        case 0u: compact[1] = compact[0]; break;
+        case 1u: compact[1].id = ESP8266_CMD_COUNT; break;
+        case 2u: compact[1].form = ESP8266_AT_TYPE_COUNT; break;
+        case 3u: compact[1].id = ESP8266_CMD_PING; break;
+        case 4u: compact[1].rule.supported = false; break;
+        case 5u: compact[1].rule.effects = UINT32_MAX; break;
+        case 6u: compact[1].rule.required_capabilities = UINT32_MAX; break;
+        case 7u: compact[1].rule.completion = ESP8266_COMPLETION_CUSTOM + 1; break;
+        default: compact[1].rule.syntax = ESP8266_AT_SYNTAX_CUSTOM + 1; break;
+        }
+        reject(&c, &p);
+    }
+#endif
 }
 #endif
 

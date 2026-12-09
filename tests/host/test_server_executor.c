@@ -17,6 +17,17 @@ static const char *const stems[ESP8266_CMD_COUNT] = {
     [ESP8266_CMD_CIPSEND] = "AT+CIPSEND",
     [ESP8266_CMD_CIPCLOSE] = "AT+CIPCLOSE"
 };
+#if ESP8266_ENABLE_COMPACT_PROFILE_RULES
+static const esp8266_compact_rule_t rules[] = {
+    {ESP8266_CMD_CIPCLOSE, ESP8266_AT_SET, SET_RULE},
+    {ESP8266_CMD_CIPSEND, ESP8266_AT_SET, {.supported = true,
+        .effects = ESP8266_AT_EFFECT_NETWORK, .completion = ESP8266_COMPLETION_PROMPT_SEND}},
+    {ESP8266_CMD_CIPSERVER, ESP8266_AT_QUERY, {.supported = true}},
+    {ESP8266_CMD_CIPSERVER, ESP8266_AT_SET, SET_RULE},
+    {ESP8266_CMD_CIPSERVERMAXCONN, ESP8266_AT_SET, SET_RULE},
+    {ESP8266_CMD_CIPSTO, ESP8266_AT_SET, SET_RULE}
+};
+#else
 static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COUNT] = {
     [ESP8266_CMD_CIPSERVER][ESP8266_AT_QUERY] = {.supported = true},
     [ESP8266_CMD_CIPSERVER][ESP8266_AT_SET] = SET_RULE,
@@ -26,8 +37,14 @@ static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COU
     [ESP8266_CMD_CIPSEND][ESP8266_AT_SET] = {.supported = true,
         .effects = ESP8266_AT_EFFECT_NETWORK, .completion = ESP8266_COMPLETION_PROMPT_SEND}
 };
+#endif
 static const esp8266_profile_t profile = {
-    .commands = {stems, ESP8266_CMD_COUNT}, .rules = rules, .rule_count = ESP8266_CMD_COUNT,
+    .commands = {stems, ESP8266_CMD_COUNT},
+#if ESP8266_ENABLE_COMPACT_PROFILE_RULES
+    .compact_rules = rules, .compact_rule_count = sizeof(rules) / sizeof(rules[0]),
+#else
+    .rules = rules, .rule_count = ESP8266_CMD_COUNT,
+#endif
     .capabilities = {CAPS | ESP8266_FW_TCP_SERVER, CAPS | ESP8266_FW_TCP_SERVER},
     .limits = {.max_connections = 5u, .max_command_length = 64u, .max_frame_length = 16u, .max_send_length = 16u},
     .family = ESP8266_FIRMWARE_ESP_AT, .grammar = ESP8266_GRAMMAR_ESP_AT_2_3

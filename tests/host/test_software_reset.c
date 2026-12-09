@@ -10,12 +10,19 @@
 static const char *const stems[ESP8266_CMD_COUNT] = {
     [ESP8266_CMD_AT] = "AT", [ESP8266_CMD_GMR] = "AT+GMR", [ESP8266_CMD_RST] = "AT+RST"
 };
+#if ESP8266_ENABLE_COMPACT_PROFILE_RULES
+static const esp8266_compact_rule_t rules[] = {
+    {ESP8266_CMD_RST, ESP8266_AT_EXECUTE, {.supported = true,
+        .effects = ESP8266_AT_EFFECT_RESET, .required_capabilities = ESP8266_FW_BASE_AT}}
+};
+#else
 static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COUNT] = {
     [ESP8266_CMD_RST][ESP8266_AT_EXECUTE] = {
         .supported = true, .effects = ESP8266_AT_EFFECT_RESET,
         .required_capabilities = ESP8266_FW_BASE_AT
     }
 };
+#endif
 static const char identity[] =
     "AT version:2.3.0.0(test - ESP8266 - date)\r\n"
     "SDK version:v3.4-22-gtest\r\n"
@@ -188,8 +195,12 @@ static void setup_policy(fixture_t *f, esp8266_time_t now, bool fallback)
     };
     const uint32_t caps = ESP8266_FW_BASE_AT | ESP8266_FW_VERSION_QUERY | ESP8266_FW_NORMAL_MODE;
     f->profile = (esp8266_profile_t){
-        .commands = {stems, sizeof(stems) / sizeof(stems[0])}, .rules = rules,
-        .rule_count = sizeof(rules) / sizeof(rules[0]),
+        .commands = {stems, sizeof(stems) / sizeof(stems[0])},
+#if ESP8266_ENABLE_COMPACT_PROFILE_RULES
+        .compact_rules = rules, .compact_rule_count = sizeof(rules) / sizeof(rules[0]),
+#else
+        .rules = rules, .rule_count = sizeof(rules) / sizeof(rules[0]),
+#endif
         .limits = {.max_command_length = 256u}, .version = {2u, 2u, 0u, 0u},
         .identity = {(const uint8_t *)identity, sizeof(identity) - 1u},
         .capabilities = {caps, caps}, .family = ESP8266_FIRMWARE_ESP_AT,

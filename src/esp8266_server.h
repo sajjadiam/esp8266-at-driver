@@ -5,6 +5,7 @@
 #define ESP8266_SERVER_H
 
 #include "esp8266.h"
+#include "esp8266_profile_rules.h"
 
 #if ESP8266_ENABLE_TCP_SERVER
 
@@ -33,11 +34,8 @@ static inline esp8266_status_t esp8266_server_build(
         .id = id, .type = query ? ESP8266_AT_QUERY : ESP8266_AT_SET,
         .parameters = {parameters, length}
     };
-    if (!h->profile->rules || (size_t)id >= h->profile->rule_count) {
-        return ESP8266_ERROR_UNSUPPORTED;
-    }
-    const esp8266_command_rule_t *rule = &h->profile->rules[id][request.type];
-    if (rule->syntax != ESP8266_AT_SYNTAX_STANDARD ||
+    const esp8266_command_rule_t *rule = esp8266_profile_rule(h->profile, id, request.type);
+    if (!rule || rule->syntax != ESP8266_AT_SYNTAX_STANDARD ||
         rule->completion != ESP8266_COMPLETION_OK_ERROR ||
         rule->effects != (query ? ESP8266_AT_EFFECT_NONE : ESP8266_AT_EFFECT_NETWORK)) {
         return ESP8266_ERROR_UNSUPPORTED;
