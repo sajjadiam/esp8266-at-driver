@@ -134,7 +134,7 @@ static void setup_admission(fixture_t *f, esp8266_tx_mode_t mode, bool typed)
     h->config.workspace.command = (esp8266_buffer_t){f->command, sizeof(f->command)};
     h->config.workspace.rx_chunk = (esp8266_buffer_t){f->rx, sizeof(f->rx)};
     h->config.timeouts = (esp8266_timeout_config_t){.tx_ms = 9u, .command_ms = 10u,
-        .prompt_ms = 11u, .send_result_ms = 12u, .overall_ms = 50u};
+        .prompt_ms = 11u, .send_result_ms = 12u, .overall_ms = 50u, .frame_ms = 9u};
     h->config.network.connections = (esp8266_connection_storage_t){f->links, 2u};
     h->config.network.max_tx_chunk_size = 3u;
     h->network.mode = ESP8266_CONNECTION_MODE_MULTIPLE;
@@ -292,7 +292,6 @@ static void test_executor(esp8266_tx_mode_t mode)
                 f.send_fail = (fail & 1u) != 0u;
                 f.recv_report = (fail & 2u) != 0u;
                 f.limit = 2u;
-                f.h.config.timeouts.frame_ms = 9u;
                 if (mode == ESP8266_TX_COPY) {
                     memset(f.borrowed, 0x55, sizeof(f.borrowed));
                 }
@@ -369,7 +368,6 @@ static void test_recv_executor_faults(void)
             setup_admission(&f, ESP8266_TX_BORROWED, true);
             f.executor = true;
             f.reply_override = replies[i];
-            f.h.config.timeouts.frame_ms = 9u;
             const esp8266_budget_t budget = {rx, 4u, 1u, 0u};
             const bool silence = i == sizeof(replies) / sizeof(replies[0]) - 1u;
             for (unsigned int step = 0u; step < 160u &&
