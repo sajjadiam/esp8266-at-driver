@@ -418,9 +418,11 @@ static void test_recv_unowned(void)
         fixture_t f;
         setup_admission(&f, ESP8266_TX_BORROWED, true);
         if (!active) {
-            assert(esp8266_cancel(&f.h, 1u) == ESP8266_OK);
+            assert(esp8266_cancel(&f.h, 1u) == ESP8266_PENDING);
             esp8266_transaction_result_t result;
             assert(esp8266_take_result(&f.h, &result) == ESP8266_OK);
+            assert(result.status == ESP8266_ERROR_CANCELED &&
+                result.outcome == ESP8266_OUTCOME_NOT_EXECUTED);
         }
         const char line[] = "Recv 7 bytes\r\n";
         memcpy(f.inbound, line, sizeof(line) - 1u);
