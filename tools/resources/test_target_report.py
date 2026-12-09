@@ -44,6 +44,9 @@ class TargetReportTest(unittest.TestCase):
         self.assertEqual(set(control) - set(defs), {"-DESP8266_ENABLE_TCP_CLIENT=1"})
         self.assertIn("-DESP8266_ENABLE_PASSIVE_RX=0", defs)
         self.assertIn("-DESP8266_ENABLE_DEFAULT_COMMAND_TABLE=0", defs)
+        table, table_roots, _ = configs["softap_server_table"]
+        self.assertEqual(table_roots, roots)
+        self.assertEqual(set(table) - set(defs), {"-DESP8266_ENABLE_DEFAULT_COMMAND_TABLE=1"})
         self.assertIn("server_start", roots)
         self.assertIn("send", roots)
         self.assertNotIn("connect", roots)

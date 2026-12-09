@@ -382,6 +382,50 @@ two 100000-run parser fuzz campaigns pass. The fuzz linker emitted an
 `.eh_frame_hdr` diagnostic but exited successfully; no sanitizer failure
 was reported. Full shell regression matrix, ARM ELF and HIL are not claimed.
 
+#### Linked target evidence after P1-02
+
+GitHub Actions [48249146477](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48249146477)
+(HEAD `a96cff2`), Cortex-M0+, ARM GCC 13.2.1 / GNU ld 2.42, compared
+with baseline [48090016858](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48090016858).
+The SoftAP server roots and fixture capacities are unchanged; CLIENT is
+now explicitly off, PASSIVE_RX remains off. The host matrix also passed
+([48249146547](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48249146547)).
+
+| Preset | Baseline GC (B) | P1-02 GC (B) | Baseline GC+LTO (B) | P1-02 GC+LTO (B) |
+| --- | ---: | ---: | ---: | ---: |
+| Minimal core | 18544 | 17604 | 16592 | 15932 |
+| Default | 36064 | 36064 | 35192 | 35192 |
+| SoftAP server | 37708 | 36396 | 35940 | 35560 |
+| TCP client | 32856 | 31872 | 31756 | 31512 |
+| Full switches | 50212 | 50212 | 49096 | 49096 |
+
+Static fixture RAM is unchanged. With identical SoftAP server roots and
+all other switches held fixed at P1-02, TCP_CLIENT=1 gives 36736 B GC /
+35832 B GC+LTO versus 36396 / 35560 B with TCP_CLIENT=0. This is a
+link-root inventory, not application or HIL qualification.
+
+#### Built-in command table isolation (P1-03)
+
+With DEFAULT_COMMAND_TABLE=1 and CUSTOM_AT=0, the built-in ESP-AT 2.3
+fallback omits stems for disabled features. CUSTOM_AT=1 retains the full
+59-entry mapping, even if a typed feature is disabled. The fixed command
+IDs, table count and explicit instance/profile table precedence remain
+unchanged; omitted entries return UNSUPPORTED without writing output.
+CIPRECVMODE remains available for active-mode qualification; SYSSTORE
+remains available for volatile Wi-Fi preparation. Explicit profile tables
+are not filtered. See the [ESP-AT 2.3 Wi-Fi command reference](https://docs.espressif.com/projects/esp-at/en/release-v2.3.0.0_esp8266/AT_Command_Set/Wi-Fi_AT_Commands.html)
+and [TCP/IP command reference](https://docs.espressif.com/projects/esp-at/en/release-v2.3.0.0_esp8266/AT_Command_Set/TCP-IP_AT_Commands.html).
+
+Native `-Os`, freestanding, function/data sections, identical minimal
+SoftAP switches except DEFAULT_COMMAND_TABLE=1 in both revisions:
+`esp8266.c` object text 45602 -> 45316 B (GCC 14.2), 45939 -> 45653 B
+(Clang 17). Both save 286 B; data/BSS unchanged. Non-null table entries
+59 -> 31; pointer-array size unchanged. No saving is expected for an
+already table-disabled build. Focused strict C11 ASan/UBSan runs of
+builder, bootstrap and server executor across nine configurations per
+compiler pass (conditional skips included). Server executor also tests
+built-in fallback; target and complete host CI pending for this revision.
+
 | Priority | Candidate change | Required behavior |
 | --- | --- | --- |
 | P0 | Measure existing build switches and fix the protocol regression | Establish a reproducible minimal linked baseline before structural changes. |

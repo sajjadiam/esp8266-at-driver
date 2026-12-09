@@ -178,12 +178,17 @@ static void test_rx_probe(void)
     assert(!f.incoming && f.read_offset == 0u && !memcmp(bytes, "abc", 3u));
 }
 
-static void test_lifecycle(void)
+static void test_lifecycle(bool default_table)
 {
     for (size_t rx = 1u; rx <= 4u; ++rx) {
         for (size_t tx = 1u; tx <= 5u; ++tx) {
             fixture_t f;
             setup(&f);
+            esp8266_profile_t selected = profile;
+            if (default_table) {
+                selected.commands = (esp8266_command_table_t){0};
+                f.h.profile = &selected;
+            }
             assert(esp8266_server_execute_start(&f.h, &config, 60u, 500u) == ESP8266_PENDING);
             assert(esp8266_has_pending(&f.h));
             esp8266_time_t deadline;
@@ -646,7 +651,10 @@ int main(void)
 {
 #if ESP8266_ENABLE_TCP_SERVER && ESP8266_ENABLE_RX_LINEAR_BUFFER
     test_rx_probe();
-    test_lifecycle();
+    test_lifecycle(false);
+#if ESP8266_ENABLE_DEFAULT_COMMAND_TABLE
+    test_lifecycle(true);
+#endif
     test_rejections();
     test_socket_operations();
     test_close_reuse_conflict();

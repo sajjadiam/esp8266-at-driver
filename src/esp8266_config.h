@@ -128,7 +128,7 @@
 #define ESP8266_ENABLE_CUSTOM_AT 1
 #endif
 
-/** @brief Built-in command string table. */
+/** @brief Built-in command string table; typed-only builds omit disabled feature stems. */
 #ifndef ESP8266_ENABLE_DEFAULT_COMMAND_TABLE
 #define ESP8266_ENABLE_DEFAULT_COMMAND_TABLE 1
 #endif

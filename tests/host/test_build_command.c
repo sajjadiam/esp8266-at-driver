@@ -242,6 +242,87 @@ static void test_limits(void)
     reject(&handle, &req, 32u, ESP8266_ERROR_UNSUPPORTED);
 }
 
+#if ESP8266_ENABLE_DEFAULT_COMMAND_TABLE
+static bool default_stem_enabled(esp8266_command_id_t id)
+{
+    if (ESP8266_ENABLE_CUSTOM_AT) {
+        return true;
+    }
+    switch (id) {
+    case ESP8266_CMD_UART_CUR:
+    case ESP8266_CMD_UART_DEF:
+        return ESP8266_ENABLE_UART_RECONFIGURATION;
+    case ESP8266_CMD_SYSSTORE:
+        return ESP8266_ENABLE_WIFI || ESP8266_ENABLE_PERSISTENT_CONFIG;
+    case ESP8266_CMD_SLEEP:
+    case ESP8266_CMD_GSLP:
+        return ESP8266_ENABLE_SLEEP;
+    case ESP8266_CMD_CWMODE:
+    case ESP8266_CMD_CWSTATE:
+    case ESP8266_CMD_CWDHCP:
+        return ESP8266_ENABLE_WIFI;
+    case ESP8266_CMD_CWJAP:
+    case ESP8266_CMD_CWQAP:
+    case ESP8266_CMD_CWAUTOCONN:
+    case ESP8266_CMD_CWRECONNCFG:
+    case ESP8266_CMD_CWHOSTNAME:
+    case ESP8266_CMD_CIPSTA:
+    case ESP8266_CMD_CIPSTAMAC:
+        return ESP8266_ENABLE_WIFI_STA;
+    case ESP8266_CMD_CWLAP:
+    case ESP8266_CMD_CWLAPOPT:
+        return ESP8266_ENABLE_WIFI_SCAN;
+    case ESP8266_CMD_CWSAP:
+    case ESP8266_CMD_CWLIF:
+    case ESP8266_CMD_CWQIF:
+    case ESP8266_CMD_CWDHCPS:
+    case ESP8266_CMD_CIPAP:
+    case ESP8266_CMD_CIPAPMAC:
+        return ESP8266_ENABLE_WIFI_AP;
+    case ESP8266_CMD_CIPV6:
+        return ESP8266_ENABLE_IPV6;
+    case ESP8266_CMD_CIPSTATE:
+    case ESP8266_CMD_CIPSTATUS:
+    case ESP8266_CMD_CIPCLOSE:
+    case ESP8266_CMD_CIPSEND:
+    case ESP8266_CMD_CIPSENDEX:
+    case ESP8266_CMD_CIPMUX:
+    case ESP8266_CMD_CIPMODE:
+    case ESP8266_CMD_CIPDINFO:
+    case ESP8266_CMD_CIPRECVMODE:
+        return ESP8266_ENABLE_NETWORK;
+    case ESP8266_CMD_CIPSTART:
+    case ESP8266_CMD_CIPSTARTEX:
+        return ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS;
+    case ESP8266_CMD_CIPSERVER:
+    case ESP8266_CMD_CIPSERVERMAXCONN:
+    case ESP8266_CMD_CIPSTO:
+        return ESP8266_ENABLE_TCP_SERVER;
+    case ESP8266_CMD_CIFSR:
+        return ESP8266_ENABLE_WIFI || ESP8266_ENABLE_NETWORK;
+    case ESP8266_CMD_CIPRECVDATA:
+    case ESP8266_CMD_CIPRECVLEN:
+        return ESP8266_ENABLE_PASSIVE_RX;
+    case ESP8266_CMD_CIPDOMAIN:
+    case ESP8266_CMD_CIPDNS:
+        return ESP8266_ENABLE_DNS;
+    case ESP8266_CMD_PING:
+        return ESP8266_ENABLE_PING;
+    case ESP8266_CMD_CIPSSLCCONF:
+    case ESP8266_CMD_CIPSSLCCN:
+    case ESP8266_CMD_CIPSSLCSNI:
+    case ESP8266_CMD_CIPSSLCALPN:
+    case ESP8266_CMD_CIPSSLCPSK:
+        return ESP8266_ENABLE_TLS;
+    case ESP8266_CMD_CIPSNTPCFG:
+    case ESP8266_CMD_CIPSNTPTIME:
+        return ESP8266_ENABLE_SNTP;
+    default:
+        return true;
+    }
+}
+#endif
+
 /* Check ID-to-stem mapping only; synthetic rules do not claim firmware support. */
 static void test_default_mapping(void)
 {
@@ -320,8 +401,10 @@ static void test_default_mapping(void)
         if (i == (size_t)ESP8266_CMD_ATE) {
             req.parameters = (esp8266_const_buffer_t)SPAN("0");
             check(&handle, &req, 4u, "ATE0");
-        } else {
+        } else if (default_stem_enabled(req.id)) {
             check(&handle, &req, strlen(expected[i]), expected[i]);
+        } else {
+            reject(&handle, &req, 32u, ESP8266_ERROR_UNSUPPORTED);
         }
     }
 #endif

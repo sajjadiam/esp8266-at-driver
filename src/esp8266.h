@@ -1758,6 +1758,8 @@ esp8266_status_t esp8266_recover(esp8266_handle_t *handle);
  *     STANDARD EXECUTE/QUERY/TEST require none. ATE is EXECUTE/SUFFIX with one byte 0 or 1.
  *     CUSTOM syntax is unsupported. No NUL or CR/LF is appended; submit adds CR/LF. The profile
  *     wire limit includes both terminator bytes. No output or written update on any failure.
+ *     With CUSTOM_AT disabled, the built-in table omits disabled feature stems.
+ *     Explicit instance/profile tables retain their original selection semantics.
  * @pre Destination bytes, written, descriptors, input spans and live driver storage are disjoint;
  *     the selected table contains readable NUL-terminated strings. No overlap checks are made.
  * @param[in] handle Initialized owner instance.

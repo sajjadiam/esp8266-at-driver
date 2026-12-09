@@ -310,20 +310,26 @@ done
 # TCP server must work without CUSTOM_AT and with either stream storage
 # implementation independently. Use the actual public-init fixture.
 for cc in gcc clang; do
-    for mode in server_linear server_ring server_typed_linear server_typed_ring server_only_ring server_softap_minimal; do
+    for mode in server_linear server_ring server_typed_linear server_typed_ring server_only_ring server_softap_minimal server_softap_table; do
         defs='-DESP8266_ENABLE_TCP_SERVER=1'
         case "$mode" in
             server_linear|server_typed_linear)
                 defs="$defs -DESP8266_ENABLE_RX_LINEAR_BUFFER=1 -DESP8266_ENABLE_RX_RING_BUFFER=0" ;;
             server_ring|server_typed_ring|server_only_ring)
                 defs="$defs -DESP8266_ENABLE_RX_LINEAR_BUFFER=0 -DESP8266_ENABLE_RX_RING_BUFFER=1" ;;
-            server_softap_minimal)
+            server_softap_minimal|server_softap_table)
                 # Match the existing-switch SoftAP server resource preset.
                 defs=$(sed -n 's/^#ifndef ESP8266_ENABLE_\([A-Z0-9_]*\)$/\1/p' src/esp8266_config.h |
                     while IFS= read -r feature; do
                         case "$feature" in
                             WIFI|WIFI_AP|TCP|TCP_SERVER|RX_LINEAR_BUFFER|PROFILE_ESP_AT_2_3)
                                 printf '%s ' "-DESP8266_ENABLE_$feature=1" ;;
+                            DEFAULT_COMMAND_TABLE)
+                                if [ "$mode" = server_softap_table ]; then
+                                    printf '%s ' "-DESP8266_ENABLE_$feature=1"
+                                else
+                                    printf '%s ' "-DESP8266_ENABLE_$feature=0"
+                                fi ;;
                             *) printf '%s ' "-DESP8266_ENABLE_$feature=0" ;;
                         esac
                     done) ;;
@@ -333,7 +339,7 @@ for cc in gcc clang; do
             server_only_ring) defs="$defs -DESP8266_ENABLE_CUSTOM_AT=0 -DESP8266_ENABLE_TCP_CLIENT=0" ;;
         esac
         build_core
-        for test in init bootstrap_process server_deadline server_plan server_links server_state server_executor; do
+        for test in init build_command bootstrap_process server_deadline server_plan server_links server_state server_executor; do
             printf '%s %s %s: ' "$cc" "$mode" "$test"
             "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" "tests/host/test_$test.c" -o "$build/test"
             "$build/test"
@@ -343,7 +349,7 @@ for cc in gcc clang; do
             grep -Eq "[[:space:]]T[[:space:]]esp8266_server_$api$" "$build/server-symbols"
         done
         case "$mode" in
-            server_typed_*|server_only_ring|server_softap_minimal)
+            server_typed_*|server_only_ring|server_softap_minimal|server_softap_table)
                 if grep -Eq '[[:space:]]T[[:space:]]esp8266_submit$' "$build/server-symbols"; then
                     echo "Unexpected raw submit symbol in typed server build" >&2
                     exit 1
