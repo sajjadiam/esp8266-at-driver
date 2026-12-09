@@ -146,7 +146,7 @@ static void recovery_setup(fixture_t *f, size_t method)
 
 static void test_tx_retirement(void)
 {
-    for (size_t method = 0u; method < 3u; ++method) {
+    for (size_t method = 0u; method < (ESP8266_ENABLE_POWER_CYCLE ? 3u : 2u); ++method) {
         for (unsigned int mode = 0u; mode < 2u; ++mode) {
             fixture_t f;
             recovery_setup(&f, method);
@@ -182,6 +182,11 @@ static void test_tx_retirement(void)
 static void test_tx_guards(void)
 {
     fixture_t f;
+    if (!ESP8266_ENABLE_POWER_CYCLE) {
+        recovery_setup(&f, 2u);
+        assert(esp8266_recovery_tx_step(&f.handle, 0u, true) == ESP8266_ERROR_UNSUPPORTED);
+        assert(!f.abort_calls && !f.idle_calls);
+    }
     recovery_setup(&f, 3u);
     assert(esp8266_recovery_tx_step(&f.handle, 0u, false) == ESP8266_ERROR_UNSUPPORTED);
     recovery_setup(&f, 0u);

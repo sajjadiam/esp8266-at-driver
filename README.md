@@ -309,6 +309,7 @@ ESP8266_ENABLE_STATISTICS=0
 ESP8266_ENABLE_LOGGING=0
 ESP8266_ENABLE_EVENT_QUEUE=0
 ESP8266_ENABLE_SOFTWARE_RESET=1
+ESP8266_ENABLE_POWER_CYCLE=1
 ESP8266_ENABLE_AUTO_RECOVERY=0
 ESP8266_ENABLE_UART_RECONFIGURATION=0
 ESP8266_ENABLE_PERSISTENT_CONFIG=0
@@ -521,8 +522,45 @@ SOFTWARE_RESET=1; softap_server_no_software_reset is an isolated control.
 Focused strict C11 ASan/UBSan tests cover both switch states, including
 physical recovery with AUTO_RECOVERY=1; disabled policies rejected before
 callbacks, software-only symbols absent, invalid switch value rejected.
-Full host/ARM CI for this change and independent physical-method pruning
-remain pending. No target execution or HIL claim.
+Host CI [48255719388](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48255719388)
+and ARM CI [48255719383](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48255719383)
+passed for `1d3e7b7`. SoftAP server, software reset ON -> OFF: 36232 ->
+35056 B GC, 35328 -> 34020 B GC+LTO; static fixture RAM 12288 B unchanged.
+Other established presets unchanged. No target execution or HIL claim.
+
+#### Power-cycle isolation (P1-06B)
+
+`ESP8266_ENABLE_POWER_CYCLE` defaults to 1. Set to 0 if the board does
+not use supply cycling; remove POWER_CYCLE from the runtime method list.
+Initialization rejects disabled methods (including mixed lists) before
+any callback. The physical selector, actuator dispatch and power-settle
+phases/deadline are compiled out; injected disabled methods are rejected
+by retirement, physical execution and boot qualification. RESET/EN share
+the existing state machine and remain available; their hold, old-TX/RX
+retirement, boot and retry proof are unchanged. Public enum values, port
+capability validation, layout and feature mask are unchanged. Software
+reset and auto recovery remain independent. Keep an appropriate physical
+method for recovering an untrusted UART stream.
+
+Native GCC 14.2 / Clang 17, x86-64, -Os, function/data sections and
+--gc-sections, identical SoftAP target_report roots and switches:
+
+| Software reset | Power cycle | GCC text (B) | Clang text (B) |
+| --- | --- | ---: | ---: |
+| ON | ON | 53469 | 52500 |
+| ON | OFF | 53269 | 52369 |
+| OFF | ON | 51974 | 50915 |
+| OFF | OFF | 51761 | 50784 |
+
+Data/BSS unchanged. Existing presets keep POWER_CYCLE=1; two isolated
+controls measure the off switch alone and with software reset off.
+Focused strict C11 ASan/UBSan: 46 executable runs across both compilers,
+power cycle ON/OFF and OFF with software reset OFF and auto recovery ON.
+Disabled-only and mixed policies are rejected atomically; synthetic
+invalid phases and disabled methods cannot call the backend. Invalid
+numeric switch rejected. Full host/ARM CI pending. No target execution
+or HIL claim. RESET and EN are deliberately not split into extra switches
+in this increment; their common executor is retained.
 
 | Priority | Candidate change | Required behavior |
 | --- | --- | --- |

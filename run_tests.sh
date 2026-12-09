@@ -322,7 +322,7 @@ for cc in gcc clang; do
                 defs=$(sed -n 's/^#ifndef ESP8266_ENABLE_\([A-Z0-9_]*\)$/\1/p' src/esp8266_config.h |
                     while IFS= read -r feature; do
                         case "$feature" in
-                            WIFI|WIFI_AP|TCP|TCP_SERVER|RX_LINEAR_BUFFER|PROFILE_ESP_AT_2_3|SOFTWARE_RESET)
+                            WIFI|WIFI_AP|TCP|TCP_SERVER|RX_LINEAR_BUFFER|PROFILE_ESP_AT_2_3|SOFTWARE_RESET|POWER_CYCLE)
                                 printf '%s ' "-DESP8266_ENABLE_$feature=1" ;;
                             DEFAULT_COMMAND_TABLE)
                                 if [ "$mode" = server_softap_table ]; then
@@ -404,6 +404,29 @@ for cc in gcc clang; do
         exit 1
     fi
     grep -q 'ESP8266_ENABLE_SOFTWARE_RESET must be 0 or 1' "$build/invalid-switch"
+done
+# Power-cycle removal retains RESET/EN and software reset (unless disabled separately).
+for cc in gcc clang; do
+    for mode in power_cycle_off power_cycle_off_auto_no_software; do
+        defs='-DESP8266_ENABLE_POWER_CYCLE=0 -DESP8266_ENABLE_TCP_SERVER=1'
+        tests='init physical_recovery recovery_execution boot_qualification bootstrap_process software_reset server_executor'
+        if [ "$mode" = power_cycle_off ]; then
+            tests="$tests recover"
+        else
+            defs="$defs -DESP8266_ENABLE_SOFTWARE_RESET=0 -DESP8266_ENABLE_AUTO_RECOVERY=1"
+        fi
+        build_core
+        for test in $tests; do
+            printf '%s %s %s: ' "$cc" "$mode" "$test"
+            "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" "tests/host/test_$test.c" -o "$build/test"
+            "$build/test"
+        done
+    done
+    if "$cc" $flags -DESP8266_ENABLE_POWER_CYCLE=2 -Isrc -fsyntax-only src/esp8266.c > "$build/invalid-switch" 2>&1; then
+        echo "Invalid POWER_CYCLE accepted" >&2
+        exit 1
+    fi
+    grep -q 'ESP8266_ENABLE_POWER_CYCLE must be 0 or 1' "$build/invalid-switch"
 done
 # Exercise the queue independently of other optional capabilities and verify removal.
 for cc in gcc clang; do

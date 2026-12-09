@@ -82,7 +82,7 @@ static esp8266_status_t step(fixture_t *f, esp8266_time_t now)
 
 static void test_sequences(void)
 {
-    for (size_t method = 0u; method < 3u; ++method) {
+    for (size_t method = 0u; method < (ESP8266_ENABLE_POWER_CYCLE ? 3u : 2u); ++method) {
         for (unsigned int owner = 0u; owner < 2u; ++owner) {
             for (unsigned int wrap = 0u; wrap < 2u; ++wrap) {
                 fixture_t f;
@@ -145,6 +145,10 @@ static void test_guards(void)
     setup(&f, 0u, false, 0u);
     assert(step(&f, 30u) == ESP8266_ERROR_TIMEOUT && f.boot_calls == 0u);
 
+    if (!ESP8266_ENABLE_POWER_CYCLE) {
+        setup(&f, 2u, false, 0u);
+        assert(step(&f, 0u) == ESP8266_ERROR_UNSUPPORTED && !f.boot_calls);
+    }
     setup(&f, 0u, false, UINT32_MAX - 3u);
     assert(step(&f, UINT32_MAX - 3u) == ESP8266_PENDING);
     assert(step(&f, 5u) == ESP8266_ERROR_BUSY);
@@ -181,6 +185,6 @@ int main(void)
 {
     test_sequences();
     test_guards();
-    puts("PASS T08C1: 12 boot sequences, 96 evidence combinations, 10 guard groups");
+    puts("PASS T08C1: configured boot sequences, evidence combinations and guards");
     return 0;
 }

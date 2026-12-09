@@ -43,6 +43,12 @@ class TargetReportTest(unittest.TestCase):
         self.assertEqual(off_roots, roots)
         self.assertEqual(set(off) - set(defs), {"-DESP8266_ENABLE_SOFTWARE_RESET=0"})
         self.assertEqual(set(defs) - set(off), {"-DESP8266_ENABLE_SOFTWARE_RESET=1"})
+        power_off, power_roots, _ = configs["softap_server_no_power_cycle"]
+        self.assertEqual(power_roots, roots)
+        self.assertEqual(set(power_off) - set(defs), {"-DESP8266_ENABLE_POWER_CYCLE=0"})
+        both, both_roots, _ = configs["softap_server_no_reset_or_power_cycle"]
+        self.assertEqual(both_roots, roots)
+        self.assertEqual(set(both) - set(off), {"-DESP8266_ENABLE_POWER_CYCLE=0"})
         control, control_roots, _ = configs["softap_server_client_on"]
         self.assertEqual(control_roots, roots)
         self.assertEqual(set(control) - set(defs), {"-DESP8266_ENABLE_TCP_CLIENT=1"})

@@ -137,7 +137,8 @@ static esp8266_config_t recovery_config(uint8_t memory[3][32])
     esp8266_config_t config = test_config(memory);
     config.command_table = (esp8266_command_table_t){stems, sizeof(stems) / sizeof(stems[0])};
     config.recovery.methods = methods;
-    config.recovery.method_count = sizeof(methods) / sizeof(methods[0]);
+    config.recovery.method_count = sizeof(methods) / sizeof(methods[0]) -
+        (ESP8266_ENABLE_POWER_CYCLE ? 0u : 1u);
     config.recovery.max_attempts = 2u;
     config.recovery.backoff_ms = 1u;
     return config;
@@ -220,7 +221,7 @@ static void test_physical_fault_admission(void)
             h.state = ESP8266_STATE_RECOVERING;
             h.start_phase = owner ? ESP8266_START_ACTIVE : ESP8266_START_FINISHED;
             h.start_deadline_ms = 50u;
-            h.recovery.method_index = 3u;
+            h.recovery.method_index = ESP8266_ENABLE_POWER_CYCLE ? 3u : 2u;
             h.recovery.deadline_valid = owner == 0u;
             h.recovery.deadline_ms = 50u;
             h.recovery.physical_phase = phases[p];
@@ -285,7 +286,7 @@ static void test_physical(void)
     const esp8266_state_t states[] = {
         ESP8266_STATE_UNSYNCHRONIZED, ESP8266_STATE_READY, ESP8266_STATE_FAULT
     };
-    for (size_t method = 1u; method < 4u; ++method) {
+    for (size_t method = 1u; method < (ESP8266_ENABLE_POWER_CYCLE ? 4u : 3u); ++method) {
         for (size_t state = 0u; state < 3u; ++state) {
             memset(memory, 0xA5, sizeof(memory));
             test_backend_t backend = {.now = UINT32_MAX - 3u};

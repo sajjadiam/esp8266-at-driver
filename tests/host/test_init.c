@@ -222,6 +222,23 @@ static void test_recovery(void)
     esp8266_handle_t h = {0};
     assert(esp8266_init(&h, &c, &p) == ESP8266_OK && calls == 0u);
     ++cases;
+
+    static const esp8266_recovery_method_t power[] = {ESP8266_RECOVERY_POWER_CYCLE};
+    static const esp8266_recovery_method_t mixed[] = {
+        ESP8266_RECOVERY_RESET, ESP8266_RECOVERY_POWER_CYCLE
+    };
+    p.capabilities |= ESP8266_HW_POWER;
+    c.recovery.methods = power;
+    if (ESP8266_ENABLE_POWER_CYCLE) {
+        h = (esp8266_handle_t){0};
+        assert(esp8266_init(&h, &c, &p) == ESP8266_OK && !calls);
+        ++cases;
+    } else {
+        reject(&c, &p);
+        c.recovery.methods = mixed;
+        c.recovery.method_count = sizeof(mixed) / sizeof(mixed[0]);
+        reject(&c, &p);
+    }
 }
 
 #if ESP8266_ENABLE_NETWORK

@@ -175,6 +175,11 @@
 #define ESP8266_ENABLE_SOFTWARE_RESET 1
 #endif
 
+/** @brief Physical supply-cycle recovery. */
+#ifndef ESP8266_ENABLE_POWER_CYCLE
+#define ESP8266_ENABLE_POWER_CYCLE 1
+#endif
+
 /** @brief Automatic recovery policy; manual recovery remains in core. */
 #ifndef ESP8266_ENABLE_AUTO_RECOVERY
 #define ESP8266_ENABLE_AUTO_RECOVERY 0
@@ -287,6 +292,9 @@
 #endif
 #if (ESP8266_ENABLE_SOFTWARE_RESET != 0) && (ESP8266_ENABLE_SOFTWARE_RESET != 1)
 #error "ESP8266_ENABLE_SOFTWARE_RESET must be 0 or 1."
+#endif
+#if (ESP8266_ENABLE_POWER_CYCLE != 0) && (ESP8266_ENABLE_POWER_CYCLE != 1)
+#error "ESP8266_ENABLE_POWER_CYCLE must be 0 or 1."
 #endif
 #if (ESP8266_ENABLE_AUTO_RECOVERY != 0) && (ESP8266_ENABLE_AUTO_RECOVERY != 1)
 #error "ESP8266_ENABLE_AUTO_RECOVERY must be 0 or 1."

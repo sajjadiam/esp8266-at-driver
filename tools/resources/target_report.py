@@ -97,7 +97,7 @@ def configurations() -> dict[str, tuple[list[str], tuple[str, ...], bool]]:
             raise ValueError("unknown preset switch")
         return [f"-DESP8266_ENABLE_{n}={int(n in enabled)}" for n in macros]
 
-    common = ("PROFILE_ESP_AT_2_3", "SOFTWARE_RESET")
+    common = ("PROFILE_ESP_AT_2_3", "SOFTWARE_RESET", "POWER_CYCLE")
     tcp = (*common, "WIFI", "TCP", "RX_LINEAR_BUFFER")
     return {
         "minimal_core": (defs(*common), BASE, False),
@@ -109,6 +109,13 @@ def configurations() -> dict[str, tuple[list[str], tuple[str, ...], bool]]:
                           BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
         "softap_server_no_software_reset": (
             defs(*(n for n in tcp if n != "SOFTWARE_RESET"), "WIFI_AP", "TCP_SERVER"),
+            BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
+        "softap_server_no_power_cycle": (
+            defs(*(n for n in tcp if n != "POWER_CYCLE"), "WIFI_AP", "TCP_SERVER"),
+            BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
+        "softap_server_no_reset_or_power_cycle": (
+            defs(*(n for n in tcp if n not in ("SOFTWARE_RESET", "POWER_CYCLE")),
+                 "WIFI_AP", "TCP_SERVER"),
             BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
         "softap_server_table": (defs(*tcp, "WIFI_AP", "TCP_SERVER", "DEFAULT_COMMAND_TABLE"),
                                 BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),

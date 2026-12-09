@@ -376,9 +376,11 @@ static bool esp8266_recovery_method_valid(
         return (caps & ESP8266_HW_RESET) && esp8266_interval_valid(timing->reset_hold_ms, true);
     case ESP8266_RECOVERY_ENABLE:
         return (caps & ESP8266_HW_ENABLE) && esp8266_interval_valid(timing->enable_hold_ms, true);
+#if ESP8266_ENABLE_POWER_CYCLE
     case ESP8266_RECOVERY_POWER_CYCLE:
         return (caps & ESP8266_HW_POWER) && esp8266_interval_valid(timing->power_off_ms, true) &&
             esp8266_interval_valid(timing->power_settle_ms, true);
+#endif
     default:
         return false;
     }
@@ -5152,7 +5154,9 @@ static size_t esp8266_deadline_collect(
     if ((handle->state == ESP8266_STATE_RECOVERING &&
          (handle->recovery.retry_wait ||
           handle->recovery.physical_phase == ESP8266_PHYSICAL_HOLD ||
+#if ESP8266_ENABLE_POWER_CYCLE
           handle->recovery.physical_phase == ESP8266_PHYSICAL_SETTLE ||
+#endif
 #if ESP8266_ENABLE_SOFTWARE_RESET
           handle->recovery.software_phase == ESP8266_SOFT_RESET_ARM ||
           handle->recovery.software_phase == ESP8266_SOFT_RESET_TX ||
@@ -5478,11 +5482,13 @@ esp8266_status_t esp8266_recovery_physical_step(
         hold = port->timing.enable_hold_ms;
         assert_value = false;
         break;
+#if ESP8266_ENABLE_POWER_CYCLE
     case ESP8266_RECOVERY_POWER_CYCLE:
         control = port->optional.set_powered;
         hold = port->timing.power_off_ms;
         assert_value = false;
         break;
+#endif
     default:
         return ESP8266_ERROR_UNSUPPORTED;
     }
@@ -5518,8 +5524,11 @@ esp8266_status_t esp8266_recovery_physical_step(
         }
     case ESP8266_PHYSICAL_RELEASE:
         return esp8266_physical_control(h, control, !assert_value,
+#if ESP8266_ENABLE_POWER_CYCLE
             method == ESP8266_RECOVERY_POWER_CYCLE ? ESP8266_PHYSICAL_ARM_SETTLE :
+#endif
                 ESP8266_PHYSICAL_DONE);
+#if ESP8266_ENABLE_POWER_CYCLE
     case ESP8266_PHYSICAL_ARM_SETTLE:
         if (method != ESP8266_RECOVERY_POWER_CYCLE) {
             return ESP8266_ERROR_INVALID_STATE;
@@ -5536,6 +5545,7 @@ esp8266_status_t esp8266_recovery_physical_step(
             return ESP8266_OK;
         }
         return ESP8266_PENDING;
+#endif
     case ESP8266_PHYSICAL_DONE:
         return ESP8266_OK;
     case ESP8266_PHYSICAL_CONTROL_UNKNOWN:

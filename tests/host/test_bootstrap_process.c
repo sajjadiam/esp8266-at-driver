@@ -575,7 +575,7 @@ static void test_sequences(void)
     };
     unsigned int cases = 0u;
     for (unsigned int owner = 0u; owner < 3u; ++owner) {
-        for (size_t method = 0u; method < 3u; ++method) {
+        for (size_t method = 0u; method < (ESP8266_ENABLE_POWER_CYCLE ? 3u : 2u); ++method) {
             for (unsigned int wrap = 0u; wrap < 2u; ++wrap) {
                 for (unsigned int echo = 0u; echo < 2u; ++echo) {
                     fixture_t f;
@@ -653,7 +653,7 @@ static void test_abort_policy(void)
     const esp8266_recovery_method_t methods[] = {
         ESP8266_RECOVERY_RESET, ESP8266_RECOVERY_ENABLE, ESP8266_RECOVERY_POWER_CYCLE
     };
-    for (size_t method = 0u; method < 3u; ++method) {
+    for (size_t method = 0u; method < (ESP8266_ENABLE_POWER_CYCLE ? 3u : 2u); ++method) {
         for (unsigned int wrap = 0u; wrap < 2u; ++wrap) {
             for (unsigned int busy = 0u; busy < 2u; ++busy) {
                 fixture_t f;

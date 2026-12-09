@@ -127,7 +127,7 @@ static void hold_complete(fixture_t *f, esp8266_time_t now)
 
 static void test_sequences(void)
 {
-    for (size_t method = 0u; method < 3u; ++method) {
+    for (size_t method = 0u; method < (ESP8266_ENABLE_POWER_CYCLE ? 3u : 2u); ++method) {
         for (unsigned int owner = 0u; owner < 2u; ++owner) {
             for (unsigned int wrap = 0u; wrap < 2u; ++wrap) {
                 fixture_t f;
@@ -204,6 +204,16 @@ static void test_guards(void)
     setup(&f, 0u, false, 0u);
     f.port.optional.set_reset_asserted = NULL;
     assert(step(&f, 0u) == ESP8266_ERROR_PORT && !f.control_calls);
+    if (!ESP8266_ENABLE_POWER_CYCLE) {
+        setup(&f, 2u, false, 0u);
+        assert(step(&f, 0u) == ESP8266_ERROR_UNSUPPORTED);
+        assert(!f.control_calls && !f.retire_calls);
+        setup(&f, 0u, false, 0u);
+        f.handle.recovery.physical_phase = ESP8266_PHYSICAL_ARM_SETTLE;
+        assert(step(&f, 0u) == ESP8266_ERROR_INVALID_STATE && !f.control_calls);
+        f.handle.recovery.physical_phase = ESP8266_PHYSICAL_SETTLE;
+        assert(step(&f, 0u) == ESP8266_ERROR_INVALID_STATE && !f.control_calls);
+    }
     assert(esp8266_recovery_physical_step(NULL, 0u) == ESP8266_ERROR_INVALID_ARG);
 }
 
@@ -211,6 +221,6 @@ int main(void)
 {
     test_sequences();
     test_guards();
-    puts("T08B reconstruction physical step PASS (12 sequences; 10 guard scenarios; NULL rejection)");
+    puts("T08B physical step PASS (configured methods and guard scenarios)");
     return 0;
 }
