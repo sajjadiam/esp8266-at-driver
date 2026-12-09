@@ -424,12 +424,45 @@ SoftAP switches except DEFAULT_COMMAND_TABLE=1 in both revisions:
 already table-disabled build. Focused strict C11 ASan/UBSan runs of
 builder, bootstrap and server executor across nine configurations per
 compiler pass (conditional skips included). Server executor also tests
-built-in fallback; target and complete host CI pending for this revision.
+built-in fallback. Host CI [48250554452](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48250554452)
+and target CI [48250554401](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48250554401)
+passed for `fc532f9`. With identical roots, the new SoftAP table-enabled
+preset measures 36780 B GC / 35920 B GC+LTO versus 36396 / 35560 B with
+no built-in table. This measures the cost of the pruned table, not a
+before/after saving on ARM; the earlier CI had no table-enabled control.
+
+#### Text-only dispatcher isolation (P1-04)
+
+When the derived NETWORK switch is 0, the dispatcher no longer calls the
+IPD decoder or binary offer/discard path. It still recognizes +IPD and
++CIPRECVDATA, arms the header deadline, and rejects a subsequent header
+octet with sticky LOST. The READY executor continues to reject HEADER as
+soon as it observes the prefix in this build. A fabricated binary state
+cannot deliver, discard or commit payload through the dispatcher. The
+low-level framing primitives remain available for independent tests;
+section GC removes their unused binary code from the linked core.
+Network-enabled grammar and the response classifier are unchanged:
+unsolicited Wi-Fi, restart, connection and send tokens must not silently
+be reclassified as ordinary command information when typed APIs are off.
+No new configuration macro or public layout change is required.
+
+Native GCC 14.2 / Clang 17, x86-64, `-Os`, function/data sections and
+`--gc-sections`, roots init/start/recover/process, identical switches:
+WIFI=TCP=CUSTOM_AT=DEFAULT_COMMAND_TABLE=0 (other switches default).
+The linked GNU size text column (including host ELF overhead) changes
+24866 -> 23216 B (GCC) and 24080 -> 22468 B (Clang); data/BSS unchanged.
+Both compiler symbol inventories omit parser_ipd_step and binary_commit
+in the new text-only executable. Default and server-enabled control
+builds have unchanged linked size. This is native evidence, not ARM Flash.
+Focused strict C11 ASan/UBSan tests cover dispatch/partition/response and
+other framing primitives across five configurations per compiler, plus
+bootstrap, READY and URC in default and text-only builds. Disabled
+passive primitive tests explicitly skip. Full CI and HIL remain separate.
 
 | Priority | Candidate change | Required behavior |
 | --- | --- | --- |
 | P0 | Measure existing build switches and fix the protocol regression | Establish a reproducible minimal linked baseline before structural changes. |
-| P1 | `ESP8266_ENABLE_TCP_CLIENT` (implemented, target qualification pending) | Compile out outbound CIPSTART, remote-host validation, client reservation/URC and client-only response paths; keep shared send/read/close, accepted sockets and TCP server independent of the client. Audit both headers and implementations. |
+| P1 | `ESP8266_ENABLE_TCP_CLIENT` (implemented, target CI passed) | Compile out outbound CIPSTART, remote-host validation, client reservation/URC and client-only response paths; keep shared send/read/close, accepted sockets and TCP server independent of the client. Audit both headers and implementations. |
 | P1 | Passive decoder isolation implemented; independent active RX selection remains optional future work | Remove unused receive grammar/delivery paths and private state, but keep enough bounded framing/URC detection to reject unexpected wire modes safely. Server currently requires active RX and linear or ring storage. No passive-server support implied. |
 | P1 | Server executor and network qualification | Inspect QUERY/LIMIT/START/TIMEOUT, parent/child mailbox, planning/building, census, mode-setting and rule validation for duplicate work/state. Share a bounded internal transaction engine; retain parent result semantics, old-TX retirement and exact wire confirmation. Do not delete query or timeout steps just to meet a size target. |
 | P2 | Separate reusable bootstrap from optional recovery methods | Evaluate independently selectable software reset, physical EN/reset/power-cycle and auto recovery, while preserving exact AT/GMR identity, fresh RX epoch, and fail-closed session handling. No unsafe attach shortcuts. Keep at least one appropriate recovery path in the product. |

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#if ESP8266_ENABLE_NETWORK
 /* Exercise retained chunks and a synchronous, partially accepting sink. */
 static void esp8266_test_stream(size_t split, bool discard)
 {
@@ -162,6 +163,75 @@ static void esp8266_test_passive_disabled(void)
 }
 #endif
 
+#else
+/* Text-only dispatch rejects data despite explicitly permissive grammar. */
+static void esp8266_test_network_disabled(void)
+{
+    static const char *const wires[] = {
+        "+IPD,4:OK\r\nOK\r\n", "+CIPRECVDATA:4,OK\r\nOK\r\n"
+    };
+    for (size_t i = 0u; i < sizeof(wires) / sizeof(wires[0]); ++i) {
+        for (size_t split = 1u; split <= 24u; ++split) {
+            uint8_t line[80], rx[24];
+            const esp8266_workspace_t workspace = {
+                .line = {line, sizeof(line)}, .rx_chunk = {rx, sizeof(rx)}
+            };
+            const esp8266_dispatch_input_t input = {
+                .active = {.max_frame_length = 100u}, .frame_ms = 100u,
+                .max_bytes = split, .ipd_mode = ESP8266_DISPATCH_IPD_ACTIVE
+            };
+            esp8266_parser_context_t parser = {0};
+            esp8266_status_t status = ESP8266_OK;
+            const size_t total = strlen(wires[i]);
+            size_t base = 0u;
+            while (base < total && status == ESP8266_OK) {
+                const size_t count = total - base < split ? total - base : split;
+                memcpy(rx, wires[i] + base, count);
+                parser.chunk_length = count;
+                parser.chunk_offset = 0u;
+                while (parser.chunk_offset < count && status == ESP8266_OK) {
+                    const esp8266_dispatch_result_t result =
+                        esp8266_parser_dispatch(&parser, &workspace, &input);
+                    status = result.status;
+                    assert(result.kind == ESP8266_PARSE_MORE ||
+                           result.kind == ESP8266_PARSE_FRAMING_ERROR);
+                }
+                base += parser.chunk_offset;
+            }
+            assert(base == (i == 0u ? 5u : 13u));
+            assert(status == ESP8266_ERROR_PARSER && parser.state == ESP8266_PARSER_LOST);
+            assert(!parser.frame_deadline_valid && !parser.frame_remaining);
+            assert(esp8266_parser_dispatch(&parser, &workspace, &input).status ==
+                   ESP8266_ERROR_SYNC_LOST);
+        }
+    }
+    /* Even an injected binary state cannot offer or discard an octet. */
+    uint8_t line[16], rx[1] = {'A'};
+    const esp8266_workspace_t workspace = {
+        .line = {line, sizeof(line)}, .rx_chunk = {rx, sizeof(rx)}
+    };
+    const esp8266_dispatch_input_t input = {.frame_ms = 100u, .max_bytes = 1u};
+    for (unsigned int discard = 0u; discard < 2u; ++discard) {
+        esp8266_parser_context_t parser = {
+            .state = discard ? ESP8266_PARSER_DISCARD_BINARY : ESP8266_PARSER_BINARY,
+            .frame_length = 1u, .frame_remaining = 1u, .chunk_length = 1u,
+            .frame_deadline_valid = true, .frame_deadline_ms = 100u
+        };
+        const esp8266_dispatch_result_t fake = {
+            .bytes = {rx, sizeof(rx)}, .kind = ESP8266_PARSE_PAYLOAD
+        };
+        assert(esp8266_parser_dispatch_commit(&parser, &fake, 1u).kind ==
+               ESP8266_PARSE_INVALID_ARG);
+        assert(!parser.chunk_offset && parser.frame_remaining == 1u);
+        const esp8266_dispatch_result_t result =
+            esp8266_parser_dispatch(&parser, &workspace, &input);
+        assert(result.status == ESP8266_ERROR_PARSER && !result.consumed);
+        assert(!parser.chunk_offset && parser.frame_remaining == 1u);
+        assert(parser.state == ESP8266_PARSER_LOST);
+    }
+}
+#endif
+
 static void esp8266_test_guard(void)
 {
     uint8_t rx[] = "+IPD,8:";
@@ -199,6 +269,7 @@ static void esp8266_test_guard(void)
 
 int main(void)
 {
+#if ESP8266_ENABLE_NETWORK
     for (size_t split = 1u; split <= 24u; ++split) {
         esp8266_test_stream(split, false);
         esp8266_test_stream(split, true);
@@ -208,7 +279,10 @@ int main(void)
 #else
     esp8266_test_passive_disabled();
 #endif
+#else
+    esp8266_test_network_disabled();
+#endif
     esp8266_test_guard();
-    puts("P08 dispatcher PASS (48 chunk/discard cases, passive selection, guard)");
+    puts("P08 dispatcher PASS (configured grammar, chunk boundaries, guard)");
     return 0;
 }

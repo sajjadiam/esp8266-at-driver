@@ -293,6 +293,8 @@ typedef struct {
  * @brief Guard and dispatch one text/header octet or bounded binary prefix.
  * @details Uses retained chunk_length/chunk_offset and workspace; never calls a port.
  *     On HEADER handoff arms one absolute deadline. Unknown grammar fails closed.
+ *     Without NETWORK, data prefixes still enter HEADER, but dispatch rejects
+ *     every subsequent header octet and never offers or discards binary data.
  *     Checks loss/deadline even with zero byte budget. PAYLOAD is a borrowed offer,
  *     not consumption; caller routes synchronously then commits accepted bytes.
  *     DISCARD consumes a bounded prefix directly; caller records transport loss.
@@ -322,6 +324,7 @@ esp8266_dispatch_result_t esp8266_parser_dispatch(
  * @note Only synchronous owner use; no other parser mutation between offer and commit.
  *     Zero acceptance leaves the offer unchanged; positive acceptance invalidates it.
  *     No time check after delivery (cannot undo accepted data). Guard before next step.
+ *     Without NETWORK, offers cannot be committed.
  */
 esp8266_binary_result_t esp8266_parser_dispatch_commit(
     esp8266_parser_context_t *parser,

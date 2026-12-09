@@ -688,6 +688,7 @@ static esp8266_status_t esp8266_dispatch_status(esp8266_parse_kind_t kind)
     }
 }
 
+#if ESP8266_ENABLE_NETWORK
 /* Dispatch only a known prefix under explicitly qualified grammar. */
 static esp8266_ipd_result_t esp8266_dispatch_header(
     esp8266_parser_context_t *parser,
@@ -720,6 +721,8 @@ static esp8266_ipd_result_t esp8266_dispatch_header(
 #endif
     return esp8266_ipd_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
 }
+
+#endif
 
 /* Account for one consumed octet, never for a rejected primitive input. */
 static void esp8266_dispatch_account(
@@ -764,13 +767,19 @@ static esp8266_dispatch_result_t esp8266_dispatch_octet(
             }
         }
     } else {
+#if ESP8266_ENABLE_NETWORK
         result.header = esp8266_dispatch_header(parser, line, input, byte);
         result.kind = result.header.kind;
+#else
+        /* A text-only build cannot authorize a data-bearing header. */
+        result.kind = esp8266_parser_lose(parser, ESP8266_PARSE_FRAMING_ERROR).kind;
+#endif
     }
     esp8266_dispatch_account(parser, &result);
     return result;
 }
 
+#if ESP8266_ENABLE_NETWORK
 /* Offer a bounded prefix, or commit a previously selected exact discard. */
 static esp8266_dispatch_result_t esp8266_dispatch_binary(
     esp8266_parser_context_t *parser,
@@ -794,6 +803,8 @@ static esp8266_dispatch_result_t esp8266_dispatch_binary(
     parser->chunk_offset += result.consumed;
     return (esp8266_dispatch_result_t){.consumed = result.consumed, .kind = result.kind};
 }
+
+#endif
 
 /* =========================================================================
  * Internal P08: esp8266_parser_dispatch
@@ -832,7 +843,13 @@ esp8266_dispatch_result_t esp8266_parser_dispatch(
     }
     if (parser->state == ESP8266_PARSER_BINARY ||
         parser->state == ESP8266_PARSER_DISCARD_BINARY) {
+#if ESP8266_ENABLE_NETWORK
         return esp8266_dispatch_binary(parser, &workspace->rx_chunk, available);
+#else
+        (void)esp8266_parser_lose(parser, ESP8266_PARSE_FRAMING_ERROR);
+        return (esp8266_dispatch_result_t){.status = ESP8266_ERROR_PARSER,
+                                          .kind = ESP8266_PARSE_FRAMING_ERROR};
+#endif
     }
     return esp8266_dispatch_octet(parser, &workspace->line, input,
                                   workspace->rx_chunk.data[parser->chunk_offset]);
@@ -848,6 +865,7 @@ esp8266_binary_result_t esp8266_parser_dispatch_commit(
     size_t accepted
 )
 {
+#if ESP8266_ENABLE_NETWORK
     if (!parser || !offer || offer->status != ESP8266_OK ||
         offer->kind != ESP8266_PARSE_PAYLOAD || !offer->bytes.data ||
         !offer->bytes.length || accepted > offer->bytes.length ||
@@ -860,4 +878,10 @@ esp8266_binary_result_t esp8266_parser_dispatch_commit(
     const esp8266_binary_result_t result = esp8266_parser_binary_commit(parser, accepted);
     parser->chunk_offset += result.consumed;
     return result;
+#else
+    (void)parser;
+    (void)offer;
+    (void)accepted;
+    return (esp8266_binary_result_t){.kind = ESP8266_PARSE_INVALID_ARG};
+#endif
 }
