@@ -1849,6 +1849,7 @@ static void test_network_qualification(void)
     assert(!f.h.network.remote_info_known);
 }
 #if ESP8266_ENABLE_TCP && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
+#if ESP8266_ENABLE_TCP_CLIENT
 static void net_socket_setup(fixture_t *f, bool multi, size_t rx, size_t tx, uint32_t now)
 {
     net_setup(f, now, rx, tx);
@@ -1860,6 +1861,8 @@ static void net_socket_setup(fixture_t *f, bool multi, size_t rx, size_t tx, uin
     assert(net_command(f, "AT+CIPDINFO=0\r\n", "OK\r\n",
         ESP8266_AT_EFFECT_PARSER, rx, tx) == ESP8266_OK);
 }
+
+#endif
 
 #if ESP8266_ENABLE_TCP_SERVER
 /* Exercise parent publication with real admission, followed by the existing
@@ -2063,6 +2066,12 @@ static void udp_failure_setup(fixture_t *f, bool multi, uint32_t now,
         "AT+CIPSTART=\"UDP\",\"192.0.2.9\",9000\r\n",
         multi ? "0,CONNECT\r\nOK\r\n" : "CONNECT\r\nOK\r\n");
     esp8266_transaction_id_t id = 0u;
+#if !ESP8266_ENABLE_TCP_CLIENT
+    esp8266_connect_request_t rejected = request;
+    rejected.transport = ESP8266_TRANSPORT_TCP;
+    assert(esp8266_connect(&f->h, &rejected, &id) == ESP8266_ERROR_UNSUPPORTED);
+    assert(!id && !f->written && f->h.terminal.state == ESP8266_MAILBOX_EMPTY);
+#endif
     assert(esp8266_connect(&f->h, &request, &id) == ESP8266_PENDING);
     const esp8266_transaction_result_t r = socket_result(f, 4u, 4u, id);
     assert(r.status == ESP8266_OK && r.connection_valid);
@@ -2246,6 +2255,7 @@ static void test_udp_lifecycle(void)
 #endif
 
 #if ESP8266_ENABLE_TCP && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
+#if ESP8266_ENABLE_TCP_CLIENT
 static void test_typed_modes(void)
 {
     fixture_t f;
@@ -2399,6 +2409,8 @@ static void test_passive_pull(void)
 }
 #endif
 
+#endif
+
 #if ESP8266_ENABLE_TCP_SERVER
 static void test_server_public_lifecycle(void)
 {
@@ -2478,6 +2490,7 @@ static void test_server_public_lifecycle(void)
 }
 #endif
 
+#if ESP8266_ENABLE_TCP_CLIENT
 static void test_socket_lifecycle(void)
 {
     const esp8266_connect_request_t request = {
@@ -2551,6 +2564,7 @@ static void test_socket_lifecycle(void)
 #endif
 
 #endif
+#endif
 
 int main(void)
 {
@@ -2581,13 +2595,15 @@ int main(void)
         test_udp_send_failures();
 #endif
 #if ESP8266_ENABLE_TCP && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
+#if ESP8266_ENABLE_TCP_CLIENT
         test_socket_lifecycle();
         test_typed_modes();
+#endif
 #if ESP8266_ENABLE_TCP_SERVER
         test_server_recovery_result();
         test_server_public_lifecycle();
 #endif
-#if ESP8266_ENABLE_PASSIVE_RX
+#if ESP8266_ENABLE_TCP_CLIENT && ESP8266_ENABLE_PASSIVE_RX
         test_passive_pull();
 #endif
 #endif

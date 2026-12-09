@@ -25,7 +25,7 @@ FEATURES = {
     "PERSISTENT_CONFIG": "PERSISTENT_CONFIG", "SLEEP": "SLEEP",
 }
 RESERVED: frozenset[str] = frozenset()
-BUILD_ONLY = frozenset({"DEFAULT_COMMAND_TABLE", "PROFILE_ESP_AT_2_3",
+BUILD_ONLY = frozenset({"TCP_CLIENT", "DEFAULT_COMMAND_TABLE", "PROFILE_ESP_AT_2_3",
                         "PROFILE_ESP_AT_2_2", "PROFILE_NONOS_AT", "CUSTOM_PROFILE"})
 MINIMAL = ("WIFI", "TCP", "CUSTOM_AT", "DEFAULT_COMMAND_TABLE", "PROFILE_ESP_AT_2_3")
 FLAGS = ("-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Wconversion",
@@ -59,6 +59,8 @@ def modes(names: set[str]) -> dict[str, list[str]]:
         "no_table": ["-DESP8266_ENABLE_DEFAULT_COMMAND_TABLE=0"],
         "typed_network": ["-DESP8266_ENABLE_CUSTOM_AT=0"],
         "server_enabled": ["-DESP8266_ENABLE_TCP=1", "-DESP8266_ENABLE_TCP_SERVER=1"],
+        "server_only": ["-DESP8266_ENABLE_TCP=1", "-DESP8266_ENABLE_TCP_SERVER=1",
+                        "-DESP8266_ENABLE_TCP_CLIENT=0"],
     }
 
 

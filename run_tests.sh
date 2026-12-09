@@ -263,15 +263,32 @@ for cc in gcc clang; do
         fi
     done
 done
+# TCP client disabled while UDP retains the shared connect API.
+for cc in gcc clang; do
+    defs='-DESP8266_ENABLE_TCP_CLIENT=0 -DESP8266_ENABLE_UDP=1 -DESP8266_ENABLE_CUSTOM_AT=0'
+    build_core
+    printf '%s udp_without_tcp_client bootstrap_process: ' "$cc"
+    "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_bootstrap_process.c -o "$build/test"
+    "$build/test"
+    nm "$build/esp8266.o" | grep -Eq '[[:space:]]T[[:space:]]esp8266_connect$'
+    for invalid in '-DESP8266_ENABLE_TCP_CLIENT=2' '-DESP8266_ENABLE_TCP=0 -DESP8266_ENABLE_TCP_CLIENT=1'; do
+        if "$cc" $flags $invalid -Isrc -x c -fsyntax-only src/esp8266.h > "$build/invalid.log" 2>&1; then
+            echo "Unexpected accepted TCP_CLIENT configuration" >&2
+            exit 1
+        fi
+        grep -q 'TCP_CLIENT' "$build/invalid.log"
+    done
+    printf '%s TCP_CLIENT dependency checks: PASS\n' "$cc"
+done
 # TCP server must work without CUSTOM_AT and with either stream storage
 # implementation independently. Use the actual public-init fixture.
 for cc in gcc clang; do
-    for mode in server_linear server_ring server_typed_linear server_typed_ring server_softap_minimal; do
+    for mode in server_linear server_ring server_typed_linear server_typed_ring server_only_ring server_softap_minimal; do
         defs='-DESP8266_ENABLE_TCP_SERVER=1'
         case "$mode" in
             server_linear|server_typed_linear)
                 defs="$defs -DESP8266_ENABLE_RX_LINEAR_BUFFER=1 -DESP8266_ENABLE_RX_RING_BUFFER=0" ;;
-            server_ring|server_typed_ring)
+            server_ring|server_typed_ring|server_only_ring)
                 defs="$defs -DESP8266_ENABLE_RX_LINEAR_BUFFER=0 -DESP8266_ENABLE_RX_RING_BUFFER=1" ;;
             server_softap_minimal)
                 # Match the existing-switch SoftAP server resource preset.
@@ -286,6 +303,7 @@ for cc in gcc clang; do
         esac
         case "$mode" in
             server_typed_*) defs="$defs -DESP8266_ENABLE_CUSTOM_AT=0" ;;
+            server_only_ring) defs="$defs -DESP8266_ENABLE_CUSTOM_AT=0 -DESP8266_ENABLE_TCP_CLIENT=0" ;;
         esac
         build_core
         for test in init bootstrap_process server_deadline server_plan server_links server_state server_executor; do
@@ -298,14 +316,20 @@ for cc in gcc clang; do
             grep -Eq "[[:space:]]T[[:space:]]esp8266_server_$api$" "$build/server-symbols"
         done
         case "$mode" in
-            server_typed_*|server_softap_minimal)
+            server_typed_*|server_only_ring|server_softap_minimal)
                 if grep -Eq '[[:space:]]T[[:space:]]esp8266_submit$' "$build/server-symbols"; then
                     echo "Unexpected raw submit symbol in typed server build" >&2
                     exit 1
                 fi ;;
         esac
+        if [ "$mode" = server_only_ring ] || [ "$mode" = server_softap_minimal ]; then
+            if grep -Eq '[[:space:]][Tt][[:space:]]esp8266_(connect|net_host)$' "$build/server-symbols"; then
+                echo "Unexpected TCP client symbol in server-only build" >&2
+                exit 1
+            fi
+        fi
         if [ "$mode" = server_softap_minimal ]; then
-            if grep -Eq '[[:space:]][TtRrDd][[:space:]]esp8266_(wifi_join|wifi_leave|wifi_scan|wifi_configure_dns|pull_rx|send_datagram|receive_datagram|default_commands)$' "$build/server-symbols"; then
+            if grep -Eq '[[:space:]][TtRrDd][[:space:]]esp8266_(connect|net_host|wifi_join|wifi_leave|wifi_scan|wifi_configure_dns|pull_rx|send_datagram|receive_datagram|default_commands)$' "$build/server-symbols"; then
                 echo "Unexpected disabled feature symbol in minimal SoftAP server build" >&2
                 exit 1
             fi

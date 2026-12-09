@@ -38,6 +38,10 @@ class TargetReportTest(unittest.TestCase):
         defs, roots, network = configs["softap_server"]
         self.assertTrue(network)
         self.assertIn("-DESP8266_ENABLE_TCP_SERVER=1", defs)
+        self.assertIn("-DESP8266_ENABLE_TCP_CLIENT=0", defs)
+        control, control_roots, _ = configs["softap_server_client_on"]
+        self.assertEqual(control_roots, roots)
+        self.assertEqual(set(control) - set(defs), {"-DESP8266_ENABLE_TCP_CLIENT=1"})
         self.assertIn("-DESP8266_ENABLE_PASSIVE_RX=0", defs)
         self.assertIn("-DESP8266_ENABLE_DEFAULT_COMMAND_TABLE=0", defs)
         self.assertIn("server_start", roots)

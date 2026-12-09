@@ -106,7 +106,7 @@ class ApiAuditTest(unittest.TestCase):
                                 check=True, capture_output=True, text=True)
         report = json.loads(result.stdout)
         self.assertEqual(report["status"], "PASS")
-        self.assertEqual(len(report["inventories"]), 7)
+        self.assertEqual(len(report["inventories"]), 9)
         self.assertTrue(all(row["consumer_link"] == "PASS"
                             for row in report["inventories"].values()))
         self.assertNotIn("esp8266_custom", report["inventories"]["minimal"]["definitions"])

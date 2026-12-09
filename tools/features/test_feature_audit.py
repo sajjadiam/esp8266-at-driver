@@ -43,12 +43,12 @@ class FeatureAuditTest(unittest.TestCase):
         lines.append(f'#define ESP8266_SW_COMPILED ({mask})')
         self.header.write_text('\n'.join(lines) + '\n')
 
-    def test_eight_configurations(self) -> None:
+    def test_nine_configurations(self) -> None:
         for cc in ("gcc", "clang"):
             with self.subTest(cc=cc):
                 report = audit(self.root, cc)
                 self.assertEqual(report["status"], "PASS")
-                self.assertEqual(len(report["configurations"]), 8)
+                self.assertEqual(len(report["configurations"]), 9)
                 row = report["configurations"]["server_enabled"]
                 self.assertEqual(row["macros"]["TCP_SERVER"], 1)
                 self.assertTrue(row["compiled_mask"] & row["feature_bits"]["TCP_SERVER"])

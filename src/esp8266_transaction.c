@@ -97,7 +97,8 @@ static bool esp8266_send_transport_valid(
         return false;
 #endif
     }
-    if ((!tcp && !tls) || connection->role != ESP8266_ROLE_CLIENT) {
+    if ((!(ESP8266_ENABLE_TCP_CLIENT && tcp) && !tls) ||
+        connection->role != ESP8266_ROLE_CLIENT) {
         return false;
     }
     const uint32_t cap = tcp ? ESP8266_FW_TCP_CLIENT : ESP8266_FW_TLS_CLIENT;

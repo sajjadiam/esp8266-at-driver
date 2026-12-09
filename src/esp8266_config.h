@@ -43,6 +43,11 @@
 #define ESP8266_ENABLE_TCP 1
 #endif
 
+/** @brief Outbound typed TCP client operations. */
+#ifndef ESP8266_ENABLE_TCP_CLIENT
+#define ESP8266_ENABLE_TCP_CLIENT ESP8266_ENABLE_TCP
+#endif
+
 /** @brief Optional exclusive normal-mode TCP server; qualified ESP-AT 2.3 only. */
 #ifndef ESP8266_ENABLE_TCP_SERVER
 #define ESP8266_ENABLE_TCP_SERVER 0
@@ -206,6 +211,9 @@
 #if (ESP8266_ENABLE_TCP != 0) && (ESP8266_ENABLE_TCP != 1)
 #error "ESP8266_ENABLE_TCP must be 0 or 1."
 #endif
+#if (ESP8266_ENABLE_TCP_CLIENT != 0) && (ESP8266_ENABLE_TCP_CLIENT != 1)
+#error "ESP8266_ENABLE_TCP_CLIENT must be 0 or 1."
+#endif
 #if (ESP8266_ENABLE_TCP_SERVER != 0) && (ESP8266_ENABLE_TCP_SERVER != 1)
 #error "ESP8266_ENABLE_TCP_SERVER must be 0 or 1."
 #endif
@@ -297,6 +305,9 @@
 #endif
 #if ESP8266_ENABLE_WIFI_SCAN && !ESP8266_ENABLE_WIFI
 #error "WIFI_SCAN requires WIFI support."
+#endif
+#if ESP8266_ENABLE_TCP_CLIENT && !ESP8266_ENABLE_TCP
+#error "TCP_CLIENT requires TCP support."
 #endif
 #if ESP8266_ENABLE_TCP_SERVER && !ESP8266_ENABLE_TCP
 #error "TCP_SERVER requires TCP support."

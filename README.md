@@ -271,15 +271,13 @@ capabilities. The per-function stack report is not a worst-case call-chain
 bound. The initial ARM benchmark requires a successful CI run before
 any measured target baseline can be claimed.
 
-### First baseline: existing switches, before any refactor
+### Minimal typed SoftAP server configuration
 
 Use the following explicit numeric definitions consistently across the core,
-optional ports and every consumer translation unit. This is a proposed
-minimal server-only *application usage* of the current API, not a new
-configuration guaranteed to pass the current build or HIL. TCP still
-includes common/client paths at compile time. In particular verify the
-typed server builder with the default table disabled and a supplied exact
-profile command/rule table.
+optional ports and every consumer translation unit. This is a minimal
+server-only *application usage* of the current API.
+Native host coverage does not qualify HIL. Supply an exact profile
+command/rule table when the default table is disabled.
 
 ```text
 ESP8266_ENABLE_WIFI=1
@@ -287,6 +285,7 @@ ESP8266_ENABLE_WIFI_STA=0
 ESP8266_ENABLE_WIFI_AP=1
 ESP8266_ENABLE_WIFI_SCAN=0
 ESP8266_ENABLE_TCP=1
+ESP8266_ENABLE_TCP_CLIENT=0
 ESP8266_ENABLE_TCP_SERVER=1
 ESP8266_ENABLE_UDP=0
 ESP8266_ENABLE_TLS=0
@@ -323,12 +322,34 @@ confuse this with enabling persistent configuration writes. Use caller-owned
 borrowed TX and one RX storage policy. Do not override derived NETWORK.
 For diagnosis builds, enable only the needed counters/trace separately.
 
-### Feature decomposition — proposed, not current macro names
+### Feature decomposition — staged implementation and proposed work
+
+`ESP8266_ENABLE_TCP_CLIENT` defaults to `ESP8266_ENABLE_TCP`. Set it to 0
+for a typed server-only build. TCP stream support and inbound server sockets
+remain available. UDP retains the shared connect API when enabled; TLS-only
+keeps its existing unsupported connect stub. This is a build-only switch,
+not an instance capability bit. Raw AT and default command table settings
+remain independent; this switch does not prohibit raw CIPSTART. Host and
+linked target CI must qualify this change before claiming target savings.
+
+Local native evidence (base archive `1bd78c8`, x86-64, `-Os`,
+freestanding, five core objects, GNU `size`, before linking):
+
+| Compiler | Client ON text (B) | Client OFF text (B) | Reduction (B) |
+| --- | ---: | ---: | ---: |
+| GCC 14.2 | 56079 | 54708 | 1371 |
+| Clang 17 | 56623 | 55296 | 1327 |
+
+Object data is unchanged (776/784 B respectively); BSS is zero in both
+variants, excluding caller-owned storage. API and feature audits and
+focused sanitized server/UDP regression pass; the full local matrix hit
+its execution time limit. Target ELF and HIL qualification are pending.
+These object sizes are not linked target Flash or application RAM.
 
 | Priority | Candidate change | Required behavior |
 | --- | --- | --- |
 | P0 | Measure existing build switches and fix the protocol regression | Establish a reproducible minimal linked baseline before structural changes. |
-| P1 | New `ESP8266_ENABLE_TCP_CLIENT` (default follows existing TCP) | Compile out outbound CIPSTART, remote-host validation, client reservation/URC and client-only response paths; keep shared send/read/close, accepted sockets and TCP server independent of the client. Audit both headers and implementations. |
+| P1 | `ESP8266_ENABLE_TCP_CLIENT` (implemented, target qualification pending) | Compile out outbound CIPSTART, remote-host validation, client reservation/URC and client-only response paths; keep shared send/read/close, accepted sockets and TCP server independent of the client. Audit both headers and implementations. |
 | P1 | Independent active RX / passive RX selection (e.g. new `ESP8266_ENABLE_ACTIVE_RX`) | Remove unused receive grammar/delivery paths and private state, but keep enough bounded framing/URC detection to reject unexpected wire modes safely. Server currently requires active RX and linear or ring storage. No passive-server support implied. |
 | P1 | Server executor and network qualification | Inspect QUERY/LIMIT/START/TIMEOUT, parent/child mailbox, planning/building, census, mode-setting and rule validation for duplicate work/state. Share a bounded internal transaction engine; retain parent result semantics, old-TX retirement and exact wire confirmation. Do not delete query or timeout steps just to meet a size target. |
 | P2 | Separate reusable bootstrap from optional recovery methods | Evaluate independently selectable software reset, physical EN/reset/power-cycle and auto recovery, while preserving exact AT/GMR identity, fresh RX epoch, and fail-closed session handling. No unsafe attach shortcuts. Keep at least one appropriate recovery path in the product. |

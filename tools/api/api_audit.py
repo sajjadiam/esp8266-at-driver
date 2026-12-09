@@ -57,6 +57,9 @@ def configurations(root: Path) -> dict[str, list[str]]:
         "tls": ["-DESP8266_ENABLE_TCP=0", "-DESP8266_ENABLE_TLS=1"],
         "no_table": ["-DESP8266_ENABLE_DEFAULT_COMMAND_TABLE=0"],
         "typed_network": ["-DESP8266_ENABLE_CUSTOM_AT=0"],
+        "server_only": ["-DESP8266_ENABLE_TCP_CLIENT=0", "-DESP8266_ENABLE_TCP_SERVER=1",
+                        "-DESP8266_ENABLE_CUSTOM_AT=0"],
+        "udp_without_tcp_client": ["-DESP8266_ENABLE_TCP_CLIENT=0", "-DESP8266_ENABLE_UDP=1"],
     }
 
 

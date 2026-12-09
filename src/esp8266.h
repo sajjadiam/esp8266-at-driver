@@ -2204,7 +2204,7 @@ esp8266_status_t esp8266_wifi_scan_next(
     const esp8266_const_buffer_t *response, size_t *offset, esp8266_scan_entry_t *entry);
 
 #endif
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
+#if ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
 /**
  * @brief Requests a network socket.
  *
@@ -2229,6 +2229,8 @@ esp8266_status_t esp8266_connect(
     esp8266_transaction_id_t *transaction_id
 );
 
+#endif
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
 /**
  * @brief Requests socket close.
  *

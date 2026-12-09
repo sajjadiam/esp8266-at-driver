@@ -107,7 +107,9 @@ def configurations() -> dict[str, tuple[list[str], tuple[str, ...], bool]]:
                      "wifi_query_hostname"), True),
         "softap_server": (defs(*tcp, "WIFI_AP", "TCP_SERVER"),
                           BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
-        "tcp_client": (defs(*tcp, "WIFI_STA"),
+        "softap_server_client_on": (defs(*tcp, "WIFI_AP", "TCP_SERVER", "TCP_CLIENT"),
+                                    BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
+        "tcp_client": (defs(*tcp, "WIFI_STA", "TCP_CLIENT"),
                        BASE + WIFI + STA + NETWORK + STREAM + CLIENT, True),
         "full_switches": (defs(*macros), BASE + WIFI + STA + AP + NETWORK +
                           STREAM + CLIENT + SERVER + EXTRA +

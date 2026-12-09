@@ -189,9 +189,11 @@ static void test_lifecycle(void)
             esp8266_time_t deadline;
             assert(esp8266_next_deadline(&f.h, &deadline) == ESP8266_OK);
             assert(deadline == f.now + 500u);
+#if ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
             const esp8266_connect_request_t request = {0};
             esp8266_transaction_id_t id = 0u;
             assert(esp8266_connect(&f.h, &request, &id) == ESP8266_ERROR_BUSY);
+#endif
             for (unsigned int i = 0u; i < 400u && f.h.network.server.executor_active; ++i) {
                 step(&f, rx, tx);
             }
@@ -263,8 +265,10 @@ static void test_socket_operations(void)
     assert(id == 99u);
     assert(esp8266_disconnect(&f.h, &stale, &id) == ESP8266_ERROR_CONNECTION_LOST);
     assert(id == 99u);
+#if ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
     const esp8266_connect_request_t outgoing = {0};
     assert(esp8266_connect(&f.h, &outgoing, &id) == ESP8266_ERROR_BUSY);
+#endif
     assert(esp8266_qualify_network(&f.h, ESP8266_NETWORK_PROBE_MUX, &id) == ESP8266_ERROR_BUSY);
     assert(id == 99u);
     assert(esp8266_send(&f.h, &first, &request, &id) == ESP8266_PENDING && id == 6u);

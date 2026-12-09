@@ -1731,7 +1731,8 @@ static bool esp8266_submit_send_target(
 #endif
             } else {
                 const uint32_t capability = tcp ? ESP8266_FW_TCP_CLIENT : ESP8266_FW_TLS_CLIENT;
-                if ((!tcp && !tls) || connection->role != ESP8266_ROLE_CLIENT ||
+                if ((!(ESP8266_ENABLE_TCP_CLIENT && tcp) && !tls) ||
+                    connection->role != ESP8266_ROLE_CLIENT ||
                     (handle->firmware_caps.known & capability) != capability ||
                     (handle->firmware_caps.supported & capability) != capability) {
                     return false;
@@ -3122,7 +3123,7 @@ static size_t esp8266_net_decimal(uint8_t *dst, uint32_t value)
 
 #endif
 
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
+#if ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP
 static bool esp8266_net_host(const esp8266_remote_host_t *r)
 {
     if (!r->hostname.data || !r->hostname.length || r->hostname.length > 253u ||
@@ -3140,10 +3141,18 @@ static bool esp8266_net_host(const esp8266_remote_host_t *r)
     return true;
 }
 
+#endif
+
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
 static esp8266_status_t esp8266_net_admit(
     esp8266_handle_t *h, const esp8266_command_t *cmd, size_t slot,
     bool opening, esp8266_transport_t transport, esp8266_transaction_id_t *id)
 {
+#if !(ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP)
+    if (opening) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+#endif
     bool accepted_socket = false;
 #if ESP8266_ENABLE_TCP_SERVER
     if (!opening) {
@@ -3161,13 +3170,21 @@ static esp8266_status_t esp8266_net_admit(
         return status;
     }
     const esp8266_command_request_t rule = {
+#if ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP
         .id = opening ? ESP8266_CMD_CIPSTART : ESP8266_CMD_CIPCLOSE,
+#else
+        .id = ESP8266_CMD_CIPCLOSE,
+#endif
         .type = opening || h->network.mode == ESP8266_CONNECTION_MODE_MULTIPLE ?
             ESP8266_AT_SET : ESP8266_AT_EXECUTE
     };
     if ((h->profile->grammar != ESP8266_GRAMMAR_ESP_AT_2_3 &&
          h->profile->grammar != ESP8266_GRAMMAR_ESP_AT_2_2) ||
+#if ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP
         !esp8266_submit_rule_valid(h, cmd, &rule, opening ? "AT+CIPSTART" : "AT+CIPCLOSE")) {
+#else
+        !esp8266_submit_rule_valid(h, cmd, &rule, "AT+CIPCLOSE")) {
+#endif
         return ESP8266_ERROR_UNSUPPORTED;
     }
     status = esp8266_submit_text_valid(h, &cmd->command);
@@ -3188,13 +3205,14 @@ static esp8266_status_t esp8266_net_admit(
 }
 #endif
 
+#if ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
 esp8266_status_t esp8266_connect(
     esp8266_handle_t *h, const esp8266_connect_request_t *request, esp8266_transaction_id_t *id)
 {
     if (!h || !request || !id) {
         return ESP8266_ERROR_INVALID_ARG;
     }
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
+#if ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP
     const esp8266_status_t status = esp8266_net_access(h);
     if (status != ESP8266_OK) {
         return status;
@@ -3207,7 +3225,7 @@ esp8266_status_t esp8266_connect(
         return ESP8266_ERROR_BUSY;
     }
 #endif
-    const bool tcp = ESP8266_ENABLE_TCP && request->transport == ESP8266_TRANSPORT_TCP;
+    const bool tcp = ESP8266_ENABLE_TCP_CLIENT && request->transport == ESP8266_TRANSPORT_TCP;
     const bool udp = ESP8266_ENABLE_UDP && request->transport == ESP8266_TRANSPORT_UDP;
     if ((!tcp && !udp) || !h->profile || !h->network.remote_info_known ||
         (h->network.mode != ESP8266_CONNECTION_MODE_SINGLE &&
@@ -3295,6 +3313,8 @@ esp8266_status_t esp8266_connect(
     return ESP8266_ERROR_UNSUPPORTED;
 #endif
 }
+
+#endif
 
 esp8266_status_t esp8266_disconnect(
     esp8266_handle_t *h, const esp8266_connection_handle_t *connection, esp8266_transaction_id_t *id)
@@ -4147,7 +4167,7 @@ static void esp8266_net_publish(esp8266_handle_t *h, const esp8266_transaction_c
             h->network.table_valid = true;
         }
         break;
-#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
+#if ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP
     case ESP8266_NET_OBS_CONNECT: {
         esp8266_connection_t *c = &h->config.network.connections.data[t->network_slot];
         const esp8266_generation_t generation = c->handle.generation + 1u;
@@ -4173,6 +4193,8 @@ static void esp8266_net_publish(esp8266_handle_t *h, const esp8266_transaction_c
 #endif
         break;
     }
+#endif
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
     case ESP8266_NET_OBS_CLOSE:
         esp8266_urc_close(h, &h->config.network.connections.data[t->network_slot],
                           h->terminal.result.timestamp_ms);
@@ -7258,10 +7280,12 @@ static esp8266_status_t esp8266_ready_line(
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
     esp8266_transaction_context_t *owned = &h->transaction;
     if (h->terminal.state == ESP8266_MAILBOX_RESERVED &&
-        (owned->network_observation == ESP8266_NET_OBS_CONNECT ||
+        (((ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP) &&
+          owned->network_observation == ESP8266_NET_OBS_CONNECT) ||
          owned->network_observation == ESP8266_NET_OBS_CLOSE) &&
         (response.kind == ESP8266_RESPONSE_CONNECT || response.kind == ESP8266_RESPONSE_CLOSED)) {
-        const bool opening = owned->network_observation == ESP8266_NET_OBS_CONNECT;
+        const bool opening = (ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP) &&
+            owned->network_observation == ESP8266_NET_OBS_CONNECT;
         const esp8266_connection_t *slot = &h->config.network.connections.data[owned->network_slot];
         const size_t link = opening ? owned->network_slot : slot->handle.link_id;
 #if ESP8266_ENABLE_TCP_SERVER
@@ -7470,7 +7494,8 @@ static esp8266_status_t esp8266_ready_line(
     }
 #endif
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
-    if (t->network_observation == ESP8266_NET_OBS_CONNECT ||
+    if (((ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP) &&
+         t->network_observation == ESP8266_NET_OBS_CONNECT) ||
         t->network_observation == ESP8266_NET_OBS_CLOSE) {
         if (t->network_observation == ESP8266_NET_OBS_CLOSE) {
             const esp8266_connection_t *c = &h->config.network.connections.data[t->network_slot];
@@ -8330,7 +8355,8 @@ static esp8266_status_t esp8266_ready_execute(
         return ESP8266_OK;
     }
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
-    if ((h->transaction.network_observation == ESP8266_NET_OBS_CONNECT ||
+    if ((((ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP) &&
+          h->transaction.network_observation == ESP8266_NET_OBS_CONNECT) ||
          h->transaction.network_observation == ESP8266_NET_OBS_CLOSE) &&
         (!h->network.table_valid || h->transaction.network_conflict)) {
         return esp8266_ready_fault(h, ESP8266_ERROR_CONNECTION_LOST, 0u,
