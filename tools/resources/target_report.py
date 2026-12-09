@@ -138,6 +138,9 @@ def configurations() -> dict[str, tuple[list[str], tuple[str, ...], bool]]:
 
     common = ("PROFILE_ESP_AT_2_3", "SOFTWARE_RESET", "POWER_CYCLE")
     tcp = (*common, "WIFI", "TCP", "RX_LINEAR_BUFFER")
+    low_memory = defs(*(n for n in tcp if n not in ("SOFTWARE_RESET", "POWER_CYCLE")),
+                      "WIFI_AP", "TCP_SERVER", "SERVER_SHARED_RX", "COMPACT_PROFILE_RULES")
+    low_memory += ["-DBENCH_PROFILE_RULES=1"]
     return {
         "minimal_core": (defs(*common), BASE, False),
         "default": ([], BASE + WIFI + STA + NETWORK + STREAM + CLIENT +
@@ -152,6 +155,11 @@ def configurations() -> dict[str, tuple[list[str], tuple[str, ...], bool]]:
         "softap_server_compact_rules": (
             defs(*tcp, "WIFI_AP", "TCP_SERVER", "COMPACT_PROFILE_RULES") +
             ["-DBENCH_PROFILE_RULES=1"],
+            BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
+        "softap_server_low_memory_control": (
+            low_memory, BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
+        "softap_server_low_memory": (
+            low_memory + ["-DBENCH_PAYLOAD_SLOTS=1"],
             BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
         "softap_server_shared_rx_control": (
             defs(*tcp, "WIFI_AP", "TCP_SERVER", "SERVER_SHARED_RX"),

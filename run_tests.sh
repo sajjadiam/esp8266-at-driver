@@ -310,20 +310,37 @@ done
 # TCP server must work without CUSTOM_AT and with either stream storage
 # implementation independently. Use the actual public-init fixture.
 for cc in gcc clang; do
-    for mode in server_linear server_ring server_typed_linear server_typed_ring server_only_ring server_softap_minimal server_softap_table server_shared_linear server_shared_ring server_shared_mixed; do
+    for mode in server_linear server_ring server_typed_linear server_typed_ring server_only_ring server_softap_minimal server_softap_table server_shared_linear server_shared_ring server_shared_mixed server_low_memory_linear server_low_memory_ring; do
         defs='-DESP8266_ENABLE_TCP_SERVER=1'
         case "$mode" in
             server_linear|server_typed_linear|server_shared_linear|server_shared_mixed)
                 defs="$defs -DESP8266_ENABLE_RX_LINEAR_BUFFER=1 -DESP8266_ENABLE_RX_RING_BUFFER=0" ;;
             server_ring|server_typed_ring|server_only_ring|server_shared_ring)
                 defs="$defs -DESP8266_ENABLE_RX_LINEAR_BUFFER=0 -DESP8266_ENABLE_RX_RING_BUFFER=1" ;;
-            server_softap_minimal|server_softap_table)
-                # Match the existing-switch SoftAP server resource preset.
+            server_softap_minimal|server_softap_table|server_low_memory_linear|server_low_memory_ring)
+                # Match the SoftAP server resource presets.
                 defs=$(sed -n 's/^#ifndef ESP8266_ENABLE_\([A-Z0-9_]*\)$/\1/p' src/esp8266_config.h |
                     while IFS= read -r feature; do
                         case "$feature" in
-                            WIFI|WIFI_AP|TCP|TCP_SERVER|RX_LINEAR_BUFFER|PROFILE_ESP_AT_2_3|SOFTWARE_RESET|POWER_CYCLE)
+                            WIFI|WIFI_AP|TCP|TCP_SERVER|PROFILE_ESP_AT_2_3)
                                 printf '%s ' "-DESP8266_ENABLE_$feature=1" ;;
+                            RX_LINEAR_BUFFER|RX_RING_BUFFER)
+                                if { [ "$feature" = RX_LINEAR_BUFFER ] && [ "$mode" != server_low_memory_ring ]; } ||
+                                    { [ "$feature" = RX_RING_BUFFER ] && [ "$mode" = server_low_memory_ring ]; }; then
+                                    printf '%s ' "-DESP8266_ENABLE_$feature=1"
+                                else
+                                    printf '%s ' "-DESP8266_ENABLE_$feature=0"
+                                fi ;;
+                            SOFTWARE_RESET|POWER_CYCLE)
+                                case "$mode" in
+                                    server_low_memory_*) printf '%s ' "-DESP8266_ENABLE_$feature=0" ;;
+                                    *) printf '%s ' "-DESP8266_ENABLE_$feature=1" ;;
+                                esac ;;
+                            SERVER_SHARED_RX|COMPACT_PROFILE_RULES)
+                                case "$mode" in
+                                    server_low_memory_*) printf '%s ' "-DESP8266_ENABLE_$feature=1" ;;
+                                    *) printf '%s ' "-DESP8266_ENABLE_$feature=0" ;;
+                                esac ;;
                             DEFAULT_COMMAND_TABLE)
                                 if [ "$mode" = server_softap_table ]; then
                                     printf '%s ' "-DESP8266_ENABLE_$feature=1"
@@ -346,12 +363,20 @@ for cc in gcc clang; do
             "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" "tests/host/test_$test.c" -o "$build/test"
             "$build/test"
         done
+        case "$mode" in
+            server_low_memory_*)
+                for test in software_reset physical_recovery recovery_execution boot_qualification profile_match; do
+                    printf '%s %s %s: ' "$cc" "$mode" "$test"
+                    "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" "tests/host/test_$test.c" -o "$build/test"
+                    "$build/test"
+                done ;;
+        esac
         nm --defined-only "$build/esp8266.o" > "$build/server-symbols"
         for api in start stop cancel take_result get_state; do
             grep -Eq "[[:space:]]T[[:space:]]esp8266_server_$api$" "$build/server-symbols"
         done
         case "$mode" in
-            server_typed_*|server_only_ring|server_softap_minimal|server_softap_table|server_shared_linear|server_shared_ring)
+            server_typed_*|server_only_ring|server_softap_minimal|server_softap_table|server_shared_linear|server_shared_ring|server_low_memory_*)
                 if grep -Eq '[[:space:]]T[[:space:]]esp8266_submit$' "$build/server-symbols"; then
                     echo "Unexpected raw submit symbol in typed server build" >&2
                     exit 1
@@ -363,7 +388,7 @@ for cc in gcc clang; do
                 exit 1
             fi
         fi
-        if [ "$mode" = server_softap_minimal ]; then
+        if [ "$mode" = server_softap_minimal ] || [ "$mode" = server_low_memory_linear ] || [ "$mode" = server_low_memory_ring ]; then
             if grep -Eq '[[:space:]][TtRrDd][[:space:]]esp8266_(connect|net_host|wifi_join|wifi_leave|wifi_scan|wifi_configure_dns|pull_rx|send_datagram|receive_datagram|default_commands)$' "$build/server-symbols"; then
                 echo "Unexpected disabled feature symbol in minimal SoftAP server build" >&2
                 exit 1
@@ -371,7 +396,7 @@ for cc in gcc clang; do
             for api in wifi_prepare_volatile wifi_set_mode wifi_configure_ap wifi_set_dhcp_server_enabled wifi_qualify_ap_ipv4 send read disconnect qualify_network; do
                 grep -Eq "[[:space:]]T[[:space:]]esp8266_$api$" "$build/server-symbols"
             done
-            printf '%s minimal SoftAP server API symbols: PASS\n' "$cc"
+            printf '%s %s API symbols: PASS\n' "$cc" "$mode"
         fi
     done
     "$cc" $flags -Isrc -DESP8266_ENABLE_TCP_SERVER=0 -c src/esp8266.c -o "$build/off.o"

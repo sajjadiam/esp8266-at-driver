@@ -33,6 +33,25 @@ class TargetReportTest(unittest.TestCase):
             "test": {"address": 0x08000000, "bytes": 32, "kind": "T"},
         })
 
+    def test_low_memory_presets(self) -> None:
+        configs = configurations()
+        dense, roots, network = configs["softap_server_dense_rules"]
+        control, control_roots, control_network = configs["softap_server_low_memory_control"]
+        lean, lean_roots, lean_network = configs["softap_server_low_memory"]
+        self.assertTrue(network and control_network and lean_network)
+        self.assertEqual(control_roots, roots)
+        self.assertEqual(lean_roots, roots)
+        self.assertEqual(set(control) - set(dense), {
+            "-DESP8266_ENABLE_SOFTWARE_RESET=0", "-DESP8266_ENABLE_POWER_CYCLE=0",
+            "-DESP8266_ENABLE_SERVER_SHARED_RX=1", "-DESP8266_ENABLE_COMPACT_PROFILE_RULES=1",
+        })
+        self.assertEqual(set(dense) - set(control), {
+            "-DESP8266_ENABLE_SOFTWARE_RESET=1", "-DESP8266_ENABLE_POWER_CYCLE=1",
+            "-DESP8266_ENABLE_SERVER_SHARED_RX=0", "-DESP8266_ENABLE_COMPACT_PROFILE_RULES=0",
+        })
+        self.assertEqual(set(lean) - set(control), {"-DBENCH_PAYLOAD_SLOTS=1"})
+        self.assertFalse(set(control) - set(lean))
+
     def test_presets(self) -> None:
         configs = configurations()
         defs, roots, network = configs["softap_server"]

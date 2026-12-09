@@ -680,7 +680,65 @@ builds, including conditional skips. All ID/form builder comparisons,
 init rejection, exact matching, software reset and server executor pass;
 bootstrap typed paths also use compact rules when enabled. API and
 feature audits pass 13 configurations. ARM syntax-only check passed;
-full host and ARM linked CI pending. No product firmware or HIL claim.
+full host [48268960509](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48268960509)
+and ARM [48268960398](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48268960398)
+linked CI passed for `cfa738d`. Dense -> compact Flash: 38320 -> 36656 B
+GC, 37452 -> 35780 B GC+LTO; static RAM unchanged. Net GC saving 1664 B
+includes 1960 B less read-only data and 296 B more code. No product
+firmware or HIL claim.
+
+#### Combined low-memory SoftAP server (P2-02)
+
+Start with the explicit minimal SoftAP server switches listed above and
+change only these four build switches (apply to every translation unit):
+
+```c
+#define ESP8266_ENABLE_SOFTWARE_RESET         0
+#define ESP8266_ENABLE_POWER_CYCLE            0
+#define ESP8266_ENABLE_SERVER_SHARED_RX       1
+#define ESP8266_ENABLE_COMPACT_PROFILE_RULES  1
+```
+
+Keep TCP_CLIENT, PASSIVE_RX, CUSTOM_AT, DEFAULT_COMMAND_TABLE, UDP and
+TLS off. Provide one immutable initial RX descriptor, five connection
+records, max_connections=1, and an exact qualified compact profile with
+all required stems and rules. Retain RESET or EN recovery with the
+required TX/RX retirement and boot evidence; remove SOFTWARE and
+POWER_CYCLE from the runtime method list. The one-arena policy is not
+transparent reconnect while old data is unread. A 2048-byte payload
+capacity is illustrative; size it for the actual workload. For ring
+storage select RX_RING_BUFFER=1 and RX_LINEAR_BUFFER=0 instead.
+
+The target inventory adds `softap_server_low_memory_control` and
+`softap_server_low_memory`. Both use the same switches, API roots and
+synthetic six-form profile resource; only BENCH_PAYLOAD_SLOTS differs
+(5 vs 1). The existing `softap_server_dense_rules` is the matched
+baseline with both recovery methods enabled and shared/compact off.
+These are link inventories, not complete runnable application profiles.
+Do not sum separate feature savings or compare against a fixture with
+no rule resource as though it had the same contents.
+
+Native GCC 14.2 / Clang 17, x86-64, -Os, freestanding, function/data
+sections, -fno-pie/-no-pie and --gc-sections; same rooted APIs and
+six-form rule contents. Measured linked GNU size columns (B):
+
+| Preset | GCC text / bss | Clang text / bss |
+| --- | ---: | ---: |
+| Dense baseline | 57848 / 13080 | 56823 / 13040 |
+| Low memory, five buffers | 53756 / 13080 | 52668 / 13040 |
+| Low memory, one buffer | 53756 / 4888 | 52668 / 4848 |
+
+Text saves 4092 B GCC / 4155 B Clang and BSS saves 8192 B in the
+one-buffer build. Data unchanged (456 B GCC / 536 B Clang). The two
+low-memory rows have identical text. No ARM saving is inferred from
+these native measurements. Strict C11 ASan/UBSan focused matrix: 52
+executable runs (including conditional skips) across GCC/Clang and
+linear/ring with all four switches combined; shared RX public lifecycle,
+compact/dense builder equivalence, physical recovery and profile
+matching pass. Disabled software reset policy rejected. Four target
+report unit tests pass; new preset tests check identical roots and
+exact switch differences. Full host/ARM CI for this change pending.
+No new core API, configuration switch or production preset is imposed.
 
 | Priority | Candidate change | Required behavior |
 | --- | --- | --- |
