@@ -152,6 +152,31 @@ static void recv_tokens(esp8266_response_policy_t policy)
 #endif
 }
 
+static void server_full_tokens(esp8266_response_policy_t policy)
+{
+    policy.connection_mode_known = true;
+    policy.multiple = true;
+    policy.max_link_id = 4u;
+    const bool enabled = ESP8266_ENABLE_TCP_SERVER &&
+        policy.grammar == ESP8266_GRAMMAR_ESP_AT_2_3;
+    const esp8266_response_result_t r = classify("Have 2 Connections", &policy);
+    assert(r.kind == (enabled ? ESP8266_RESPONSE_SERVER_FULL : ESP8266_RESPONSE_INFORMATION));
+    assert(!r.link_id_valid);
+    static const char *const invalid[] = {
+        "Have 0 Connections", "Have 6 Connections", "Have -1 Connections",
+        "Have 4294967296 Connections", "Have  Connections", "Have 2 Connection",
+        "Have 2 ConnectionsX", "Have +2 Connections"
+    };
+    for (size_t i = 0u; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        assert(classify(invalid[i], &policy).kind ==
+            (enabled ? ESP8266_RESPONSE_MALFORMED : ESP8266_RESPONSE_INFORMATION));
+    }
+    policy.multiple = false;
+    assert(classify("Have 2 Connections", &policy).kind ==
+        (enabled ? ESP8266_RESPONSE_MALFORMED : ESP8266_RESPONSE_INFORMATION));
+    assert(classify("HaveX 2 Connections", &policy).kind == ESP8266_RESPONSE_INFORMATION);
+}
+
 int main(void)
 {
     esp8266_response_policy_t policy = {.grammar = ESP8266_GRAMMAR_ESP_AT_2_3};
@@ -159,11 +184,13 @@ int main(void)
     connection_tokens(policy);
     ap_tokens(policy);
     recv_tokens(policy);
+    server_full_tokens(policy);
     policy.grammar = ESP8266_GRAMMAR_ESP_AT_2_2;
     fixed_tokens(policy);
     connection_tokens(policy);
     ap_tokens(policy);
     recv_tokens(policy);
+    server_full_tokens(policy);
     policy.grammar = ESP8266_GRAMMAR_UNKNOWN;
     assert(classify("OK", &policy).status == ESP8266_ERROR_UNSUPPORTED);
     const esp8266_const_buffer_t bad = {NULL, 1u};

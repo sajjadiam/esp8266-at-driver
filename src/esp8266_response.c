@@ -202,6 +202,39 @@ static esp8266_response_result_t esp8266_response_recv(const esp8266_const_buffe
 }
 #endif
 
+#if ESP8266_ENABLE_TCP_SERVER
+/* ESP-AT 2.3 server capacity report; count is not a socket identity. */
+static esp8266_response_kind_t esp8266_response_server_full(
+    const esp8266_const_buffer_t *line, const esp8266_response_policy_t *policy)
+{
+    if (policy->grammar != ESP8266_GRAMMAR_ESP_AT_2_3 ||
+        line->length < 5u || line->data[0] != (uint8_t)'H') {
+        return ESP8266_RESPONSE_INFORMATION;
+    }
+    const esp8266_const_buffer_t prefix = {line->data, 5u};
+    if (!esp8266_response_equal(&prefix, "Have ", 5u)) {
+        return ESP8266_RESPONSE_INFORMATION;
+    }
+    if (line->length < 18u || line->length > 23u ||
+        !policy->connection_mode_known || !policy->multiple) {
+        return ESP8266_RESPONSE_MALFORMED;
+    }
+    const size_t end = line->length - 12u;
+    const esp8266_const_buffer_t suffix = {line->data + end, 12u};
+    if (!esp8266_response_equal(&suffix, " Connections", 12u)) {
+        return ESP8266_RESPONSE_MALFORMED;
+    }
+    const uint32_t limit = (uint32_t)policy->max_link_id + 1u;
+    uint32_t count = 0u;
+    for (size_t i = 5u; i < end; ++i) {
+        if (esp8266_parser_decimal_step(&count, limit, line->data[i]) != ESP8266_DECIMAL_OK) {
+            return ESP8266_RESPONSE_MALFORMED;
+        }
+    }
+    return count ? ESP8266_RESPONSE_SERVER_FULL : ESP8266_RESPONSE_MALFORMED;
+}
+#endif
+
 /* Recognize exact connection suffix, with optional comma-delimited ID. */
 static esp8266_response_kind_t esp8266_response_connection_suffix(
     const esp8266_const_buffer_t *line,
@@ -306,6 +339,12 @@ esp8266_response_result_t esp8266_response_classify(
     const esp8266_response_result_t recv = esp8266_response_recv(line);
     if (recv.kind != ESP8266_RESPONSE_INFORMATION) {
         return recv;
+    }
+#endif
+#if ESP8266_ENABLE_TCP_SERVER
+    const esp8266_response_kind_t full = esp8266_response_server_full(line, policy);
+    if (full != ESP8266_RESPONSE_INFORMATION) {
+        return (esp8266_response_result_t){.kind = full};
     }
 #endif
     return esp8266_response_connection(line, policy);

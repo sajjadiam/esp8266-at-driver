@@ -4272,6 +4272,16 @@ esp8266_status_t esp8266_urc_dispatch(
         /* Peer association/DHCP is not a local STA or socket transition. */
         return ESP8266_OK;
 #endif
+#if ESP8266_ENABLE_TCP_SERVER
+    case ESP8266_RESPONSE_SERVER_FULL: {
+        const esp8266_server_state_t *s = &handle->network.server;
+        /* The report does not name a link and cannot prove a socket census. */
+        return s->inbound_owned && s->session_id == handle->session_id &&
+            handle->network.table_valid &&
+            (s->listener == ESP8266_LISTENER_POSSIBLE || s->listener == ESP8266_LISTENER_ACTIVE) ?
+            ESP8266_OK : ESP8266_ERROR_PROTOCOL;
+    }
+#endif
     case ESP8266_RESPONSE_MALFORMED:
         return ESP8266_ERROR_PROTOCOL;
     default:
@@ -4745,6 +4755,7 @@ esp8266_status_t esp8266_transaction_unclaimed_line(
     }
     if (response->kind == ESP8266_RESPONSE_READY || response->kind == ESP8266_RESPONSE_RESTART ||
         response->kind == ESP8266_RESPONSE_AP_STATION ||
+        response->kind == ESP8266_RESPONSE_SERVER_FULL ||
         (response->kind >= ESP8266_RESPONSE_WIFI_CONNECTED &&
          response->kind <= ESP8266_RESPONSE_CLOSED)) {
         return ESP8266_ERROR_INVALID_ARG;
@@ -7565,6 +7576,11 @@ static esp8266_status_t esp8266_ready_line(
     /* A SoftAP peer notification owns neither a command response nor a link.
      * It must not invalidate an in-flight network observation or server child. */
     if (response.kind == ESP8266_RESPONSE_AP_STATION) {
+        return urc == ESP8266_OK ? ESP8266_PENDING : urc;
+    }
+#endif
+#if ESP8266_ENABLE_TCP_SERVER
+    if (response.kind == ESP8266_RESPONSE_SERVER_FULL) {
         return urc == ESP8266_OK ? ESP8266_PENDING : urc;
     }
 #endif

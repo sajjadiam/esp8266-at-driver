@@ -39,6 +39,46 @@ AT+UART_DEF persists; UART_CUR is current configuration. Other commands can pers
 
 ESP8266/ESP8285 1 MB builds have distinct distribution constraints in official binary list. Module name alone does not identify flash size, UART routing, or AT features. ESP-01/01S/07/07S/12E/12F/12S/WROOM-02/custom are candidate boards, none qualified. Legacy NONOS instruction-set exact edition and module-specific restrictions remain research gates.
 
+## ESP-AT 2.3 response ownership audit (2026-12-09)
+
+Scope: normal-mode ESP8266, typed SoftAP/TCP server, active RX, plus
+shared send and parser paths. This is a source comparison, not proof of
+all wire variants on the actual 1 MB firmware. References 1–4 below
+are pinned to ESP8266 2.3.0.0; the overview's report list is not an
+exhaustive grammar or timing contract.
+
+| Wire family | Owner / phase | State effect and out-of-context handling | Guard / regression |
+| --- | --- | --- | --- |
+| OK, ERROR | command WAIT_RESPONSE; OK before send prompt, ERROR in qualified send phase | candidate only; executor publishes; unexpected terminal faults | core; test_transaction, test_send |
+| SEND OK, SEND FAIL | send WAIT_SEND_RESULT, full payload accepted | stack outcome, not peer delivery; unexpected phase faults | TCP/TLS/UDP; test_send |
+| Recv decimal bytes | send WAIT_SEND_RESULT, once, exact payload count | pending only; no deadline renewal; invalid or unowned faults | TCP/TLS/UDP; test_response, test_send, test_server_executor |
+| ready, restart warning | asynchronous restart; bootstrap has separate owner | READY session invalidated; never command success | core; test_urc, bootstrap tests |
+| busy p..., legacy busy s... | busy report; not a valid new command completion | conservative protocol containment; no automatic retry; legacy spelling policy-gated | core; classifier and transaction tests |
+| WIFI station reports | asynchronous station owner; typed join/leave also qualify evidence | update station/network certainty; not socket identity | Wi-Fi/network; test_urc and Wi-Fi tests |
+| STA_CONNECTED, STA_DISCONNECTED, DIST_STA_IP | asynchronous SoftAP peer report; exact quoted fields | no local station/socket mutation; malformed faults | WIFI_AP; test_response, test_server_executor |
+| [id,]CONNECT / CLOSED | qualified simple connection grammar; typed lifecycle or URC | identity and generation rules; unexpected IDs/modes fail closed | NETWORK; test_response, test_urc, server executor |
+| Have decimal Connections | qualified owned possible/active listener, multiplexing known | count bounded by profile capacity; no census, link or terminal result; malformed/unowned faults | TCP_SERVER, 2.3; test_response, test_server_executor |
+| Command echo | exact admitted text, once in WAIT_RESPONSE | no completion; repeat or wrong phase faults | core; executor tests |
+| > | parser prompt only in qualified WAIT_PROMPT | enter PAYLOAD_TX; no binary/text ambiguity | TCP/TLS/UDP; test_send |
+| +IPD header and binary | qualified receive grammar and current link | exact length; bytes never classified as lines; loss/overflow contained | NETWORK; parser, stream and server tests |
+| Command-specific detail | exact typed observer/child, or bounded explicitly admitted raw response | no global ignore; unmatched typed evidence faults | per command; Wi-Fi/network/server tests |
+| SEND Canceled | recognized, but no qualified cancellation wire contract | conservative fault/unknown; not safe retry or normal terminal | core; classifier |
+| ERR CODE:0x plus eight hex digits | optional SYSLOG diagnostic, example precedes ERROR | currently unsupported as a dedicated owned token; strict path may fault; review terminal pairing separately | open |
+| +LINK_CONN: detailed fields | alternate SYSMSG bit1 connection grammar | not qualified; cannot substitute for simple link identity; strict typed path faults | open; require SYSMSG qualification or dedicated parser |
+| +QUITT, smartconfig, MQTT, BLE, Ethernet, certificate diagnostics | feature/profile-specific, outside current normal-mode server scope | no blanket ignore or new feature claims | unsupported/deferred |
+
+SYSMSG bit1 selects detailed rather than simple connection reports.
+The library does not currently prove SYSMSG settings on attach; the
+simple notification grammar is a deployment prerequisite. SYSLOG can
+enable additional error detail; its actual setting and exact ordering
+on the target remain open. No automatic persistent setting change is
+introduced by this audit. Have reports are informational only in an
+owned listener context: the numeric field is checked against firmware
+capacity, not interpreted as the number of tracked open host records.
+The actual emission order and count interpretation require HIL.
+Other gaps above remain explicit; do not claim complete firmware
+coverage from the report list alone.
+
 ## Sources consulted (2026-12-05)
 
 1. [ESP8266 ESP-AT v2.3.0.0 command overview and messages](https://docs.espressif.com/projects/esp-at/en/release-v2.3.0.0_esp8266/AT_Command_Set/index.html)

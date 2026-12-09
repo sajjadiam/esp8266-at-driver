@@ -30,6 +30,7 @@ typedef enum {
     ESP8266_RESPONSE_SEND_CANCELED, /**< Send cancellation report. */
     ESP8266_RESPONSE_AP_STATION, /**< Valid SoftAP peer notification, no link ID. */
     ESP8266_RESPONSE_RECV_BYTES, /**< AT port payload receipt; not a terminal result. */
+    ESP8266_RESPONSE_SERVER_FULL, /**< Server capacity report, no link identity. */
     ESP8266_RESPONSE_MALFORMED /**< Recognized token with invalid fields. */
 } esp8266_response_kind_t;
 

@@ -449,6 +449,42 @@ static void test_partial_rx_send_admission(void)
     assert(socket_result(&f, false).status == ESP8266_OK);
 }
 
+/* A server capacity report is not a CONNECT or CLOSED notification.
+ * Check idle, in-flight send and out-of-context rejection with real parsing. */
+static void test_server_full_report(void)
+{
+    for (size_t rx = 1u; rx <= 20u; ++rx) {
+        fixture_t f;
+        setup_listener(&f);
+        const esp8266_connection_handle_t peer = f.links[4].handle;
+        f.incoming = "Have 2 Connections\r\n";
+        for (unsigned int i = 0u; i < 32u; ++i) {
+            step(&f, rx, 4u);
+        }
+        assert(!f.incoming && f.h.synchronized && f.h.network.table_valid && !f.h.fault.latched);
+        assert(f.links[4].handle.generation == peer.generation && f.phase == 4u);
+        assert(f.links[4].state == ESP8266_CONNECTION_OPEN);
+        f.ten_byte_send = true;
+        f.send_reply = "\r\nRecv 10 bytes\r\nHave 2 Connections\r\nSEND OK\r\n";
+        const esp8266_send_request_t request = {
+            .payload = {(const uint8_t *)"1234567890", 10u}, .tx_mode = ESP8266_TX_BORROWED
+        };
+        esp8266_transaction_id_t id;
+        assert(esp8266_send(&f.h, &peer, &request, &id) == ESP8266_PENDING);
+        const esp8266_transaction_result_t result = socket_result(&f, false);
+        assert(result.transaction_id == id && result.status == ESP8266_OK);
+        assert(result.bytes_confirmed_valid && result.bytes_confirmed == 10u);
+        assert(f.h.synchronized && f.h.network.table_valid && f.phase == 6u);
+    }
+    fixture_t f;
+    setup(&f);
+    f.incoming = "Have 2 Connections\r\n";
+    const esp8266_budget_t budget = {64u, 4u, 1u, 0u};
+    esp8266_work_t work;
+    assert(esp8266_process(&f.h, &budget, &work) == ESP8266_ERROR_PROTOCOL);
+    assert(f.h.fault.latched && !f.h.synchronized && !f.phase);
+}
+
 static void test_socket_operations(void)
 {
     fixture_t f;
@@ -911,6 +947,7 @@ int main(void)
     test_admission_atomic();
     test_rejections();
     test_socket_operations();
+    test_server_full_report();
     test_partial_rx_send_admission();
     test_hardware_echo_receipt();
 #if ESP8266_ENABLE_WIFI_AP

@@ -265,7 +265,7 @@ static void test_unclaimed(void)
             unsigned char before[sizeof(f)];
             memcpy(before, &f, sizeof(f));
             const bool urc = k == ESP8266_RESPONSE_READY || k == ESP8266_RESPONSE_RESTART ||
-                k == ESP8266_RESPONSE_AP_STATION ||
+                k == ESP8266_RESPONSE_AP_STATION || k == ESP8266_RESPONSE_SERVER_FULL ||
                 (k >= ESP8266_RESPONSE_WIFI_CONNECTED && k <= ESP8266_RESPONSE_CLOSED);
             const esp8266_status_t status = esp8266_transaction_unclaimed_line(&f.h, &r, NOW);
             if (urc) {
