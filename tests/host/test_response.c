@@ -93,14 +93,56 @@ static void connection_tokens(esp8266_response_policy_t policy)
     assert(classify("0,CLOSED", &policy).kind == ESP8266_RESPONSE_INFORMATION);
 }
 
+static void ap_tokens(esp8266_response_policy_t policy)
+{
+    static const char *const valid[] = {
+        "+STA_CONNECTED:\"02:12:34:56:78:9a\"",
+        "+STA_DISCONNECTED:\"FF:EE:DD:CC:BB:AA\"",
+        "+DIST_STA_IP:\"02:12:34:56:78:9a\",\"192.168.4.2\"",
+        "+DIST_STA_IP:\"02:12:34:56:78:9a\",\"0.0.0.0\"",
+        "+DIST_STA_IP:\"02:12:34:56:78:9a\",\"255.255.255.255\""
+    };
+    static const char *const invalid[] = {
+        "+STA_CONNECTED:",
+        "+STA_CONNECTED:\"02:12:34:56:78:9g\"",
+        "+STA_CONNECTED:\"02-12:34:56:78:9a\"",
+        "+STA_CONNECTED:\"02:12:34:56:78:9a",
+        "+STA_CONNECTED:\"02:12:34:56:78:9a\"X",
+        "+STA_DISCONNECTED:02:12:34:56:78:9a",
+        "+DIST_STA_IP:\"02:12:34:56:78:9a\"",
+        "+DIST_STA_IP:\"02:12:34:56:78:9a\",\"256.1.2.3\"",
+        "+DIST_STA_IP:\"02:12:34:56:78:9a\",\"1.2.3\"",
+        "+DIST_STA_IP:\"02:12:34:56:78:9a\",\"1..2.3\"",
+        "+DIST_STA_IP:\"02:12:34:56:78:9a\",\"1.2.3.4.5\"",
+        "+DIST_STA_IP:\"02:12:34:56:78:9a\",\"0000.2.3.4\"",
+        "+DIST_STA_IP:\"02:12:34:56:78:9a\",\"1.2.3.4\"X",
+        "+DIST_STA_IP:\"02:12:34:56:78:9a\",1.2.3.4"
+    };
+    for (size_t i = 0u; i < sizeof(valid) / sizeof(valid[0]); ++i) {
+        const esp8266_response_result_t result = classify(valid[i], &policy);
+        assert(result.status == ESP8266_OK && !result.link_id_valid);
+        assert(result.kind == (ESP8266_ENABLE_WIFI_AP ?
+            ESP8266_RESPONSE_AP_STATION : ESP8266_RESPONSE_INFORMATION));
+    }
+    for (size_t i = 0u; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        const esp8266_response_result_t result = classify(invalid[i], &policy);
+        assert(result.status == ESP8266_OK && !result.link_id_valid);
+        assert(result.kind == (ESP8266_ENABLE_WIFI_AP ?
+            ESP8266_RESPONSE_MALFORMED : ESP8266_RESPONSE_INFORMATION));
+    }
+    assert(classify("+STA_CONNECTED_EXTRA:0", &policy).kind == ESP8266_RESPONSE_INFORMATION);
+}
+
 int main(void)
 {
     esp8266_response_policy_t policy = {.grammar = ESP8266_GRAMMAR_ESP_AT_2_3};
     fixed_tokens(policy);
     connection_tokens(policy);
+    ap_tokens(policy);
     policy.grammar = ESP8266_GRAMMAR_ESP_AT_2_2;
     fixed_tokens(policy);
     connection_tokens(policy);
+    ap_tokens(policy);
     policy.grammar = ESP8266_GRAMMAR_UNKNOWN;
     assert(classify("OK", &policy).status == ESP8266_ERROR_UNSUPPORTED);
     const esp8266_const_buffer_t bad = {NULL, 1u};

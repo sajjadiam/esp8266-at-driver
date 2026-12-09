@@ -77,6 +77,97 @@ static esp8266_response_kind_t esp8266_response_fixed(
     return ESP8266_RESPONSE_INFORMATION;
 }
 
+#if ESP8266_ENABLE_WIFI_AP
+/* The wire fields are quoted; MAC is six two-digit hexadecimal octets. */
+static bool esp8266_response_ap_mac(const uint8_t *data, size_t length)
+{
+    if (length < 19u || data[0] != (uint8_t)'"' || data[18] != (uint8_t)'"') {
+        return false;
+    }
+    for (size_t i = 0u; i < 17u; ++i) {
+        const uint8_t ch = data[i + 1u];
+        if (i % 3u == 2u) {
+            if (ch != (uint8_t)':') {
+                return false;
+            }
+        } else if (!((ch >= (uint8_t)'0' && ch <= (uint8_t)'9') ||
+            (ch >= (uint8_t)'a' && ch <= (uint8_t)'f') ||
+            (ch >= (uint8_t)'A' && ch <= (uint8_t)'F'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Validate all four bounded decimal octets and the exact closing quote. */
+static bool esp8266_response_ap_ipv4(const uint8_t *data, size_t length)
+{
+    if (length < 9u || length > 17u ||
+        data[0] != (uint8_t)'"' || data[length - 1u] != (uint8_t)'"') {
+        return false;
+    }
+    size_t pos = 1u;
+    for (size_t octet = 0u; octet < 4u; ++octet) {
+        uint32_t value = 0u;
+        size_t digits = 0u;
+        while (pos < length - 1u && data[pos] != (uint8_t)'.') {
+            if (++digits > 3u || esp8266_parser_decimal_step(&value, 255u,
+                data[pos++]) != ESP8266_DECIMAL_OK) {
+                return false;
+            }
+        }
+        if (!digits) {
+            return false;
+        }
+        if (octet < 3u) {
+            if (pos == length - 1u) {
+                return false;
+            }
+            ++pos;
+        }
+    }
+    return pos == length - 1u;
+}
+
+/* Recognize only the documented SoftAP notifications, not arbitrary + lines. */
+static esp8266_response_kind_t esp8266_response_ap(const esp8266_const_buffer_t *line)
+{
+    static const esp8266_response_literal_t prefixes[] = {
+        ESP8266_RESPONSE_LITERAL("+STA_CONNECTED:", ESP8266_RESPONSE_AP_STATION),
+        ESP8266_RESPONSE_LITERAL("+STA_DISCONNECTED:", ESP8266_RESPONSE_AP_STATION),
+        ESP8266_RESPONSE_LITERAL("+DIST_STA_IP:", ESP8266_RESPONSE_AP_STATION)
+    };
+    if (!line->length || line->data[0] != (uint8_t)'+') {
+        return ESP8266_RESPONSE_INFORMATION;
+    }
+    for (size_t i = 0u; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
+        const size_t n = prefixes[i].length;
+        if (line->length < n) {
+            continue;
+        }
+        const esp8266_const_buffer_t prefix = {line->data, n};
+        if (!esp8266_response_equal(&prefix, prefixes[i].text, n)) {
+            continue;
+        }
+        const uint8_t *data = line->data + n;
+        const size_t length = line->length - n;
+        if (!esp8266_response_ap_mac(data, length)) {
+            return ESP8266_RESPONSE_MALFORMED;
+        }
+        if (i == 2u) {
+            if (length <= 20u || data[19] != (uint8_t)',' ||
+                !esp8266_response_ap_ipv4(data + 20u, length - 20u)) {
+                return ESP8266_RESPONSE_MALFORMED;
+            }
+        } else if (length != 19u) {
+            return ESP8266_RESPONSE_MALFORMED;
+        }
+        return prefixes[i].kind;
+    }
+    return ESP8266_RESPONSE_INFORMATION;
+}
+#endif
+
 /* Recognize exact connection suffix, with optional comma-delimited ID. */
 static esp8266_response_kind_t esp8266_response_connection_suffix(
     const esp8266_const_buffer_t *line,
@@ -171,5 +262,11 @@ esp8266_response_result_t esp8266_response_classify(
         return (esp8266_response_result_t){.kind = kind};
     }
 
+#if ESP8266_ENABLE_WIFI_AP
+    const esp8266_response_kind_t ap = esp8266_response_ap(line);
+    if (ap != ESP8266_RESPONSE_INFORMATION) {
+        return (esp8266_response_result_t){.kind = ap};
+    }
+#endif
     return esp8266_response_connection(line, policy);
 }

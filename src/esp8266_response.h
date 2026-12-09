@@ -28,7 +28,8 @@ typedef enum {
     ESP8266_RESPONSE_CLOSED, /**< Connection ended. */
     ESP8266_RESPONSE_RESTART, /**< Restart warning. */
     ESP8266_RESPONSE_SEND_CANCELED, /**< Send cancellation report. */
-    ESP8266_RESPONSE_MALFORMED /**< Recognized connection token with invalid ID. */
+    ESP8266_RESPONSE_AP_STATION, /**< Valid SoftAP peer notification, no link ID. */
+    ESP8266_RESPONSE_MALFORMED /**< Recognized token with invalid fields. */
 } esp8266_response_kind_t;
 
 /** @brief Caller-qualified grammar and connection settings. */

@@ -68,6 +68,9 @@ typedef struct {
     size_t read_offset, written, phase;
     esp8266_time_t now;
     bool silence, present, reuse_during_close, uart_fault;
+#if ESP8266_ENABLE_WIFI_AP
+    bool ap_notifications;
+#endif
 } fixture_t;
 
 static uint32_t clock_now(void *context)
@@ -112,6 +115,14 @@ static esp8266_tx_result_t write_tx(void *context, const uint8_t *data, size_t l
         assert(!f->incoming);
         if (!f->silence) {
             f->incoming = f->present && !f->phase ? "+CIPSERVER:1,80\r\nOK\r\n" : responses[f->phase];
+#if ESP8266_ENABLE_WIFI_AP
+            if (f->ap_notifications && !f->phase) {
+                f->incoming = "+STA_CONNECTED:\"02:12:34:56:78:9a\"\r\n+CIPSERVER:0\r\nOK\r\n";
+            }
+            if (f->ap_notifications && f->phase == 2u) {
+                f->incoming = "+DIST_STA_IP:\"02:12:34:56:78:9a\",\"192.168.4.2\"\r\nOK\r\n";
+            }
+#endif
             if (f->reuse_during_close && f->phase == 6u) {
                 f->incoming = "4,CLOSED\r\n4,CONNECT\r\nOK\r\n";
             }
@@ -266,6 +277,73 @@ static esp8266_transaction_result_t socket_result(fixture_t *f, bool fault)
     assert(esp8266_take_result(&f->h, &result) == ESP8266_OK);
     return result;
 }
+
+#if ESP8266_ENABLE_WIFI_AP
+/* Hardware failure replay with a synthetic MAC (same 36-byte wire shape).
+ * Exercise server children, idle listener and actual TCP link URCs separately. */
+static void test_softap_notifications(void)
+{
+    for (size_t rx = 1u; rx <= 4u; ++rx) {
+        fixture_t f;
+        setup(&f);
+        f.ap_notifications = true;
+        f.h.config.features |= ESP8266_FEATURE_WIFI | ESP8266_FEATURE_WIFI_AP;
+        f.h.wifi.mode = ESP8266_WIFI_MODE_SOFTAP;
+        f.h.wifi.ap = ESP8266_AP_STATE_ACTIVE;
+        assert(esp8266_server_execute_start(&f.h, &config, 60u, 500u) == ESP8266_PENDING);
+        for (unsigned int i = 0u; i < 400u && f.h.network.server.executor_active; ++i) {
+            step(&f, rx, 4u);
+        }
+        assert(f.phase == 4u && f.h.network.server.executor_status == ESP8266_OK);
+        assert(f.h.network.server.phase == ESP8266_SERVER_LISTENING);
+        esp8266_server_result_t result;
+        assert(esp8266_server_take_parent_result(&f.h, &result) == ESP8266_OK);
+        assert(result.status == ESP8266_OK && result.outcome == ESP8266_OUTCOME_SUCCEEDED);
+        retire(&f);
+        const char association[] = "+STA_CONNECTED:\"02:12:34:56:78:9a\"\r\n";
+        assert(sizeof(association) - 1u == 36u);
+        f.incoming = association;
+        for (unsigned int i = 0u; i < 64u; ++i) {
+            step(&f, rx, 4u);
+        }
+        assert(!f.incoming && f.h.state == ESP8266_STATE_READY && f.h.synchronized);
+        assert(f.h.network.table_valid && !f.h.fault.latched);
+        for (size_t i = 0u; i < 5u; ++i) {
+            assert(f.links[i].state != ESP8266_CONNECTION_OPEN);
+        }
+        f.incoming = "+DIST_STA_IP:\"02:12:34:56:78:9a\",\"192.168.4.2\"\r\n4,CONNECT\r\n";
+        for (unsigned int i = 0u; i < 80u; ++i) {
+            step(&f, rx, 4u);
+        }
+        assert(!f.incoming && f.links[4].state == ESP8266_CONNECTION_OPEN);
+        const esp8266_connection_handle_t peer = f.links[4].handle;
+        f.incoming = "+STA_DISCONNECTED:\"02:12:34:56:78:9a\"\r\n";
+        for (unsigned int i = 0u; i < 64u; ++i) {
+            step(&f, rx, 4u);
+        }
+        assert(!f.incoming && f.links[4].state == ESP8266_CONNECTION_OPEN);
+        assert(f.links[4].handle.generation == peer.generation);
+        f.incoming = "4,CLOSED\r\n";
+        for (unsigned int i = 0u; i < 16u; ++i) {
+            step(&f, rx, 4u);
+        }
+        assert(!f.incoming && f.links[4].state == ESP8266_CONNECTION_CLOSED);
+        assert(f.h.network.table_valid && f.h.network.server.phase == ESP8266_SERVER_LISTENING);
+        assert(f.h.wifi.mode == ESP8266_WIFI_MODE_SOFTAP && f.h.wifi.ap == ESP8266_AP_STATE_ACTIVE);
+        assert(f.h.state == ESP8266_STATE_READY && f.h.synchronized && !f.h.fault.latched);
+        assert(f.phase == 4u); /* No additional command was sent. */
+        f.incoming = "+DIST_STA_IP:\"02:12:34:56:78:9a\",\"256.1.2.3\"\r\n";
+        const esp8266_budget_t budget = {rx, 4u, 1u, 0u};
+        esp8266_status_t status = ESP8266_PENDING;
+        for (unsigned int i = 0u; i < 64u && f.h.state == ESP8266_STATE_READY; ++i) {
+            esp8266_work_t work;
+            status = esp8266_process(&f.h, &budget, &work);
+        }
+        assert(status == ESP8266_ERROR_PROTOCOL && f.h.state == ESP8266_STATE_FAULT);
+        assert(f.h.fault.latched && !f.h.synchronized);
+    }
+}
+#endif
 
 static void test_socket_operations(void)
 {
@@ -729,6 +807,9 @@ int main(void)
     test_admission_atomic();
     test_rejections();
     test_socket_operations();
+#if ESP8266_ENABLE_WIFI_AP
+    test_softap_notifications();
+#endif
     test_close_reuse_conflict();
     test_graceful_stop();
     test_stop_deadline();

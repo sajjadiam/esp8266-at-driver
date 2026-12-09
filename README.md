@@ -10,8 +10,8 @@ optimization program is closed to further feature/size work. The core
 candidate is [9261ee3](https://github.com/sajjadiam/esp8266-at-driver/commit/9261ee34d175314ad2972d6a3d6ef17b07ae03dd).
 See [hardware handoff](docs/HARDWARE_HANDOFF.md) for configuration,
 measurement scope, exact candidate CI links and the ordered board test
-procedure. The known TCP protocol fault remains open; this is a
-candidate for hardware qualification, not a released product.
+procedure. The SoftAP notification protocol fault has a source-level fix below;
+its hardware requalification remains open. This is not a released product.
 
 ## Implemented scope
 
@@ -182,13 +182,23 @@ MotorDriver_TEST, WPA2-Personal/CCMP, channel 6, RSSI -49 dBm,
 54 Mbps PHY link rates, but 4/4 ICMP requests timed out. No successful
 TCP handshake or CONNECT/CLOSED lifecycle was demonstrated.
 
-The exact wire line/URC and first-fault cause have not been established.
-Do not attribute the IP reachability failure to the AT parser without
-evidence. Preserve the first-fault record and capture raw RX/TX around
-listener setup and association/connection, independently verify DHCP/IP
-and module health, reproduce the failing transcript in a host regression,
-then repeat listener, accept/close, reconnect and binary traffic HIL.
-Do not turn unknown URCs or malformed frames into silent successes.
+**2026-12-09 follow-up, owner-reported HIL:** the retained trace contains
+1160 bytes, zero dropped, and the final 36 bytes are a valid
+`+STA_CONNECTED:"<mac>"\r\n` notification (unique MAC omitted).
+First fault: PROTOCOL, TRANSACTION source, READY driver, IDLE transaction,
+ID 0, zero UART faults. Core RX advanced 1282 -> 1318, TX remained 348.
+The classifier lacked SoftAP notification recognition. The fix recognizes
+the three documented quoted SoftAP notifications under WIFI_AP with bounded
+MAC/IPv4 validation, consumes them independently of transaction ownership,
+and preserves TCP link identity/table validity. No station table or new
+public API is added. Host regressions use a synthetic MAC with the same
+36-byte wire shape; DHCP and disconnect lines are synthetic fixtures.
+Malformed recognized notifications still fault. See the [ESP-AT 2.3
+message reports](https://docs.espressif.com/projects/esp-at/en/release-v2.3.0.0_esp8266/AT_Command_Set/index.html).
+Windows reported a link-local 169.254/16 address and WinError 10051;
+the DHCP failure is not established as a consequence of the classifier
+fault. Repeat DHCP/IP, listener, accept/close, reconnect and binary HIL
+with the fixed revision before claiming qualification.
 
 ### Resource evidence and reproducibility
 
