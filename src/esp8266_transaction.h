@@ -53,6 +53,19 @@ esp8266_transaction_decision_t esp8266_transaction_response(
 );
 
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
+/** @brief Resolve a unique open send target in the current qualified session.
+ * @note Internal only; caller has validated handle/profile. No I/O, mutation or
+ *     retained pointer across owner steps. Admission checks stream/datagram
+ *     selection; execution rechecks the captured session and generation.
+ */
+const esp8266_connection_t *esp8266_transaction_send_target(
+    const esp8266_handle_t *handle, uint32_t link);
+
+#if ESP8266_ENABLE_UDP
+/** @brief Shared fixed-peer UDP capability and active RX qualification. */
+bool esp8266_udp_qualified(const esp8266_handle_t *h, const esp8266_connection_t *c);
+#endif
+
 /**
  * @brief Qualify one fresh classified line during a normal-mode send.
  * @param[in,out] handle Current READY session with reserved mailbox.

@@ -355,6 +355,30 @@ static void test_rejections(void)
     assert(f.h.tx_quiescence_required);
 }
 
+/* Admission and execution use the same unique live-record resolution. */
+static void test_target_resolution(void)
+{
+    fixture_t f;
+    setup(&f, ESP8266_TX_BORROWED);
+    esp8266_handle_t *h = &f.h;
+    assert(esp8266_transaction_send_target(h, 1u) == &f.links[0]);
+    assert(!esp8266_transaction_send_target(h, 0u));
+    assert(!esp8266_transaction_send_target(h, UINT32_MAX));
+    f.links[1] = f.links[0];
+    assert(!esp8266_transaction_send_target(h, 1u));
+    f.links[1].state = ESP8266_CONNECTION_CLOSED;
+    assert(esp8266_transaction_send_target(h, 1u) == &f.links[0]);
+    f.links[0].handle.generation = 0u;
+    assert(!esp8266_transaction_send_target(h, 1u));
+    f.links[0].handle.generation = 42u;
+    f.links[0].role = ESP8266_ROLE_DATAGRAM;
+    assert(!esp8266_transaction_send_target(h, 1u));
+    f.links[0].role = ESP8266_ROLE_CLIENT;
+    h->firmware_caps.supported &= ~(ESP8266_FW_TCP_CLIENT | ESP8266_FW_TLS_CLIENT);
+    assert(!esp8266_transaction_send_target(h, 1u));
+    assert(!f.calls && !f.providers);
+}
+
 static void test_payload_guards(void)
 {
     fixture_t f;
@@ -418,6 +442,7 @@ int main(void)
     test_modes(ESP8266_TX_BORROWED);
     test_executor(ESP8266_TX_BORROWED);
     test_rejections();
+    test_target_resolution();
     test_payload_guards();
 #if ESP8266_ENABLE_TX_COPY
     test_modes(ESP8266_TX_COPY);

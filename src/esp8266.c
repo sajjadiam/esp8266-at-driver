@@ -1732,11 +1732,7 @@ static bool esp8266_submit_send_fields(
         *link < handle->profile->limits.max_connections;
 }
 
-#if ESP8266_ENABLE_UDP
-static bool esp8266_udp_qualified(const esp8266_handle_t *h, const esp8266_connection_t *c);
-#endif
-
-/* Require a current, unique, open record and matching typed transport capability. */
+/* Admission additionally distinguishes stream and datagram API contracts. */
 static bool esp8266_submit_send_target(
     const esp8266_handle_t *handle,
     uint32_t link,
@@ -1744,55 +1740,12 @@ static bool esp8266_submit_send_target(
     esp8266_connection_handle_t *target
 )
 {
-    const esp8266_connection_storage_t *storage = &handle->config.network.connections;
-    if (!handle->network.table_valid || !storage->data) {
+    const esp8266_connection_t *c = esp8266_transaction_send_target(handle, link);
+    if (!c || datagram != (c->transport == ESP8266_TRANSPORT_UDP)) {
         return false;
     }
-    bool found = false;
-    for (size_t i = 0u; i < storage->capacity; ++i) {
-        const esp8266_connection_t *connection = &storage->data[i];
-        if (connection->handle.link_id != link || connection->state != ESP8266_CONNECTION_OPEN) {
-            continue;
-        }
-        if (found || connection->rx_data_lost ||
-            connection->handle.session_id != handle->session_id || !connection->handle.generation) {
-            return false;
-        }
-        if (datagram) {
-#if ESP8266_ENABLE_UDP
-            if (!esp8266_udp_qualified(handle, connection)) {
-                return false;
-            }
-#else
-            return false;
-#endif
-        } else {
-            const bool tcp = ESP8266_ENABLE_TCP && connection->transport == ESP8266_TRANSPORT_TCP &&
-                (handle->config.features & ESP8266_FEATURE_TCP);
-            const bool tls = ESP8266_ENABLE_TLS && connection->transport == ESP8266_TRANSPORT_TLS &&
-                (handle->config.features & ESP8266_FEATURE_TLS);
-            if (connection->role == ESP8266_ROLE_SERVER_ACCEPTED) {
-#if ESP8266_ENABLE_TCP_SERVER
-                if (!tcp || !esp8266_server_socket_ready(handle, connection)) {
-                    return false;
-                }
-#else
-                return false;
-#endif
-            } else {
-                const uint32_t capability = tcp ? ESP8266_FW_TCP_CLIENT : ESP8266_FW_TLS_CLIENT;
-                if ((!(ESP8266_ENABLE_TCP_CLIENT && tcp) && !tls) ||
-                    connection->role != ESP8266_ROLE_CLIENT ||
-                    (handle->firmware_caps.known & capability) != capability ||
-                    (handle->firmware_caps.supported & capability) != capability) {
-                    return false;
-                }
-            }
-        }
-        *target = connection->handle;
-        found = true;
-    }
-    return found;
+    *target = c->handle;
+    return true;
 }
 
 /* Match the send rule, grammar, fixed length and live connection identity. */
@@ -7931,16 +7884,6 @@ esp8266_status_t esp8266_read(
 #endif /* TCP/TLS public stream read */
 
 #if ESP8266_ENABLE_UDP
-static bool esp8266_udp_qualified(const esp8266_handle_t *h, const esp8266_connection_t *c)
-{
-    const uint32_t cap = ESP8266_FW_UDP | ESP8266_FW_UDP_DATAGRAM | ESP8266_FW_ACTIVE_RX;
-    return c->transport == ESP8266_TRANSPORT_UDP && c->role == ESP8266_ROLE_DATAGRAM &&
-        (h->config.features & ESP8266_FEATURE_UDP) &&
-        (h->firmware_caps.known & h->firmware_caps.supported & cap) == cap &&
-        h->profile && (h->profile->capabilities.known & h->profile->capabilities.supported & cap) == cap &&
-        h->network.rx_mode == ESP8266_RX_MODE_ACTIVE;
-}
-
 /* Advance by at most capacity, without computing offset + count when it wraps. */
 static size_t esp8266_udp_advance(size_t offset, size_t count, size_t capacity)
 {

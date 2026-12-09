@@ -459,6 +459,39 @@ other framing primitives across five configurations per compiler, plus
 bootstrap, READY and URC in default and text-only builds. Disabled
 passive primitive tests explicitly skip. Full CI and HIL remain separate.
 
+P1-04 host [48251787763](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48251787763)
+and ARM [48251787786](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48251787786)
+CI passed. Minimal core linked Flash with GC is 17604 -> 16612 B
+(15932 -> 15612 B with LTO); other presets and static RAM are unchanged.
+
+#### Shared send qualification (P1-05)
+
+Admission and execution now share unique open-link resolution and transport
+qualification, including the same fixed-peer UDP capability predicate used
+by RX. Admission still distinguishes stream/datagram APIs; execution still
+compares the captured session and generation on every step. No pointer is
+cached across steps. Server proof, cancellation, deadline, and mailbox rules
+are unchanged. Token boundary checks are shared within transaction execution;
+TX additionally requires the entire retained RX chunk to be drained.
+No new switches or public layout changes.
+
+Native GCC 14.2 / Clang 17, x86-64, -Os, freestanding, function/data
+sections and --gc-sections, target_report preset roots and switches, empty
+host main (not runnable firmware). GNU size text column before -> after:
+
+| Preset | GCC (B) | Clang (B) |
+| --- | ---: | ---: |
+| Minimal core | 25436 -> 25434 | 24491 -> 24491 |
+| Default | 52993 -> 52696 | 52374 -> 52007 |
+| SoftAP server | 53689 -> 53469 | 52943 -> 52500 |
+| Full switches | 74805 -> 74464 | 73942 -> 73373 |
+
+Data/BSS unchanged. Focused strict C11 ASan/UBSan: 90 test executable
+runs across seven configurations per compiler pass (conditional skips
+included); API audit passes nine configurations. Tests cover duplicate
+open links, closed records, invalid identity/capability and retained RX.
+ARM and complete host CI pending; no WCET or HIL claim.
+
 | Priority | Candidate change | Required behavior |
 | --- | --- | --- |
 | P0 | Measure existing build switches and fix the protocol regression | Establish a reproducible minimal linked baseline before structural changes. |

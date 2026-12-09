@@ -188,6 +188,12 @@ static void test_response(void)
         }
     }
     r.kind = ESP8266_RESPONSE_OK;
+    /* A complete LINE may leave retained bytes; only TX must wait for them. */
+    f.handle.parser.chunk_length = 1u;
+    assert(esp8266_transaction_response(&f.handle, &r, NOW).status == ESP8266_OK);
+    f.handle.parser.cr_pending = true;
+    assert(esp8266_transaction_response(&f.handle, &r, NOW).status == ESP8266_ERROR_INVALID_STATE);
+    f.handle.parser.cr_pending = false;
     assert(esp8266_transaction_response(&f.handle, &r, NOW + UINT32_C(9)).status ==
         ESP8266_ERROR_TIMEOUT);
     f.handle.transaction.cancel_requested = true;

@@ -61,15 +61,33 @@ static bool esp8266_transaction_command_valid(const esp8266_handle_t *handle)
         w->data[t->command_length - 1u] == (uint8_t)'\n';
 }
 
+/* Complete lexical tokens may leave trailing bytes retained in the RX workspace. */
+static bool esp8266_transaction_token_boundary(const esp8266_parser_context_t *p)
+{
+    return p->state == ESP8266_PARSER_TEXT && !p->line_length && !p->cr_pending &&
+        !p->header_quoted && !p->frame_remaining && !p->frame_deadline_valid;
+}
+
 /* Do not transmit while an earlier received token or frame is incomplete. */
 static bool esp8266_transaction_rx_boundary(const esp8266_parser_context_t *p)
 {
-    return p->state == ESP8266_PARSER_TEXT && !p->line_length && !p->cr_pending &&
-        !p->header_quoted && !p->frame_remaining && !p->frame_deadline_valid &&
-        p->chunk_offset == p->chunk_length;
+    return esp8266_transaction_token_boundary(p) && p->chunk_offset == p->chunk_length;
 }
 
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
+#if ESP8266_ENABLE_UDP
+bool esp8266_udp_qualified(const esp8266_handle_t *h, const esp8266_connection_t *c)
+{
+    const uint32_t cap = ESP8266_FW_UDP | ESP8266_FW_UDP_DATAGRAM | ESP8266_FW_ACTIVE_RX;
+    return c->transport == ESP8266_TRANSPORT_UDP && c->role == ESP8266_ROLE_DATAGRAM &&
+        (h->config.features & ESP8266_FEATURE_UDP) &&
+        (h->firmware_caps.known & h->firmware_caps.supported & cap) == cap &&
+        h->profile && (h->profile->capabilities.known & h->profile->capabilities.supported & cap) == cap &&
+        h->network.rx_mode == ESP8266_RX_MODE_ACTIVE;
+}
+
+#endif
+
 /* Check the configured transport and its qualified firmware capability. */
 static bool esp8266_send_transport_valid(
     const esp8266_handle_t *handle,
@@ -78,12 +96,7 @@ static bool esp8266_send_transport_valid(
 {
 #if ESP8266_ENABLE_UDP
     if (connection->transport == ESP8266_TRANSPORT_UDP) {
-        const uint32_t cap = ESP8266_FW_UDP | ESP8266_FW_UDP_DATAGRAM | ESP8266_FW_ACTIVE_RX;
-        return connection->role == ESP8266_ROLE_DATAGRAM &&
-            (handle->config.features & ESP8266_FEATURE_UDP) &&
-            handle->network.rx_mode == ESP8266_RX_MODE_ACTIVE &&
-            (handle->firmware_caps.known & handle->firmware_caps.supported & cap) == cap &&
-            (handle->profile->capabilities.known & handle->profile->capabilities.supported & cap) == cap;
+        return esp8266_udp_qualified(handle, connection);
     }
 #endif
     const bool tcp = ESP8266_ENABLE_TCP && connection->transport == ESP8266_TRANSPORT_TCP &&
@@ -105,30 +118,41 @@ static bool esp8266_send_transport_valid(
     return (handle->firmware_caps.known & cap) && (handle->firmware_caps.supported & cap);
 }
 
-/* Reject reused link IDs, duplicate open records and unknown connection state. */
+/* Resolve a unique, current open record. Never cache across owner steps. */
+const esp8266_connection_t *esp8266_transaction_send_target(
+    const esp8266_handle_t *handle, uint32_t link
+)
+{
+    const esp8266_connection_storage_t *storage = &handle->config.network.connections;
+    if (!handle->network.table_valid || !storage->data ||
+        link >= handle->profile->limits.max_connections) {
+        return NULL;
+    }
+    const esp8266_connection_t *found = NULL;
+    for (size_t i = 0u; i < storage->capacity; ++i) {
+        const esp8266_connection_t *c = &storage->data[i];
+        if (c->handle.link_id != link || c->state != ESP8266_CONNECTION_OPEN) {
+            continue;
+        }
+        if (found || c->handle.session_id != handle->session_id ||
+            !c->handle.generation || c->rx_data_lost ||
+            !esp8266_send_transport_valid(handle, c)) {
+            return NULL;
+        }
+        found = c;
+    }
+    return found;
+}
+
+/* Recheck the admitted identity after resolving the live record. */
 static bool esp8266_send_target_valid(const esp8266_handle_t *handle)
 {
     const esp8266_connection_handle_t *target = &handle->transaction.target;
-    const esp8266_connection_storage_t *storage = &handle->config.network.connections;
-    if (!handle->network.table_valid || !storage->data || !target->generation ||
-        target->session_id != handle->session_id ||
-        target->link_id >= handle->profile->limits.max_connections) {
+    if (!target->generation || target->session_id != handle->session_id) {
         return false;
     }
-    bool found = false;
-    for (size_t i = 0u; i < storage->capacity; ++i) {
-        const esp8266_connection_t *c = &storage->data[i];
-        if (c->handle.link_id != target->link_id || c->state != ESP8266_CONNECTION_OPEN) {
-            continue;
-        }
-        if (found || c->handle.session_id != target->session_id ||
-            c->handle.generation != target->generation || c->rx_data_lost ||
-            !esp8266_send_transport_valid(handle, c)) {
-            return false;
-        }
-        found = true;
-    }
-    return found;
+    const esp8266_connection_t *c = esp8266_transaction_send_target(handle, target->link_id);
+    return c && c->handle.generation == target->generation;
 }
 
 /* Resolve the exact admitted payload length without narrowing a wide size_t. */
@@ -302,9 +326,7 @@ esp8266_transaction_decision_t esp8266_transaction_response(
     }
     if (!esp8266_transaction_command_valid(handle) ||
         t->command_offset != t->command_length || !t->wire_exposed ||
-        handle->parser.state != ESP8266_PARSER_TEXT || handle->parser.line_length ||
-        handle->parser.cr_pending || handle->parser.header_quoted ||
-        handle->parser.frame_remaining || handle->parser.frame_deadline_valid) {
+        !esp8266_transaction_token_boundary(&handle->parser)) {
         return (esp8266_transaction_decision_t){.status = ESP8266_ERROR_INVALID_STATE};
     }
     if (response->status != ESP8266_OK) {
@@ -330,13 +352,6 @@ static esp8266_status_t esp8266_send_phase(
         return ESP8266_ERROR_INVALID_STATE;
     }
     return esp8266_send_check(h);
-}
-
-/* Complete lexical tokens may leave trailing bytes retained in the RX workspace. */
-static bool esp8266_send_token_boundary(const esp8266_parser_context_t *p)
-{
-    return p->state == ESP8266_PARSER_TEXT && !p->line_length && !p->cr_pending &&
-        !p->header_quoted && !p->frame_remaining && !p->frame_deadline_valid;
 }
 
 /* Enter a new phase without extending the admission-wide deadline. */
@@ -405,7 +420,7 @@ esp8266_transaction_decision_t esp8266_transaction_send_response(
         return (esp8266_transaction_decision_t){.status = ESP8266_ERROR_INVALID_STATE};
     }
     const esp8266_status_t status = esp8266_send_phase(h, phase, now);
-    if (status != ESP8266_OK || !esp8266_send_token_boundary(&h->parser)) {
+    if (status != ESP8266_OK || !esp8266_transaction_token_boundary(&h->parser)) {
         return (esp8266_transaction_decision_t){.status = status != ESP8266_OK ? status :
             ESP8266_ERROR_INVALID_STATE};
     }
@@ -425,7 +440,7 @@ esp8266_transaction_decision_t esp8266_transaction_send_response(
 bool esp8266_transaction_prompt_expected(const esp8266_handle_t *h, esp8266_time_t now)
 {
     return esp8266_send_phase(h, ESP8266_TRANSACTION_WAIT_PROMPT, now) == ESP8266_OK &&
-        !h->transaction.payload_offset && esp8266_send_token_boundary(&h->parser);
+        !h->transaction.payload_offset && esp8266_transaction_token_boundary(&h->parser);
 }
 
 /* =========================================================================
@@ -437,7 +452,7 @@ esp8266_status_t esp8266_transaction_prompt(esp8266_handle_t *h, esp8266_time_t 
     if (status != ESP8266_OK) {
         return status;
     }
-    if (h->transaction.payload_offset || !esp8266_send_token_boundary(&h->parser)) {
+    if (h->transaction.payload_offset || !esp8266_transaction_token_boundary(&h->parser)) {
         return ESP8266_ERROR_INVALID_STATE;
     }
     return esp8266_send_transition(&h->transaction, ESP8266_TRANSACTION_PAYLOAD_TX,
