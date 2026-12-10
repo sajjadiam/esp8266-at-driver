@@ -1588,6 +1588,19 @@ typedef struct {
 #endif
     esp8266_tx_mode_t tx_mode; /**< Ownership policy. */
 } esp8266_send_request_t;
+
+/** @brief Synchronous stream read input; no descriptor is retained. */
+typedef struct {
+    const esp8266_connection_handle_t *connection; /**< Current connection identity. */
+    esp8266_buffer_t *destination; /**< Writable destination descriptor. */
+} esp8266_read_request_t;
+
+/** @brief Passive receive admission; no descriptor is retained. */
+typedef struct {
+    const esp8266_connection_handle_t *connection; /**< Current connection identity. */
+    uint32_t maximum; /**< Nonzero upper bound on requested bytes. */
+} esp8266_pull_request_t;
+
 /** @brief UDP send input. */
 typedef struct {
     esp8266_send_request_t send; /**< Payload request. */
@@ -2425,16 +2438,15 @@ esp8266_status_t esp8266_send(
  *     space immediately. Destination and output count must not alias driver storage.
  *     On failure the output count and destination are unchanged.
  * @param[in,out] handle Initialized owner instance unless specified.
- * @param[in] connection Current identity from the same instance and initialization.
- * @param[in,out] destination Writable destination.
- * @param[out] received Consumed byte count.
+ * @param[in] request Current identity and writable destination descriptor.
+ *     The request and its pointers are used only during this call.
+ * @param[out] received Consumed byte count, unchanged on failure.
  * @return ESP8266_OK, ERROR_NO_DATA, or an error.
  * @note Serialized owner only; never from an ISR or a driver callback.
  */
 esp8266_status_t esp8266_read(
     esp8266_handle_t *handle,
-    const esp8266_connection_handle_t *connection,
-    esp8266_buffer_t *destination,
+    const esp8266_read_request_t *request,
     size_t *received
 );
 
@@ -2447,9 +2459,11 @@ esp8266_status_t esp8266_read(
  *     response is allowed; pending counts are observations, not exact live totals.
  *     Serialized owner only; consume terminal result before the next operation.
  */
-esp8266_status_t esp8266_pull_rx(esp8266_handle_t *handle,
-    const esp8266_connection_handle_t *connection, uint32_t maximum,
-    esp8266_transaction_id_t *transaction_id);
+esp8266_status_t esp8266_pull_rx(
+    esp8266_handle_t *handle,
+    const esp8266_pull_request_t *request,
+    esp8266_transaction_id_t *transaction_id
+);
 #endif
 #if ESP8266_ENABLE_UDP
 /**

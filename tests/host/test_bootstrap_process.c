@@ -2453,17 +2453,23 @@ static void test_passive_pull(void)
                 fixture_t f;
                 const esp8266_connection_handle_t link = passive_setup(&f, multi != 0u, rx, tx);
                 esp8266_transaction_id_t id = 99u;
-                assert(esp8266_pull_rx(&f.h, &link, 8u, &id) == ESP8266_ERROR_NO_DATA && id == 99u);
+                assert(esp8266_pull_rx(&f.h, &(const esp8266_pull_request_t){
+                    .connection = &link, .maximum = 8u
+                }, &id) == ESP8266_ERROR_NO_DATA && id == 99u);
                 passive_notice(&f, multi ? "+IPD,0,8\r\n" : "+IPD,8\r\n", rx, 8u);
                 assert(esp8266_disconnect(&f.h, &link, &id) == ESP8266_ERROR_BUSY);
                 socket_wire(&f, multi ? "AT+CIPRECVDATA=0,6\r\n" : "AT+CIPRECVDATA=6\r\n",
                             "+CIPRECVDATA:6,OK\r\n>X\r\nOK\r\n");
-                assert(esp8266_pull_rx(&f.h, &link, 8u, &id) == ESP8266_PENDING);
+                assert(esp8266_pull_rx(&f.h, &(const esp8266_pull_request_t){
+                    .connection = &link, .maximum = 8u
+                }, &id) == ESP8266_PENDING);
                 uint8_t data[16] = {0};
                 esp8266_buffer_t dest = {data, sizeof(data)};
                 size_t received = 99u;
                 for (size_t i = 0u; i < 160u && f.h.terminal.state == ESP8266_MAILBOX_RESERVED; ++i) {
-                    assert(esp8266_read(&f.h, &link, &dest, &received) == ESP8266_ERROR_BUSY);
+                    assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                        .connection = &link, .destination = &dest
+                    }, &received) == ESP8266_ERROR_BUSY);
                     assert(received == 99u && !f.links[0].buffered_rx_bytes);
                     assert(f.h.transaction.pull_written <= 6u);
                     const esp8266_status_t s = step(&f, rx, tx, 0u);
@@ -2472,16 +2478,22 @@ static void test_passive_pull(void)
                 esp8266_transaction_result_t r = socket_result(&f, rx, tx, id);
                 assert(r.status == ESP8266_OK && f.links[0].buffered_rx_bytes == 6u);
                 assert(f.links[0].firmware_pending_rx_bytes == 2u);
-                assert(esp8266_read(&f.h, &link, &dest, &received) == ESP8266_OK);
+                assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                    .connection = &link, .destination = &dest
+                }, &received) == ESP8266_OK);
                 assert(received == 6u && !memcmp(data, "OK\r\n>X", 6u));
                 socket_wire(&f, multi ? "AT+CIPRECVDATA=0,2\r\n" : "AT+CIPRECVDATA=2\r\n",
                             multi ? "+CIPRECVDATA:2,ZY\r\n0,CLOSED\r\nOK\r\n" :
                             "+CIPRECVDATA:2,ZY\r\nCLOSED\r\nOK\r\n");
-                assert(esp8266_pull_rx(&f.h, &link, 8u, &id) == ESP8266_PENDING);
+                assert(esp8266_pull_rx(&f.h, &(const esp8266_pull_request_t){
+                    .connection = &link, .maximum = 8u
+                }, &id) == ESP8266_PENDING);
                 r = socket_result(&f, rx, tx, id);
                 assert(r.status == ESP8266_OK && f.links[0].state == ESP8266_CONNECTION_CLOSED);
                 assert(!f.links[0].firmware_pending_rx_bytes && !f.links[0].pending_rx_valid);
-                assert(esp8266_read(&f.h, &link, &dest, &received) == ESP8266_OK);
+                assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                    .connection = &link, .destination = &dest
+                }, &received) == ESP8266_OK);
                 assert(received == 2u && !memcmp(data, "ZY", 2u));
             }
         }
@@ -2498,7 +2510,9 @@ static void test_passive_pull(void)
         passive_notice(&f, "+IPD,8\r\n", 4u, 8u);
         socket_wire(&f, "AT+CIPRECVDATA=6\r\n", replies[i]);
         esp8266_transaction_id_t id = 0u;
-        assert(esp8266_pull_rx(&f.h, &link, 8u, &id) == ESP8266_PENDING);
+        assert(esp8266_pull_rx(&f.h, &(const esp8266_pull_request_t){
+            .connection = &link, .maximum = 8u
+        }, &id) == ESP8266_PENDING);
         const esp8266_transaction_result_t r = socket_result(&f, 4u, 4u, id);
         if (i < 2u) {
             assert(r.status == ESP8266_OK && f.links[0].buffered_rx_bytes == (i ? 2u : 0u));
@@ -2573,7 +2587,9 @@ static void test_server_public_lifecycle(void)
             uint8_t bytes[3];
             esp8266_buffer_t dest = {bytes, sizeof(bytes)};
             size_t n = 0u;
-            assert(esp8266_read(&f.h, &connection, &dest, &n) == ESP8266_OK);
+            assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                .connection = &connection, .destination = &dest
+            }, &n) == ESP8266_OK);
             assert(n == 3u && !memcmp(bytes, "abc", n));
             const esp8266_send_request_t request = {
                 .connection = &connection,
@@ -2688,15 +2704,21 @@ static void test_server_shared_rx(void)
                     first = id;
                 } else if (i == 5u) {
                     size_t n = 99u;
-                    assert(esp8266_read(&f.h, &first, &dest, &n) == ESP8266_ERROR_CONNECTION_LOST && n == 99u);
+                    assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                        .connection = &first, .destination = &dest
+                    }, &n) == ESP8266_ERROR_CONNECTION_LOST && n == 99u);
                 }
                 if (old.generation) {
                     size_t n = 99u;
-                    assert(esp8266_read(&f.h, &old, &dest, &n) == ESP8266_ERROR_NO_DATA && n == 99u);
+                    assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                        .connection = &old, .destination = &dest
+                    }, &n) == ESP8266_ERROR_NO_DATA && n == 99u);
                 }
                 assert(esp8266_configure_rx(&f.h, &id, &f.initial_rx[0]) == ESP8266_ERROR_UNSUPPORTED);
                 size_t n = 0u;
-                assert(esp8266_read(&f.h, &id, &dest, &n) == ESP8266_OK);
+                assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                    .connection = &id, .destination = &dest
+                }, &n) == ESP8266_OK);
                 assert(n == 3u && !memcmp(bytes, "abc", 3u));
                 old = id;
             }
@@ -2707,7 +2729,9 @@ static void test_server_shared_rx(void)
             uint8_t burst[16];
             esp8266_buffer_t partial = {burst, 8u};
             size_t n = 0u;
-            assert(esp8266_read(&f.h, &live, &partial, &n) == ESP8266_OK);
+            assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                .connection = &live, .destination = &partial
+            }, &n) == ESP8266_OK);
             assert(n == 8u && !memcmp(burst, "abcdefgh", n));
 #if ESP8266_ENABLE_RX_RING_BUFFER
             shared_wire(&f, "+IPD,2,8:mnopqrst", rx);
@@ -2717,7 +2741,9 @@ static void test_server_shared_rx(void)
             const char *remaining = "ijklmnop";
 #endif
             partial.capacity = sizeof(burst);
-            assert(esp8266_read(&f.h, &live, &partial, &n) == ESP8266_OK);
+            assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                .connection = &live, .destination = &partial
+            }, &n) == ESP8266_OK);
             assert(n == strlen(remaining) && !memcmp(burst, remaining, n));
             const esp8266_send_request_t request = {
                 .connection = &live,
@@ -2818,7 +2844,9 @@ static void test_socket_lifecycle(void)
                 uint8_t out[3];
                 esp8266_buffer_t dest = {out, sizeof(out)};
                 size_t n = 0u;
-                assert(esp8266_read(&f.h, &first, &dest, &n) == ESP8266_OK);
+                assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                    .connection = &first, .destination = &dest
+                }, &n) == ESP8266_OK);
                 assert(n == sizeof(out) && !memcmp(out, "abc", n));
                 socket_wire(&f, open, connected);
                 assert(esp8266_connect(&f.h, &request, &id) == ESP8266_PENDING);

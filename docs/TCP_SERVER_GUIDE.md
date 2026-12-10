@@ -166,7 +166,9 @@ size_t received = 0u;
 if (esp8266_get_connection_at(driver, slot, &peer) == ESP8266_OK &&
     esp8266_get_connection(driver, &peer, &record) == ESP8266_OK &&
     record.role == ESP8266_ROLE_SERVER_ACCEPTED) {
-    esp8266_status_t status = esp8266_read(driver, &peer, &dest, &received);
+    esp8266_status_t status = esp8266_read(driver, &(const esp8266_read_request_t){
+        .connection = &peer, .destination = &dest
+    }, &received);
     /* Handle OK, NO_DATA and invalidated identity separately. */
     (void)status;
 }

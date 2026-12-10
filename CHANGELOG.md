@@ -4,6 +4,11 @@
 
 ### API migration (unreleased)
 
+- `esp8266_read` now accepts `(handle, read_request, received)` with
+  `esp8266_read_request_t` holding connection and destination pointers.
+  `esp8266_pull_rx` now accepts `(handle, pull_request, transaction_id)`
+  with `esp8266_pull_request_t` holding connection and maximum. Neither
+  request is retained; failure leaves the existing output unchanged.
 - `esp8266_send` and `esp8266_send_datagram` now accept `(handle, request,
   transaction_id)`. Set `request.connection` for stream and
   `request.send.connection` for UDP. The identity pointer is read at admission;

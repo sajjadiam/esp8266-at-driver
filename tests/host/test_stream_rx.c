@@ -153,9 +153,17 @@ static void test_mode(esp8266_rx_storage_mode_t mode)
                 size_t received = 123u;
                 esp8266_connection_handle_t stale = f.links[0].handle;
                 ++stale.generation;
-                assert(esp8266_read(&f.h, &stale, &dest, &received) == ESP8266_ERROR_CONNECTION_LOST);
+                assert(esp8266_read(&f.h, NULL, &received) == ESP8266_ERROR_INVALID_ARG);
+                assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                    .connection = &stale
+                }, &received) == ESP8266_ERROR_INVALID_ARG);
+                assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                    .connection = &stale, .destination = &dest
+                }, &received) == ESP8266_ERROR_CONNECTION_LOST);
                 assert(received == 123u && out[0] == 0u);
-                assert(esp8266_read(&f.h, &f.links[0].handle, &dest, &received) == ESP8266_OK);
+                assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                    .connection = &f.links[0].handle, .destination = &dest
+                }, &received) == ESP8266_OK);
                 assert(received == 4u && !memcmp(out, payload, received));
                 if (mode == ESP8266_RX_STORAGE_RING) {
                     header(&f, multi != 0u, "9:");
@@ -163,16 +171,22 @@ static void test_mode(esp8266_rx_storage_mode_t mode)
                     drain_wire(&f, budget);
                     assert(f.links[0].buffered_rx_bytes == 14u);
                     dest.capacity = sizeof(out);
-                    assert(esp8266_read(&f.h, &f.links[0].handle, &dest, &received) == ESP8266_OK);
+                    assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                        .connection = &f.links[0].handle, .destination = &dest
+                    }, &received) == ESP8266_OK);
                     assert(received == 14u && !memcmp(out, payload + 4u, 5u) &&
                            !memcmp(out + 5u, payload, 9u));
                 } else {
                     dest.capacity = sizeof(out);
-                    assert(esp8266_read(&f.h, &f.links[0].handle, &dest, &received) == ESP8266_OK);
+                    assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                        .connection = &f.links[0].handle, .destination = &dest
+                    }, &received) == ESP8266_OK);
                     assert(received == 5u && !memcmp(out, payload + 4u, 5u));
                 }
                 assert(!f.links[0].rx_read_offset && !f.links[0].rx_write_offset);
-                assert(esp8266_read(&f.h, &f.links[0].handle, &dest, &received) == ESP8266_ERROR_NO_DATA);
+                assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                    .connection = &f.links[0].handle, .destination = &dest
+                }, &received) == ESP8266_ERROR_NO_DATA);
                 header(&f, multi != 0u, "0:");
                 drain_wire(&f, budget);
                 assert(!f.links[0].buffered_rx_bytes && f.h.state == ESP8266_STATE_READY);

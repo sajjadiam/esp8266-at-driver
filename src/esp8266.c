@@ -8030,13 +8030,17 @@ static size_t esp8266_pull_offset(const esp8266_connection_t *c, size_t count)
         count - tail : c->rx_write_offset + count;
 }
 
-esp8266_status_t esp8266_pull_rx(esp8266_handle_t *h,
-    const esp8266_connection_handle_t *connection, uint32_t maximum,
-    esp8266_transaction_id_t *id)
+esp8266_status_t esp8266_pull_rx(
+    esp8266_handle_t *h,
+    const esp8266_pull_request_t *request,
+    esp8266_transaction_id_t *id
+)
 {
-    if (!h || !connection || !maximum || !id) {
+    if (!h || !request || !request->connection || !request->maximum || !id) {
         return ESP8266_ERROR_INVALID_ARG;
     }
+    const esp8266_connection_handle_t *connection = request->connection;
+    const uint32_t maximum = request->maximum;
     const esp8266_status_t access = esp8266_net_access(h);
     if (access != ESP8266_OK) {
         return access;
@@ -8192,14 +8196,17 @@ static esp8266_status_t esp8266_pull_payload(esp8266_handle_t *h,
 
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
 esp8266_status_t esp8266_read(
-    esp8266_handle_t *h, const esp8266_connection_handle_t *connection,
-    esp8266_buffer_t *destination, size_t *received
+    esp8266_handle_t *h,
+    const esp8266_read_request_t *request,
+    size_t *received
 )
 {
-    if (!h || !connection || !destination || !received ||
-        !destination->data || !destination->capacity) {
+    if (!h || !request || !request->connection || !request->destination ||
+        !received || !request->destination->data || !request->destination->capacity) {
         return ESP8266_ERROR_INVALID_ARG;
     }
+    const esp8266_connection_handle_t *connection = request->connection;
+    esp8266_buffer_t *destination = request->destination;
     if (h->state == ESP8266_STATE_UNINITIALIZED) {
         return ESP8266_ERROR_NOT_INITIALIZED;
     }

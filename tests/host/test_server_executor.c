@@ -388,7 +388,9 @@ static void test_hardware_echo_receipt(void)
             uint8_t bytes[16];
             esp8266_buffer_t dest = {bytes, sizeof(bytes)};
             size_t count = 0u;
-            assert(esp8266_read(&f.h, &first, &dest, &count) == ESP8266_OK && count == 3u);
+            assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                .connection = &first, .destination = &dest
+            }, &count) == ESP8266_OK && count == 3u);
             const esp8266_send_request_t request = {
                 .connection = &first,
                 .payload = {(const uint8_t *)"1234567890", 10u}, .tx_mode = ESP8266_TX_BORROWED
@@ -415,7 +417,9 @@ static void test_hardware_echo_receipt(void)
                 assert(f.links[4].handle.generation == first.generation);
             }
             if (i == 2u) {
-                assert(esp8266_read(&f.h, &first, &dest, &count) == ESP8266_OK);
+                assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+                    .connection = &first, .destination = &dest
+                }, &count) == ESP8266_OK);
                 assert(count == 7u && !memcmp(bytes, "+IPD:>\r", 7u));
             }
         }
@@ -432,13 +436,17 @@ static void test_partial_rx_send_admission(void)
     uint8_t bytes[16];
     esp8266_buffer_t dest = {bytes, sizeof(bytes)};
     size_t count = 0u;
-    assert(esp8266_read(&f.h, &peer, &dest, &count) == ESP8266_OK && count == 3u);
+    assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+        .connection = &peer, .destination = &dest
+    }, &count) == ESP8266_OK && count == 3u);
     f.incoming = "+IPD,4,10:1234567890";
     for (unsigned int i = 0u; i < 32u && f.links[4].buffered_rx_bytes == 0u; ++i) {
         step(&f, 1u, 4u);
     }
     assert(f.h.parser.state == ESP8266_PARSER_BINARY && f.h.parser.frame_remaining == 9u);
-    assert(esp8266_read(&f.h, &peer, &dest, &count) == ESP8266_OK);
+    assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+        .connection = &peer, .destination = &dest
+    }, &count) == ESP8266_OK);
     assert(count == 1u && bytes[0] == (uint8_t)'1');
     const esp8266_send_request_t request = {
         .connection = &peer,
@@ -452,7 +460,9 @@ static void test_partial_rx_send_admission(void)
     for (unsigned int i = 0u; i < 32u && f.h.parser.state != ESP8266_PARSER_TEXT; ++i) {
         step(&f, 1u, 4u);
     }
-    assert(esp8266_read(&f.h, &peer, &dest, &count) == ESP8266_OK);
+    assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+        .connection = &peer, .destination = &dest
+    }, &count) == ESP8266_OK);
     assert(count == 9u && !memcmp(bytes, "234567890", 9u));
     assert(esp8266_send(&f.h, &request, &id) == ESP8266_PENDING && id == next);
     assert(socket_result(&f, false).status == ESP8266_OK);
@@ -503,7 +513,9 @@ static void test_socket_operations(void)
     uint8_t bytes[4];
     esp8266_buffer_t dest = {bytes, sizeof(bytes)};
     size_t count = 0u;
-    assert(esp8266_read(&f.h, &first, &dest, &count) == ESP8266_OK);
+    assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+        .connection = &first, .destination = &dest
+    }, &count) == ESP8266_OK);
     assert(count == 3u && !memcmp(bytes, "abc", 3u));
     esp8266_send_request_t request = {
         .connection = &first,
@@ -536,7 +548,9 @@ static void test_socket_operations(void)
     assert(f.links[4].state == ESP8266_CONNECTION_CLOSED);
     assert(f.links[1].state == ESP8266_CONNECTION_CLOSED && f.h.network.table_valid);
     const esp8266_connection_handle_t second = f.links[1].handle;
-    assert(esp8266_read(&f.h, &second, &dest, &count) == ESP8266_OK);
+    assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+        .connection = &second, .destination = &dest
+    }, &count) == ESP8266_OK);
     assert(count == 2u && !memcmp(bytes, "uv", 2u));
     assert(esp8266_send(&f.h, &request, &id) == ESP8266_ERROR_CONNECTION_LOST);
 }
@@ -583,7 +597,9 @@ static void test_graceful_stop(void)
     uint8_t bytes[3];
     esp8266_buffer_t dest = {bytes, sizeof(bytes)};
     size_t count = 0u;
-    assert(esp8266_read(&f.h, &first, &dest, &count) == ESP8266_OK);
+    assert(esp8266_read(&f.h, &(const esp8266_read_request_t){
+        .connection = &first, .destination = &dest
+    }, &count) == ESP8266_OK);
     assert(count == 3u && !memcmp(bytes, "abc", 3u));
     retire(&f);
     assert(esp8266_server_execute_stop(&f.h, 500u) == ESP8266_ERROR_BUSY);
