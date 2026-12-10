@@ -833,6 +833,12 @@ typedef struct {
     esp8266_command_id_t id; /**< Logical command. */
     esp8266_at_command_type_t type; /**< Requested form. */
 } esp8266_command_request_t;
+
+/** @brief Command builder output; descriptors are borrowed for this call only. */
+typedef struct {
+    esp8266_buffer_t *destination; /**< Disjoint writable text buffer. */
+    size_t *written; /**< Text length, unchanged on failure. */
+} esp8266_command_output_t;
 /** @brief Terminal result; confirmed bytes do not imply peer application delivery. */
 typedef struct {
     uint32_t bytes_accepted; /**< Payload bytes accepted by UART backend. */
@@ -1820,16 +1826,15 @@ esp8266_status_t esp8266_recover(esp8266_handle_t *handle);
  *     the selected table contains readable NUL-terminated strings. No overlap checks are made.
  * @param[in] handle Initialized owner instance.
  * @param[in] request Logical ID, form and encoded parameters.
- * @param[in,out] destination Disjoint writable destination.
- * @param[out] written Text length without CR/LF; unchanged on failure.
+ * @param[in] output Writable destination and length pointers; neither retained.
+ *     The length excludes CR/LF and is unchanged on failure.
  * @return ESP8266_OK on completion, or an applicable error status.
  * @note Serialized owner only; never from an ISR or a driver callback.
  */
 esp8266_status_t esp8266_build_command(
     const esp8266_handle_t *handle,
     const esp8266_command_request_t *request,
-    esp8266_buffer_t *destination,
-    size_t *written
+    const esp8266_command_output_t *output
 );
 
 #if ESP8266_ENABLE_CUSTOM_AT

@@ -43,7 +43,10 @@ static inline esp8266_status_t esp8266_server_build(
         return ESP8266_ERROR_UNSUPPORTED;
     }
     esp8266_buffer_t dest = {text->data, sizeof(text->data)};
-    const esp8266_status_t status = esp8266_build_command(h, request, &dest, &text->length);
+    const esp8266_command_output_t output = {
+        .destination = &dest, .written = &text->length
+    };
+    const esp8266_status_t status = esp8266_build_command(h, request, &output);
     if (status != ESP8266_OK) {
         return status;
     }

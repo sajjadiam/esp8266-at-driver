@@ -1037,7 +1037,8 @@ static esp8266_transaction_id_t lifecycle_submit(fixture_t *f)
     esp8266_buffer_t dest = {text, sizeof(text)};
     const esp8266_command_request_t request = {.id = ESP8266_CMD_AT, .type = ESP8266_AT_EXECUTE};
     size_t written = 0u;
-    assert(esp8266_build_command(&f->h, &request, &dest, &written) == ESP8266_OK);
+    assert(esp8266_build_command(&f->h, &request,
+        &(const esp8266_command_output_t){.destination = &dest, .written = &written}) == ESP8266_OK);
     assert(written == 2u && !memcmp(text, "AT", 2u));
     const esp8266_command_t cmd = {.command = {text, written}};
     esp8266_transaction_id_t id = 0u;

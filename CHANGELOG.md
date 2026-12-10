@@ -4,6 +4,9 @@
 
 ### API migration (unreleased)
 
+- `esp8266_build_command` now accepts `(handle, request, output)`.
+  Set `esp8266_command_output_t.destination` and `.written`; neither
+  pointer is retained and both outputs remain unchanged on failure.
 - `esp8266_read` now accepts `(handle, read_request, received)` with
   `esp8266_read_request_t` holding connection and destination pointers.
   `esp8266_pull_rx` now accepts `(handle, pull_request, transaction_id)`

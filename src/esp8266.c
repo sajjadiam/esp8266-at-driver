@@ -1234,11 +1234,11 @@ static esp8266_command_table_t esp8266_build_table(const esp8266_handle_t *handl
 static esp8266_status_t esp8266_build_validate(
     const esp8266_handle_t *handle,
     const esp8266_command_request_t *request,
-    const esp8266_buffer_t *destination,
-    const size_t *written
+    const esp8266_command_output_t *output
 )
 {
-    if (!handle || !request || !destination || !written || !destination->data ||
+    if (!handle || !request || !output || !output->destination ||
+        !output->written || !output->destination->data ||
         (request->parameters.length != 0u && !request->parameters.data) ||
         (unsigned int)request->id >= (unsigned int)ESP8266_CMD_COUNT ||
         (unsigned int)request->type >= (unsigned int)ESP8266_AT_TYPE_COUNT) {
@@ -1379,10 +1379,10 @@ static void esp8266_build_copy(uint8_t *destination, const uint8_t *source, size
 static esp8266_status_t esp8266_build_text(
     const esp8266_handle_t *handle,
     const esp8266_command_request_t *request,
-    esp8266_buffer_t *destination,
-    size_t *written
+    const esp8266_command_output_t *output
 )
 {
+    const esp8266_buffer_t *destination = output->destination;
     const esp8266_command_rule_t *rule = esp8266_build_rule(handle, request);
     const esp8266_command_table_t table = esp8266_build_table(handle);
     if (!rule || !table.entries || (size_t)request->id >= table.count ||
@@ -1424,22 +1424,21 @@ static esp8266_status_t esp8266_build_text(
                        separator_length);
     esp8266_build_copy(destination->data + stem_length + separator_length,
                        request->parameters.data, request->parameters.length);
-    *written = stem_length + separator_length + request->parameters.length;
+    *output->written = stem_length + separator_length + request->parameters.length;
     return ESP8266_OK;
 }
 
 esp8266_status_t esp8266_build_command(
     const esp8266_handle_t *handle,
     const esp8266_command_request_t *request,
-    esp8266_buffer_t *destination,
-    size_t *written
+    const esp8266_command_output_t *output
 )
 {
-    const esp8266_status_t status = esp8266_build_validate(handle, request, destination, written);
+    const esp8266_status_t status = esp8266_build_validate(handle, request, output);
     if (status != ESP8266_OK) {
         return status;
     }
-    return esp8266_build_text(handle, request, destination, written);
+    return esp8266_build_text(handle, request, output);
 }
 
 /* =========================================================================

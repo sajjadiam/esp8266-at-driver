@@ -61,7 +61,8 @@ static void check(
     memcpy(before, handle, sizeof(*handle));
     esp8266_buffer_t dest = {data, capacity};
     size_t written = SIZE_MAX;
-    assert(esp8266_build_command(handle, request, &dest, &written) == ESP8266_OK);
+    assert(esp8266_build_command(handle, request,
+        &(const esp8266_command_output_t){.destination = &dest, .written = &written}) == ESP8266_OK);
     assert(written == strlen(expected));
     assert(memcmp(data, expected, written) == 0);
     for (size_t i = written; i < sizeof(data); ++i) {
@@ -85,7 +86,8 @@ static void reject(
     memcpy(before, handle, sizeof(*handle));
     esp8266_buffer_t dest = {data, capacity};
     size_t written = SIZE_MAX;
-    assert(esp8266_build_command(handle, request, &dest, &written) == expected);
+    assert(esp8266_build_command(handle, request,
+        &(const esp8266_command_output_t){.destination = &dest, .written = &written}) == expected);
     assert(written == SIZE_MAX);
     for (size_t i = 0u; i < sizeof(data); ++i) {
         assert(data[i] == UINT8_C(0xA5));
@@ -128,10 +130,16 @@ static void test_inputs(void)
     uint8_t byte = 0u;
     esp8266_buffer_t dest = {&byte, 1u};
     size_t written = 0u;
-    assert(esp8266_build_command(NULL, &req, &dest, &written) == ESP8266_ERROR_INVALID_ARG);
-    assert(esp8266_build_command(&handle, NULL, &dest, &written) == ESP8266_ERROR_INVALID_ARG);
-    assert(esp8266_build_command(&handle, &req, NULL, &written) == ESP8266_ERROR_INVALID_ARG);
-    assert(esp8266_build_command(&handle, &req, &dest, NULL) == ESP8266_ERROR_INVALID_ARG);
+    assert(esp8266_build_command(NULL, &req,
+        &(const esp8266_command_output_t){.destination = &dest, .written = &written}) == ESP8266_ERROR_INVALID_ARG);
+    assert(esp8266_build_command(&handle, NULL,
+        &(const esp8266_command_output_t){.destination = &dest, .written = &written}) == ESP8266_ERROR_INVALID_ARG);
+    assert(esp8266_build_command(&handle, &req,
+        &(const esp8266_command_output_t){.destination = NULL, .written = &written}) == ESP8266_ERROR_INVALID_ARG);
+    assert(esp8266_build_command(&handle, &req,
+        &(const esp8266_command_output_t){.destination = &dest, .written = NULL}) == ESP8266_ERROR_INVALID_ARG);
+    assert(esp8266_build_command(&handle, &req, NULL) == ESP8266_ERROR_INVALID_ARG);
+    assert(written == 0u);
     handle.state = ESP8266_STATE_UNINITIALIZED;
     reject(&handle, &req, 32u, ESP8266_ERROR_NOT_INITIALIZED);
     handle.state = ESP8266_STATE_PROBING;
@@ -441,8 +449,10 @@ static void test_compact_equivalence(void)
                 memset(b, 0xA5, sizeof(b));
                 esp8266_buffer_t da = {a, sizeof(a)}, db = {b, sizeof(b)};
                 size_t na = SIZE_MAX, nb = SIZE_MAX;
-                assert(esp8266_build_command(&dense, &req, &da, &na) ==
-                       esp8266_build_command(&compact, &req, &db, &nb));
+                assert(esp8266_build_command(&dense, &req,
+                    &(const esp8266_command_output_t){.destination = &da, .written = &na}) ==
+                       esp8266_build_command(&compact, &req,
+                           &(const esp8266_command_output_t){.destination = &db, .written = &nb}));
                 assert(na == nb && !memcmp(a, b, sizeof(a)));
             }
         }
