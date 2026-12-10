@@ -6031,23 +6031,6 @@ static bool esp8266_probe_due(const esp8266_handle_t *h, esp8266_time_t now,
                            phase != ESP8266_AT_PROBE_IDLE);
 }
 
-static esp8266_at_probe_result_t esp8266_probe_fail(
-    esp8266_handle_t *h,
-    esp8266_at_probe_result_t out,
-    esp8266_status_t status,
-    bool gmr
-)
-{
-    if (gmr) {
-        h->recovery.gmr_probe_phase = ESP8266_AT_PROBE_FAILED;
-        h->recovery.gmr.phase = ESP8266_GMR_FAILED;
-    } else {
-        h->recovery.at_probe_phase = ESP8266_AT_PROBE_FAILED;
-    }
-    out.status = status;
-    return out;
-}
-
 /* Strict bootstrap subset: no normal URC routing or profile-dependent tokens. */
 static esp8266_status_t esp8266_probe_line(
     esp8266_handle_t *h,
@@ -6160,13 +6143,15 @@ static esp8266_at_probe_result_t esp8266_bootstrap_probe_step(
     const size_t length = gmr ? sizeof(esp8266_probe_gmr) : sizeof(esp8266_probe_at);
     esp8266_time_t now = port->required.now_ms(port->context);
     if (esp8266_probe_due(h, now, *phase)) {
-        return esp8266_probe_fail(h, out, ESP8266_ERROR_TIMEOUT, gmr);
+        out.status = ESP8266_ERROR_TIMEOUT;
+        goto failed;
     }
     if (*phase == ESP8266_AT_PROBE_IDLE) {
         if (gmr) {
             const esp8266_status_t status = esp8266_gmr_begin(&r->gmr, &h->config.workspace.command);
             if (status != ESP8266_OK) {
-                return esp8266_probe_fail(h, out, status, gmr);
+                out.status = status;
+                goto failed;
             }
         }
         if (!gmr && esp8266_probe_start_owner(h)) {
@@ -6187,11 +6172,13 @@ static esp8266_at_probe_result_t esp8266_bootstrap_probe_step(
     out.rx_copied = rx.count;
     out.uart_faults = rx.faults;
     if (rx.status != ESP8266_OK && rx.status != ESP8266_ERROR_BUSY) {
-        return esp8266_probe_fail(h, out, rx.status, gmr);
+        out.status = rx.status;
+        goto failed;
     }
     now = port->required.now_ms(port->context);
     if (esp8266_probe_due(h, now, *phase)) {
-        return esp8266_probe_fail(h, out, ESP8266_ERROR_TIMEOUT, gmr);
+        out.status = ESP8266_ERROR_TIMEOUT;
+        goto failed;
     }
     if (rx.status == ESP8266_ERROR_BUSY) {
         out.status = ESP8266_ERROR_BUSY;
@@ -6203,11 +6190,13 @@ static esp8266_at_probe_result_t esp8266_bootstrap_probe_step(
         if (parsed == ESP8266_OK) {
             now = port->required.now_ms(port->context);
             if (esp8266_probe_due(h, now, *phase)) {
-                return esp8266_probe_fail(h, out, ESP8266_ERROR_TIMEOUT, gmr);
+                out.status = ESP8266_ERROR_TIMEOUT;
+                goto failed;
             }
             *phase = ESP8266_AT_PROBE_DONE;
         } else if (parsed != ESP8266_PENDING) {
-            return esp8266_probe_fail(h, out, parsed, gmr);
+            out.status = parsed;
+            goto failed;
         }
         /* Preserve any tail and require another clean observation before further TX. */
         out.status = parsed;
@@ -6226,17 +6215,28 @@ static esp8266_at_probe_result_t esp8266_bootstrap_probe_step(
     out.tx_accepted = tx.accepted;
     *offset = (uint8_t)(*offset + tx.accepted);
     if (tx.status != ESP8266_OK && tx.status != ESP8266_ERROR_BUSY) {
-        return esp8266_probe_fail(h, out, tx.status, gmr);
+        out.status = tx.status;
+        goto failed;
     }
     now = port->required.now_ms(port->context);
     if (esp8266_probe_due(h, now, *phase)) {
-        return esp8266_probe_fail(h, out, ESP8266_ERROR_TIMEOUT, gmr);
+        out.status = ESP8266_ERROR_TIMEOUT;
+        goto failed;
     }
     if (*offset == length) {
         r->physical_deadline_ms = (esp8266_time_t)(now + h->config.timeouts.command_ms);
         *phase = ESP8266_AT_PROBE_WAIT;
     }
     out.status = tx.status == ESP8266_ERROR_BUSY ? ESP8266_ERROR_BUSY : ESP8266_PENDING;
+    return out;
+
+failed:
+    /* Preserve this step's I/O accounting, and fail only the selected probe.
+     * Admission rejection above intentionally does not reach this epilogue. */
+    *phase = ESP8266_AT_PROBE_FAILED;
+    if (gmr) {
+        r->gmr.phase = ESP8266_GMR_FAILED;
+    }
     return out;
 }
 

@@ -179,6 +179,33 @@ span iteration to borrow descriptors instead of copying them, with
 additional exact/partial alias checks. Its footprint is not yet measured.
 Compare against 6d037ad to isolate that new change.
 
+### P2-01B measured workspace candidate (2026-12-10)
+
+Revision 9ad271d62293931dab05d367b351a3c91da8ba87 passed
+[Host CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48510418297)
+and [ARM CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48510418177).
+
+| Matched fixture | -Os GC+LTO Flash (B) | Delta vs 6d037ad (B) | Static RAM (B) |
+| --- | ---: | ---: | ---: |
+| softap_server | 36764 | -4 | 12296 |
+| softap_server_low_memory | 35992 | -4 | 4104 |
+| softap_server_shared_rx | 36952 | -4 | 4104 |
+| tcp_client | 32252 | -4 | 12128 |
+| full_switches | 50824 | -4 | 12776 |
+
+The low-memory non-LTO GCC send frame is again 192 B, as at baseline.
+The logged top-frame list no longer includes submit_prepare, but does
+not establish its exact new size. No larger stack or aggregate stack
+saving is inferred. Keep the simpler borrowed workspace descriptor
+iteration; the measured Flash gain is only four bytes.
+
+P2-01C removes the by-value probe failure helper and routes its eight
+failure exits through one local epilogue. All clock reads, TX/RX calls,
+phase checks, error precedence and I/O counts are preserved by design.
+Additional AT/GMR regressions assert counts and phase isolation.
+Measure against 9ad271d with identical compiler and fixture options;
+no Flash or stack saving for this change is claimed before measurement.
+
 ## Ordered board regression
 
 Preserve the previous bench identity and port evidence in the

@@ -240,8 +240,12 @@ static void test_guards(void)
     assert(f.written == 0u);
     arm(&f);
     enqueue_text(&f, "OK\r\n");
-    assert(step(&f, 64u, 8u, true).status == ESP8266_ERROR_PROTOCOL);
+    const esp8266_at_probe_result_t early = step(&f, 64u, 8u, true);
+    assert(early.status == ESP8266_ERROR_PROTOCOL && early.rx_copied == 4u);
+    assert(!early.rx_consumed && !early.tx_accepted && !early.uart_faults);
     assert(f.written == 4u && f.h.recovery.gmr.phase == ESP8266_GMR_FAILED);
+    assert(f.h.recovery.gmr_probe_phase == ESP8266_AT_PROBE_FAILED);
+    assert(f.h.recovery.at_probe_phase == ESP8266_AT_PROBE_DONE);
 
     setup(&f, 0u, 0u);
     arm(&f);
@@ -279,6 +283,9 @@ static void test_guards(void)
     const esp8266_at_probe_result_t tx = step(&f, 64u, 3u, true);
     assert(tx.status == ESP8266_ERROR_UART && tx.tx_accepted == 3u);
     assert(f.h.recovery.gmr_probe_offset == 3u && f.h.recovery.gmr.phase == ESP8266_GMR_FAILED);
+    assert(!tx.rx_copied && !tx.rx_consumed && !tx.uart_faults);
+    assert(f.h.recovery.gmr_probe_phase == ESP8266_AT_PROBE_FAILED);
+    assert(f.h.recovery.at_probe_phase == ESP8266_AT_PROBE_DONE);
 
     setup(&f, 0u, 0u);
     finish_at(&f, 64u, 4u);

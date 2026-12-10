@@ -289,7 +289,11 @@ static void test_deadlines_and_io(void)
     setup(&f, 0u, 0u);
     send_all(&f);
     f.rx_delay = 30u;
-    assert(step(&f, 64u, 4u).status == ESP8266_ERROR_TIMEOUT);
+    const esp8266_at_probe_result_t rx_late = step(&f, 64u, 4u);
+    assert(rx_late.status == ESP8266_ERROR_TIMEOUT && rx_late.rx_copied == 6u);
+    assert(!rx_late.rx_consumed && !rx_late.tx_accepted && !rx_late.uart_faults);
+    assert(f.h.recovery.at_probe_phase == ESP8266_AT_PROBE_FAILED);
+    assert(f.h.recovery.gmr_probe_phase == ESP8266_AT_PROBE_IDLE);
     setup(&f, 2u, 0u);
     f.h.recovery.deadline_ms = 5u;
     send_all(&f);
@@ -308,6 +312,9 @@ static void test_deadlines_and_io(void)
     const esp8266_at_probe_result_t tx_error = step(&f, 64u, 2u);
     assert(tx_error.status == ESP8266_ERROR_UART && tx_error.tx_accepted == 2u);
     assert(f.h.recovery.at_probe_offset == 2u && f.h.tx_quiescence_required);
+    assert(!tx_error.rx_copied && !tx_error.rx_consumed && !tx_error.uart_faults);
+    assert(f.h.recovery.at_probe_phase == ESP8266_AT_PROBE_FAILED);
+    assert(f.h.recovery.gmr_probe_phase == ESP8266_AT_PROBE_IDLE);
     setup(&f, 0u, 0u);
     arm(&f);
     f.invalid_tx = true;
