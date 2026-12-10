@@ -2649,15 +2649,15 @@ static void test_server_shared_rx(void)
             for (size_t i = 0u; i < 5u; ++i) {
                 assert(f.links[i].rx.buffer.data == f.socket_rx[0]);
             }
-            esp8266_server_start_request_t request = {
+            esp8266_server_start_request_t start_request = {
                 .config = {8080u, 2u, ESP8266_TRANSPORT_TCP},
                 .timeout_s = 60u, .overall_ms = 500u
             };
             esp8266_transaction_id_t parent = 99u;
-            assert(esp8266_server_start(&f.h, &request, &parent) ==
+            assert(esp8266_server_start(&f.h, &start_request, &parent) ==
                    ESP8266_ERROR_INVALID_CONFIG && parent == 99u);
-            request.config.max_connections = 1u;
-            assert(esp8266_server_start(&f.h, &request, &parent) == ESP8266_PENDING);
+            start_request.config.max_connections = 1u;
+            assert(esp8266_server_start(&f.h, &start_request, &parent) == ESP8266_PENDING);
             for (size_t j = 0u; j < 4u; ++j) {
                 socket_wire(&f, wires[j], replies[j]);
                 const esp8266_server_phase_t phase = f.h.network.server.phase;
