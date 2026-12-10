@@ -248,6 +248,11 @@ static void test_failures(void)
     assert(step(&f, 0u, 8u, 0u) == ESP8266_ERROR_DATA_LOSS);
     assert(f.h.state == ESP8266_STATE_FAULT && !f.written);
     assert(f.h.terminal.result.outcome == ESP8266_OUTCOME_UNKNOWN);
+    assert(f.h.fault.valid && f.h.fault.latched);
+    assert(f.h.fault.source == ESP8266_ERROR_SOURCE_UART &&
+           f.h.fault.status == ESP8266_ERROR_DATA_LOSS &&
+           f.h.fault.uart_faults == ESP8266_RX_OVERRUN);
+    assert(f.h.fault.session_id == 7u && f.h.fault.transaction_id == 1u);
     setup(&f, 0u);
     (void)submit(&f, 0u);
     f.now = f.h.transaction.phase_deadline_ms;
@@ -277,6 +282,8 @@ static void test_failures(void)
     }
     assert(f.h.state == ESP8266_STATE_FAULT && f.h.terminal.result.response_length == 0u);
     assert(f.h.terminal.result.status == ESP8266_ERROR_BUFFER_OVERFLOW);
+    assert(f.h.fault.source == ESP8266_ERROR_SOURCE_TRANSACTION &&
+           f.h.fault.status == ESP8266_ERROR_BUFFER_OVERFLOW && !f.h.fault.uart_faults);
 
     setup(&f, 0u);
     enqueue(&f, "+IPD,1:X");
@@ -288,6 +295,8 @@ static void test_failures(void)
     enqueue(&f, "OK\r\n");
     assert(step(&f, 32u, 8u, 0u) == ESP8266_ERROR_PROTOCOL);
     assert(!f.written && f.h.terminal.result.outcome == ESP8266_OUTCOME_UNKNOWN);
+    assert(f.h.fault.source == ESP8266_ERROR_SOURCE_TRANSACTION &&
+           f.h.fault.status == ESP8266_ERROR_PROTOCOL && !f.h.fault.uart_faults);
 }
 
 /* No header byte may be interpreted after the exact data prefix, regardless

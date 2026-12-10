@@ -206,6 +206,21 @@ Additional AT/GMR regressions assert counts and phase isolation.
 Measure against 9ad271d with identical compiler and fixture options;
 no Flash or stack saving for this change is claimed before measurement.
 
+### P2-01D READY fault convergence (2026-12-10)
+
+Seventeen error exits in ready_execute now share one local fault
+epilogue. Each retains the original status, source, clock observation
+and (for RX faults only) UART fault flags. The ready_fault validation
+and latch contracts remain unchanged; no deadline, parser or UART
+service guard is removed. Standard executor tests additionally check
+fault source, UART flags and transaction identity. Existing network,
+server and send regressions remain enabled.
+
+The preceding bootstrap candidate 7916876 passed host GCC and Clang;
+its matrix and ARM resource results were still pending when this
+candidate was prepared. Do not treat either candidate as a measured
+resource improvement until matched ARM results are available.
+
 ## Ordered board regression
 
 Preserve the previous bench identity and port evidence in the

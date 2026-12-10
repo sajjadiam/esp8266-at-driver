@@ -8553,11 +8553,13 @@ static esp8266_status_t esp8266_ready_execute(
 {
     const esp8266_port_t *port = h->port;
     esp8266_time_t now = port->required.now_ms(port->context);
+    esp8266_status_t status;
+    esp8266_error_source_t source;
+    uint32_t uart_faults = 0u;
     if (!h->synchronized || !h->profile || !h->session_id || h->fault.latched) {
-        return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                0u, ESP8266_ERROR_SYNC_LOST,
-                ESP8266_ERROR_SOURCE_TRANSACTION
-            }, now);
+        status = ESP8266_ERROR_SYNC_LOST;
+        source = ESP8266_ERROR_SOURCE_TRANSACTION;
+        goto failed;
     }
 #if ESP8266_ENABLE_TCP_SERVER
     if (h->network.server.executor_active && h->terminal.state == ESP8266_MAILBOX_EMPTY &&
@@ -8570,25 +8572,23 @@ static esp8266_status_t esp8266_ready_execute(
     work->rx_bytes = rx.count;
     now = port->required.now_ms(port->context);
     if (rx.status != ESP8266_OK && rx.status != ESP8266_ERROR_BUSY) {
-        return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                rx.faults, rx.status,
-                ESP8266_ERROR_SOURCE_UART
-            }, now);
+        uart_faults = rx.faults;
+        status = rx.status;
+        source = ESP8266_ERROR_SOURCE_UART;
+        goto failed;
     }
-    esp8266_status_t status = esp8266_parser_guard(&h->parser, now, false);
+    status = esp8266_parser_guard(&h->parser, now, false);
     if (status != ESP8266_OK) {
-        return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                0u, status,
-                ESP8266_ERROR_SOURCE_PARSER
-            }, now);
+        source = ESP8266_ERROR_SOURCE_PARSER;
+        goto failed;
     }
     status = esp8266_ready_stop(h, now);
     if (status != ESP8266_PENDING) {
-        return status == ESP8266_OK ? status :
-            esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                0u, status,
-                ESP8266_ERROR_SOURCE_TRANSACTION
-            }, now);
+        if (status == ESP8266_OK) {
+            return status;
+        }
+        source = ESP8266_ERROR_SOURCE_TRANSACTION;
+        goto failed;
     }
     if (rx.status == ESP8266_ERROR_BUSY) {
         return ESP8266_PENDING;
@@ -8606,10 +8606,9 @@ static esp8266_status_t esp8266_ready_execute(
             !target || h->transaction.network_conflict ||
             (target->state != ESP8266_CONNECTION_OPEN &&
              (!h->transaction.network_seen || h->transaction.pull_written != h->transaction.pull_actual))) {
-            return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                0u, ESP8266_ERROR_CONNECTION_LOST,
-                ESP8266_ERROR_SOURCE_NETWORK
-            }, now);
+            status = ESP8266_ERROR_CONNECTION_LOST;
+            source = ESP8266_ERROR_SOURCE_NETWORK;
+            goto failed;
         }
         input.recvdata = (esp8266_recvdata_grammar_t){
             .max_actual_length = h->transaction.pull_requested,
@@ -8621,10 +8620,9 @@ static esp8266_status_t esp8266_ready_execute(
 #endif
 #endif
     if (h->parser.state != ESP8266_PARSER_TEXT && !stream) {
-        return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                0u, ESP8266_ERROR_PROTOCOL,
-                ESP8266_ERROR_SOURCE_PARSER
-            }, now);
+        status = ESP8266_ERROR_PROTOCOL;
+        source = ESP8266_ERROR_SOURCE_PARSER;
+        goto failed;
     }
     size_t parsed = 0u;
     while (parsed < budget->max_rx_bytes &&
@@ -8651,18 +8649,17 @@ static esp8266_status_t esp8266_ready_execute(
 #else
             status = esp8266_stream_payload(h, &token);
 #endif
-            return status == ESP8266_PENDING ? status :
-                esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                0u, status,
-                ESP8266_ERROR_SOURCE_NETWORK
-            }, now);
+            if (status == ESP8266_PENDING) {
+                return status;
+            }
+            source = ESP8266_ERROR_SOURCE_NETWORK;
+            goto failed;
         }
 #endif
         if (token.status != ESP8266_OK || !token.consumed) {
-            return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                0u, token.status == ESP8266_OK ? ESP8266_ERROR_PARSER : token.status,
-                ESP8266_ERROR_SOURCE_PARSER
-            }, now);
+            status = token.status == ESP8266_OK ? ESP8266_ERROR_PARSER : token.status;
+            source = ESP8266_ERROR_SOURCE_PARSER;
+            goto failed;
         }
         parsed += token.consumed;
         /* Only the expected pull may authorize +CIPRECVDATA. */
@@ -8680,10 +8677,9 @@ static esp8266_status_t esp8266_ready_execute(
               h->config.workspace.line.data[3] != (uint8_t)'D') &&
               !recvdata_expected))) {
             now = port->required.now_ms(port->context);
-            return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                0u, ESP8266_ERROR_PROTOCOL,
-                ESP8266_ERROR_SOURCE_PARSER
-            }, now);
+            status = ESP8266_ERROR_PROTOCOL;
+            source = ESP8266_ERROR_SOURCE_PARSER;
+            goto failed;
         }
         if (token.kind == ESP8266_PARSE_MORE) {
             continue;
@@ -8699,10 +8695,8 @@ static esp8266_status_t esp8266_ready_execute(
                        )) {
             status = esp8266_parser_guard(&h->parser, now, false);
             if (status != ESP8266_OK) {
-                return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                0u, status,
-                ESP8266_ERROR_SOURCE_PARSER
-            }, now);
+                source = ESP8266_ERROR_SOURCE_PARSER;
+                goto failed;
             }
 #if ESP8266_ENABLE_TCP && ESP8266_ENABLE_PASSIVE_RX && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
             status = esp8266_pull_active(h) && token.kind == ESP8266_PARSE_FRAME_START ?
@@ -8710,20 +8704,20 @@ static esp8266_status_t esp8266_ready_execute(
 #else
             status = esp8266_stream_header(h, &token, now);
 #endif
-            return status == ESP8266_PENDING ? status :
-                esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                0u, status,
-                ESP8266_ERROR_SOURCE_NETWORK
-            }, now);
+            if (status == ESP8266_PENDING) {
+                return status;
+            }
+            source = ESP8266_ERROR_SOURCE_NETWORK;
+            goto failed;
         }
 #endif
         status = esp8266_ready_stop(h, now);
         if (status != ESP8266_PENDING) {
-            return status == ESP8266_OK ? status :
-                esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                0u, status,
-                ESP8266_ERROR_SOURCE_TRANSACTION
-            }, now);
+            if (status == ESP8266_OK) {
+                return status;
+            }
+            source = ESP8266_ERROR_SOURCE_TRANSACTION;
+            goto failed;
         }
         if (token.kind == ESP8266_PARSE_LINE) {
             status = esp8266_ready_line(h, &token.bytes, now);
@@ -8738,10 +8732,8 @@ static esp8266_status_t esp8266_ready_execute(
             status = ESP8266_ERROR_PROTOCOL;
         }
         if (status != ESP8266_OK && status != ESP8266_PENDING) {
-            return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                0u, status,
-                ESP8266_ERROR_SOURCE_TRANSACTION
-            }, now);
+            source = ESP8266_ERROR_SOURCE_TRANSACTION;
+            goto failed;
         }
         return status;
     }
@@ -8759,10 +8751,8 @@ static esp8266_status_t esp8266_ready_execute(
                 return ESP8266_PENDING;
             }
             if (status != ESP8266_OK) {
-                return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                0u, status,
-                ESP8266_ERROR_SOURCE_PORT
-            }, now);
+                source = ESP8266_ERROR_SOURCE_PORT;
+                goto failed;
             }
         }
 #if ESP8266_ENABLE_TCP_SERVER
@@ -8777,10 +8767,9 @@ static esp8266_status_t esp8266_ready_execute(
           h->transaction.network_observation == ESP8266_NET_OBS_CONNECT) ||
          h->transaction.network_observation == ESP8266_NET_OBS_CLOSE) &&
         (!h->network.table_valid || h->transaction.network_conflict)) {
-        return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                0u, ESP8266_ERROR_CONNECTION_LOST,
-                ESP8266_ERROR_SOURCE_NETWORK
-            }, now);
+        status = ESP8266_ERROR_CONNECTION_LOST;
+        source = ESP8266_ERROR_SOURCE_NETWORK;
+        goto failed;
     }
 #endif
     if (!budget->max_tx_bytes) {
@@ -8802,21 +8791,26 @@ static esp8266_status_t esp8266_ready_execute(
     now = port->required.now_ms(port->context);
     if (tx.status != ESP8266_OK && tx.status != ESP8266_PENDING &&
         tx.status != ESP8266_ERROR_BUSY && tx.status != ESP8266_ERROR_NO_DATA) {
-        return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                0u, tx.status,
-                tx.status == ESP8266_ERROR_UART ? ESP8266_ERROR_SOURCE_UART : ESP8266_ERROR_SOURCE_TRANSACTION
-            }, now);
+        status = tx.status;
+        source = tx.status == ESP8266_ERROR_UART ? ESP8266_ERROR_SOURCE_UART : ESP8266_ERROR_SOURCE_TRANSACTION;
+        goto failed;
     }
     /* A phase transition cannot hide the expiration of the old TX guard. */
     if (esp8266_pending_due(now, old_deadline, true)) {
         h->transaction.phase_deadline_ms = old_deadline;
     }
     status = esp8266_ready_stop(h, now);
-    return status == ESP8266_PENDING || status == ESP8266_OK ? status :
-        esp8266_ready_fault(h, &(esp8266_fault_observation_t){
-                0u, status,
-                ESP8266_ERROR_SOURCE_TRANSACTION
-            }, now);
+    if (status == ESP8266_PENDING || status == ESP8266_OK) {
+        return status;
+    }
+    source = ESP8266_ERROR_SOURCE_TRANSACTION;
+    goto failed;
+
+failed: {
+    /* Preserve the original observation time and first-fault provenance. */
+    esp8266_fault_observation_t observation = {uart_faults, status, source};
+    return esp8266_ready_fault(h, &observation, now);
+}
 }
 
 static esp8266_status_t esp8266_ready_process(
