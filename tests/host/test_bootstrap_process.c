@@ -1454,6 +1454,69 @@ static void wifi_dhcp_server_case(fixture_t *f, size_t rx, size_t tx)
     assert(f->h.wifi.ap_dhcp_known && !f->h.wifi.ap_dhcp_enabled && !f->h.wifi.ap_ipv4_known);
 }
 
+/* Exercise the exact largest encoded AP command and the hexadecimal PSK branch. */
+static void wifi_ap_credential_bounds(fixture_t *f, size_t rx, size_t tx)
+{
+    uint8_t ssid[32], password[64];
+    char expected[217];
+    memset(ssid, '\\', sizeof(ssid));
+    memset(password, '\\', sizeof(password));
+    esp8266_softap_config_t config = {
+        .ssid = {ssid, sizeof(ssid)}, .password = {password, sizeof(password)},
+        .auth_mode = ESP8266_AUTH_WPA2_PSK, .max_stations = 10u,
+        .channel = 11u, .hidden = true
+    };
+    esp8266_transaction_id_t id = 99u;
+    uint8_t snapshot[sizeof(*f)];
+    memcpy(snapshot, f, sizeof(*f));
+    assert(esp8266_wifi_configure_ap(&f->h, &config, &id) ==
+        ESP8266_ERROR_INVALID_ARG && id == 99u);
+    assert(!memcmp(snapshot, f, sizeof(*f)));
+
+    const size_t capacity = f->h.config.workspace.command.capacity;
+    for (size_t i = 0u; i < 2u; ++i) {
+        config.password.length = i ? sizeof(password) : sizeof(password) - 1u;
+        memset(password, i ? 'a' : '\\', sizeof(password));
+        size_t n = sizeof("AT+CWSAP=\"") - 1u;
+        memcpy(expected, "AT+CWSAP=\"", n);
+        memset(expected + n, '\\', 2u * sizeof(ssid));
+        n += 2u * sizeof(ssid);
+        memcpy(expected + n, "\",\"", 3u);
+        n += 3u;
+        const size_t encoded = i ? sizeof(password) : 2u * (sizeof(password) - 1u);
+        memset(expected + n, i ? 'a' : '\\', encoded);
+        n += encoded;
+        memcpy(expected + n, "\",11,3,10,1\r\n", sizeof("\",11,3,10,1\r\n"));
+        n += sizeof("\",11,3,10,1\r\n") - 1u;
+        assert(n == (i ? 154u : 216u));
+
+        wifi_wire(f, expected, "OK\r\n");
+        id = 99u;
+        f->h.config.workspace.command.capacity = n - 1u;
+        memcpy(snapshot, f, sizeof(*f));
+        assert(esp8266_wifi_configure_ap(&f->h, &config, &id) ==
+            ESP8266_ERROR_BUFFER_OVERFLOW && id == 99u);
+        assert(!memcmp(snapshot, f, sizeof(*f)));
+
+        f->h.config.workspace.command.capacity = n;
+        const unsigned int clocks = f->clock_calls;
+        const unsigned int writes = f->tx_calls;
+        const esp8266_transaction_id_t next = f->h.next_transaction_id;
+        assert(esp8266_wifi_configure_ap(&f->h, &config, &id) == ESP8266_PENDING);
+        assert(id == next && f->clock_calls == clocks + 1u && f->tx_calls == writes);
+        assert(f->h.transaction.command_length == n);
+        assert(!memcmp(f->identity, expected, n));
+        assert(esp8266_cancel(&f->h, id) == ESP8266_PENDING);
+        assert(wifi_result(f, rx, tx, id).outcome == ESP8266_OUTCOME_NOT_EXECUTED);
+        assert(f->tx_calls == writes);
+        for (size_t j = 0u; j < sizeof(f->identity); ++j) {
+            assert(!f->identity[j]);
+        }
+        f->h.config.workspace.command.capacity = capacity;
+    }
+    wifi_wire(f, "", "");
+}
+
 static void wifi_ap_case(fixture_t *f, size_t rx, size_t tx)
 {
     uint8_t password[] = "12345678";
@@ -1536,6 +1599,7 @@ static void wifi_ap_case(fixture_t *f, size_t rx, size_t tx)
     assert(esp8266_wifi_configure_ap(&f->h, &open, &id) == ESP8266_PENDING);
     assert(wifi_result(f, rx, tx, id).status == ESP8266_OK);
     assert(f->h.wifi.ap == ESP8266_AP_STATE_ACTIVE);
+    wifi_ap_credential_bounds(f, rx, tx);
 }
 #endif
 

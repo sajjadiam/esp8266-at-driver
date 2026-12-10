@@ -3013,8 +3013,9 @@ esp8266_status_t esp8266_wifi_configure_ap(
     if (h->state == ESP8266_STATE_UNINITIALIZED) {
         return ESP8266_ERROR_NOT_INITIALIZED;
     }
-    /* Worst-case escaped credentials, four decimal fields and NUL. */
-    uint8_t text[220];
+    /* A 64-byte PSK is hexadecimal, so at most 63 password bytes
+     * need escaping. Include four quotes, five commas, six digits and NUL. */
+    uint8_t text[sizeof("AT+CWSAP=") + 2u * 32u + 2u * 63u + 4u + 5u + 6u];
     size_t n = sizeof("AT+CWSAP=") - 1u;
     esp8266_build_copy(text, (const uint8_t *)"AT+CWSAP=", n);
     n += esp8266_wifi_quote(text + n, &config->ssid);
@@ -3035,11 +3036,11 @@ esp8266_status_t esp8266_wifi_configure_ap(
     text[n++] = ',';
     text[n++] = config->hidden ? '1' : '0';
     text[n] = 0u;
-    const esp8266_status_t status = esp8266_wifi_admit(h, (const char *)text,
-        &(const esp8266_wifi_admission_t){
-            .command = ESP8266_CMD_CWSAP, .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
-            .observation = ESP8266_WIFI_OBS_AP, .mode = ESP8266_WIFI_MODE_SOFTAP
-        }, id);
+    static const esp8266_wifi_admission_t request = {
+        .command = ESP8266_CMD_CWSAP, .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
+        .observation = ESP8266_WIFI_OBS_AP, .mode = ESP8266_WIFI_MODE_SOFTAP
+    };
+    const esp8266_status_t status = esp8266_wifi_admit(h, (const char *)text, &request, id);
     esp8266_wifi_erase(text, sizeof(text));
     return status;
 }
