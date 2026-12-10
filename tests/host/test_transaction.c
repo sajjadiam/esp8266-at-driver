@@ -170,6 +170,7 @@ static void test_response(void)
     assert(esp8266_transaction_command_step(&f.handle, NOW, 4u).status == ESP8266_OK);
     for (unsigned int k = 0u; k <= (unsigned int)ESP8266_RESPONSE_MALFORMED + 1u; ++k) {
         r.kind = (esp8266_response_kind_t)k;
+        r.error_code = k == ESP8266_RESPONSE_ERROR_CODE ? UINT32_C(0x01090000) : 0u;
         const esp8266_transaction_decision_t d = esp8266_transaction_response(&f.handle, &r, NOW);
         if (k == ESP8266_RESPONSE_OK) {
             assert(d.status == ESP8266_OK && d.outcome == ESP8266_OUTCOME_SUCCEEDED);
@@ -179,7 +180,7 @@ static void test_response(void)
             assert(d.outcome == ESP8266_OUTCOME_UNKNOWN);
             if (k == ESP8266_RESPONSE_READY || k == ESP8266_RESPONSE_RESTART) {
                 assert(d.status == ESP8266_ERROR_SYNC_LOST);
-            } else if (k == ESP8266_RESPONSE_INFORMATION ||
+            } else if (k == ESP8266_RESPONSE_INFORMATION || k == ESP8266_RESPONSE_ERROR_CODE ||
                 (k >= ESP8266_RESPONSE_WIFI_CONNECTED && k <= ESP8266_RESPONSE_CLOSED)) {
                 assert(d.status == ESP8266_PENDING);
             } else {

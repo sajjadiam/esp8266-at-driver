@@ -184,6 +184,61 @@ static void test_sequences(void)
     printf("PASS: %u READY command sequences\n", cases);
 }
 
+/* SYSLOG detail is evidence for one ERROR, not an ordinary response line.
+ * Exercise the standard command executor without relying on send primitives. */
+static void test_syslog_standard(void)
+{
+    static const char *const replies[] = {
+        "ERR CODE:0x01090000\r\nERROR\r\n",
+        "ERR CODE:0x01090000\r\nOK\r\n",
+        "ERR CODE:0x01090000\r\nERR CODE:0x01090000\r\nERROR\r\n",
+        "ERR CODE:0x01090000\r\n",
+        "ERROR\r\n"
+    };
+    for (size_t rx = 1u; rx <= 24u; ++rx) {
+        for (size_t i = 0u; i < sizeof(replies) / sizeof(replies[0]); ++i) {
+            fixture_t f;
+            setup(&f, UINT32_MAX - 2u);
+            f.respond = false;
+            const esp8266_transaction_id_t id = submit(&f, sizeof(f.response));
+            assert(step(&f, rx, 8u, 0u) == ESP8266_PENDING);
+            assert(f.written == 8u && f.h.transaction.state == ESP8266_TRANSACTION_WAIT_RESPONSE);
+            const esp8266_time_t deadline = f.h.transaction.phase_deadline_ms;
+            enqueue(&f, replies[i]);
+            for (unsigned int n = 0u; n < 128u &&
+                    f.h.terminal.state != ESP8266_MAILBOX_PENDING; ++n) {
+                const esp8266_status_t status = step(&f, rx, 8u, 0u);
+                assert(status == ESP8266_PENDING || status == ESP8266_OK ||
+                    status == ESP8266_ERROR_PROTOCOL);
+                if (f.h.terminal.state == ESP8266_MAILBOX_RESERVED &&
+                    f.h.transaction.firmware_error_code) {
+                    assert(f.h.transaction.phase_deadline_ms == deadline);
+                    if (i == 3u) {
+                        f.now = deadline;
+                    }
+                }
+            }
+            esp8266_transaction_result_t result;
+            assert(esp8266_take_result(&f.h, &result) == ESP8266_OK);
+            assert(result.transaction_id == id && result.session_id == 7u);
+            const bool failed = i == 0u || i == 4u;
+            assert(result.status == (failed ? ESP8266_ERROR_FIRMWARE :
+                (i == 3u ? ESP8266_ERROR_TIMEOUT : ESP8266_ERROR_PROTOCOL)));
+            assert(result.outcome == (failed ? ESP8266_OUTCOME_FAILED : ESP8266_OUTCOME_UNKNOWN));
+            assert(result.firmware_error_valid == (i == 0u));
+            assert(result.firmware_error_code == (i == 0u ? UINT32_C(0x01090000) : 0u));
+            assert(!result.response_length && f.written == 8u);
+            assert(!f.h.transaction.firmware_error_code);
+            assert(f.h.synchronized == failed);
+            if (failed) {
+                assert(step(&f, rx, 8u, 0u) == ESP8266_OK);
+                assert(submit(&f, 0u) == id + 1u);
+                assert(!f.h.transaction.firmware_error_code);
+            }
+        }
+    }
+}
+
 static void test_failures(void)
 {
     fixture_t f;
@@ -295,6 +350,7 @@ int main(void)
 {
 #if ESP8266_ENABLE_CUSTOM_AT
     test_sequences();
+    test_syslog_standard();
     test_failures();
     test_pending_result();
     test_header_partitions();
