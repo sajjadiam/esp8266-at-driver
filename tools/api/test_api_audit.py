@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from api_audit import HEADERS, SOURCES, findings, inventory
+from api_audit import HEADERS, SOURCES, callback_arity, findings, inventory
 
 HEADER = """#ifndef DEMO_H
 #define DEMO_H
@@ -58,6 +58,53 @@ class ApiAuditTest(unittest.TestCase):
         self.assertEqual(result["off"]["disabled_exports"], [])
         self.assertEqual(result["on"]["missing_definitions"], [])
         self.assertEqual(result["on"]["other_external_functions"], ["esp8266_internal"])
+
+    def test_parameter_limits_and_callback_exceptions(self) -> None:
+        header = self.root / "src/demo.h"
+        header.write_text(HEADER + """
+int esp8266_public_wide(int a, int b, int c, int d);
+static inline int esp8266_inline_wide(int a, int b, int c, int d, int e)
+{ return a + b + c + d + e; }
+typedef int (*esp8266_rx_callback_t)(int, int, int, int);
+typedef int (*esp8266_new_callback_t)(int, int, int, int);
+typedef struct {
+    int (*wide)(int, int, int, int);
+} esp8266_ops_t;
+""")
+        (self.root / "src/demo.c").write_text(SOURCE + """
+int esp8266_public_wide(int a, int b, int c, int d)
+{ return a + b + c + d; }
+static int esp8266_private_wide(int a, int b, int c, int d, int e)
+{ return a + b + c + d + e; }
+int esp8266_internal_user(void)
+{ return esp8266_private_wide(1, 2, 3, 4, 5); }
+#if FEATURE
+int esp8266_feature_wide(int a, int b, int c, int d, int e)
+{ return a + b + c + d + e; }
+#endif
+""")
+        off, on = self.measure(False), self.measure(True)
+        audit = on["parameter_audit"]
+        self.assertEqual(audit["callback_exceptions"], ["esp8266_rx_callback_t"])
+        violations = {item["name"]: item for item in audit["violations"]}
+        self.assertEqual(set(violations), {
+            "esp8266_public_wide", "esp8266_inline_wide",
+            "esp8266_private_wide", "esp8266_feature_wide",
+            "esp8266_new_callback_t", "wide",
+        })
+        self.assertEqual(violations["esp8266_public_wide"]["limit"], 3)
+        self.assertEqual(violations["esp8266_private_wide"]["limit"], 4)
+        self.assertNotIn("esp8266_feature_wide",
+                         {v["name"] for v in off["parameter_audit"]["violations"]})
+        self.assertEqual(findings({"on": on})["on"]["parameter_violations"],
+                         audit["violations"])
+
+    def test_callback_nested_type(self) -> None:
+        self.assertEqual(callback_arity("int (*)(int, void (*)(int, int))"), 2)
+        self.assertEqual(callback_arity("int (*)(void)"), 0)
+        self.assertIsNone(callback_arity("int (*)[4]"))
+        with self.assertRaises(ValueError):
+            callback_arity("int (*)(int, ...)")
 
     def test_missing_definition(self) -> None:
         (self.root / "src/demo.c").write_text(SOURCE.replace(

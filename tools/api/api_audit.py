@@ -33,6 +33,10 @@ MINIMAL = (
     "WIFI", "TCP", "CUSTOM_AT", "DEFAULT_COMMAND_TABLE", "PROFILE_ESP_AT_2_3",
 )
 PREFIX = "esp8266_"
+PUBLIC_PARAMETER_LIMIT = 3
+INTERNAL_PARAMETER_LIMIT = 4
+# Stable callback ABI: only these two existing four-argument typedefs.
+CALLBACK_LIMITS = {"esp8266_rx_callback_t": 4, "esp8266_tx_provider_t": 4}
 
 
 def run(root: Path, *args: str) -> str:
@@ -69,8 +73,129 @@ def configurations(root: Path) -> dict[str, list[str]]:
     }
 
 
+def callback_arity(signature: str) -> int | None:
+    """Count outer arguments in Clang's canonical C function-pointer type.
+
+    FieldDecl JSON has a canonical type spelling rather than parameter nodes.
+    Nested callback parameter types must count as one argument.
+    """
+    match = re.search(r"\(\s*\*[^()]*\)\s*\(", signature)
+    if not match:
+        return None
+    depth = 0
+    commas = 0
+    start = match.end()
+    for index in range(start, len(signature)):
+        char = signature[index]
+        if char in "([":
+            depth += 1
+        elif char in ")]":
+            if depth == 0:
+                if char != ")":
+                    raise ValueError(f"unbalanced callback type: {signature}")
+                args = signature[start:index].strip()
+                if not args or args == "..." or args.endswith(", ..."):
+                    raise ValueError(f"unprototyped/variadic callback: {signature}")
+                return 0 if args == "void" else commas + 1
+            depth -= 1
+        elif char == "," and depth == 0:
+            commas += 1
+    raise ValueError(f"unterminated callback type: {signature}")
+
+
+def parameter_records(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Inspect actual AST declarations, not source text or call expressions."""
+    records = []
+    for node in nodes:
+        kind, name = node.get("kind"), node.get("name", "")
+        if node.get("isImplicit"):
+            continue
+        if kind == "FunctionDecl" and name.startswith(PREFIX):
+            params = sum(child.get("kind") == "ParmVarDecl"
+                         for child in node.get("inner", []))
+            records.append({
+                "name": name, "kind": "function", "parameters": params,
+                "variadic": bool(node.get("variadic")),
+            })
+        elif kind == "TypedefDecl" and name.startswith(PREFIX):
+            arity = callback_arity(node.get("type", {}).get(
+                "desugaredQualType", node.get("type", {}).get("qualType", "")))
+            if arity is not None:
+                records.append({"name": name, "kind": "callback",
+                                "parameters": arity, "variadic": False})
+        elif kind == "RecordDecl":
+            # Include direct function-pointer members of anonymous structures.
+            for field in node.get("inner", []):
+                if field.get("kind") != "FieldDecl":
+                    continue
+                # A typedef alias has already been audited at its declaration.
+                info = field.get("type", {})
+                if info.get("typeAliasDeclId"):
+                    continue
+                arity = callback_arity(info.get("qualType", ""))
+                if arity is not None:
+                    records.append({"name": field.get("name", "<anonymous>"),
+                                    "kind": "callback_field",
+                                    "parameters": arity, "variadic": False})
+            records.extend(parameter_records([
+                child for child in node.get("inner", [])
+                if child.get("kind") == "RecordDecl"
+            ]))
+    return records
+
+
+def source_parameter_records(root: Path, cc: str, source: str,
+                             defs: list[str]) -> list[dict[str, Any]]:
+    # Filter by the project prefix to avoid dumping every function body from
+    # standard headers. Clang emits consecutive JSON objects in filter mode.
+    data = run(root, cc, *FLAGS, *defs, "-fsyntax-only",
+               "-Xclang", "-ast-dump=json",
+               "-Xclang", "-ast-dump-filter=esp8266_", source)
+    decoder = json.JSONDecoder()
+    records = []
+    index = 0
+    while index < len(data):
+        while index < len(data) and data[index].isspace():
+            index += 1
+        if index == len(data):
+            break
+        node, index = decoder.raw_decode(data, index)
+        records.extend(parameter_records([node]))
+    return records
+
+
+def parameter_findings(records: list[dict[str, Any]],
+                       public: set[str]) -> dict[str, Any]:
+    unique = {}
+    for record in records:
+        key = (record["kind"], record["name"], record["parameters"],
+               record["variadic"])
+        unique[key] = record
+    violations = []
+    counts: dict[str, int] = collections.Counter()
+    exceptions = set()
+    for key, record in sorted(unique.items()):
+        kind, name, arity, variadic = key
+        if kind == "function":
+            category = "public" if name in public else "internal"
+            limit = (PUBLIC_PARAMETER_LIMIT if name in public
+                     else INTERNAL_PARAMETER_LIMIT)
+        else:
+            category = "callback"
+            limit = (CALLBACK_LIMITS.get(name, PUBLIC_PARAMETER_LIMIT)
+                     if kind == "callback" else PUBLIC_PARAMETER_LIMIT)
+            if arity > PUBLIC_PARAMETER_LIMIT and arity <= limit:
+                exceptions.add(name)
+        counts[category] += 1
+        if arity > limit or variadic:
+            violations.append({**record, "category": category, "limit": limit})
+    return {"counts": dict(counts), "callback_exceptions": sorted(exceptions),
+            "violations": violations}
+
+
 def declarations(root: Path, cc: str, header: str,
-                 defs: list[str]) -> dict[str, str]:
+                 defs: list[str],
+                 records: list[dict[str, Any]] | None = None) -> dict[str, str]:
     """Use Clang AST rather than regex over C declarations.
 
     Includes transitively visible external functions; static helpers excluded.
@@ -81,6 +206,8 @@ def declarations(root: Path, cc: str, header: str,
                          "-Xclang", "-ast-dump=json", header))
     if ast.get("kind") != "TranslationUnitDecl":
         raise ValueError(f"unexpected AST root: {header}")
+    if records is not None:
+        records.extend(parameter_records(ast.get("inner", [])))
     names: dict[str, str] = {}
     for node in ast.get("inner", []):
         name = node.get("name", "")
@@ -114,8 +241,9 @@ def inventory(root: Path, cc: str, nm: str, defs: list[str], work: Path,
               sources: tuple[str, ...] = SOURCES) -> dict[str, Any]:
     visible: dict[str, dict[str, str]] = {}
     owners: dict[str, list[str]] = collections.defaultdict(list)
+    records: list[dict[str, Any]] = []
     for header in headers:
-        for name, signature in declarations(root, cc, header, defs).items():
+        for name, signature in declarations(root, cc, header, defs, records).items():
             visible.setdefault(name, {})[header] = signature
     # Force all public declarations into every implementation TU, including
     # implementations that accidentally omit their own public header. The
@@ -131,6 +259,7 @@ def inventory(root: Path, cc: str, nm: str, defs: list[str], work: Path,
         run(root, cc, *FLAGS, *defs, "-c", source, "-o", str(obj))
         run(root, cc, *FLAGS, *defs, "-I.", "-include", str(umbrella),
             "-fsyntax-only", source)
+        records.extend(source_parameter_records(root, cc, source, defs))
         objects.append(str(obj))
         for name in object_functions(root, nm, obj):
             owners[name].append(source)
@@ -151,7 +280,8 @@ def inventory(root: Path, cc: str, nm: str, defs: list[str], work: Path,
             "-o", str(work / "consumer"))
         link_status = "PASS"
     return {"defines": defs, "declarations": visible, "definitions": dict(owners),
-            "forced_header_check": "PASS", "consumer_link": link_status}
+            "forced_header_check": "PASS", "consumer_link": link_status,
+            "parameter_audit": parameter_findings(records, set(visible))}
 
 
 def findings(inventories: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -163,6 +293,7 @@ def findings(inventories: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]
         declared = set(row["declarations"])
         defined = set(row["definitions"])
         result[mode] = {
+            "parameter_violations": row["parameter_audit"]["violations"],
             "missing_definitions": sorted(declared - defined),
             "disabled_exports": sorted((public - declared) & defined),
             "duplicate_definitions": {
@@ -192,7 +323,8 @@ def main() -> int:
         issues = findings(inventories)
         passed = not any(
             row[key] for row in issues.values()
-            for key in ("missing_definitions", "disabled_exports", "duplicate_definitions")
+            for key in ("missing_definitions", "disabled_exports", "duplicate_definitions",
+                        "parameter_violations")
         )
         report = {
             "revision": run(root, "git", "rev-parse", "HEAD").strip(),

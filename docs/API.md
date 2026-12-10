@@ -2,6 +2,26 @@
 
 Status: historical architecture proposal approved on 2026-12-05. The current implemented headers (esp8266.h, esp8266_port.h and optional port headers) are authoritative. See [command coverage](COMMAND_COVERAGE.md) and the root README for current implementation boundaries. Signatures below are historical design proposals, not a current ABI reference.
 
+## Current parameter-count policy (unreleased)
+
+The API audit in tools/api/api_audit.py enforces a maximum of three
+parameters for public functions and four for internal functions (including
+static and inline helpers). Public callback typedefs and direct callback
+fields have a three-parameter limit, except for the existing
+esp8266_rx_callback_t and esp8266_tx_provider_t (four each). These are
+explicit compatibility exceptions, not permission for new wide callbacks.
+Group only semantically related inputs; do not retain temporary descriptors
+or add heap/global state to satisfy the limit. Report resource changes
+from actual compiler output rather than inferring savings from arity.
+
+The gate uses Clang AST parameter declarations and canonical callback type
+spellings, not source regex. It covers project-prefixed functions in the
+nine compiled library translation units and transitively included headers,
+with public declarations/callback fields from the API audit's public header
+set, across its 13 named feature configurations. It is not exhaustive over
+all possible preprocessor assignments or arbitrary unprefixed functions.
+The existing run_tests.sh API audit fails on parameter violations.
+
 ## Port contract (esp8266_port.h)
 
 Mandatory clock callback returns modulo-2^32 milliseconds, never stops or resets while initialized. All callbacks are bounded and non-blocking, invoked only by owner. Application configures peripherals. Core does not call ISR functions. Proposed mandatory operations:
