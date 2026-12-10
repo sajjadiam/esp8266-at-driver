@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### API migration (unreleased)
+
+- `esp8266_server_start` now accepts `(handle, request, transaction_id)`.
+  Move listener configuration, firmware idle timeout and parent deadline into
+  `esp8266_server_start_request_t`. No request pointer is retained. This is a
+  source/ABI-breaking change; rebuild all consumers. See the TCP server guide.
+
 ### Current engineering scope (ESP-03 through ESP-08)
 
 - Implemented cooperative transaction/process engine, qualified bootstrap,

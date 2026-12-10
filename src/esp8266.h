@@ -1600,6 +1600,13 @@ typedef struct {
     esp8266_transport_t transport; /**< Server transport. */
 } esp8266_server_config_t;
 
+/** @brief Complete listener setup request, consumed during admission. */
+typedef struct {
+    esp8266_server_config_t config; /**< Listener configuration. */
+    uint16_t timeout_s; /**< Firmware idle connection timeout, seconds. */
+    uint32_t overall_ms; /**< Non-renewable parent deadline, milliseconds. */
+} esp8266_server_start_request_t;
+
 /* Public API declarations. */
 #if ESP8266_ENABLE_TCP_SERVER
 /**
@@ -1612,15 +1619,18 @@ typedef struct {
  *     START and TIMEOUT through process; no UART transmission on admission.
  *     The overall deadline is non-renewable; timeout_s is the firmware
  *     idle-connection timeout in seconds (0..7200). No implicit recovery.
+ * @param[in,out] handle Initialized serialized owner.
+ * @param[in] request Complete start request; read only during admission, never retained.
  * @param[out] transaction_id Reserved parent ID, unchanged on rejection.
  * @return ESP8266_PENDING on admission, or an applicable error.
  * @pre Output storage is writable and disjoint from all driver storage.
  * @note Serialized owner only; never from an ISR or a driver callback.
  */
 esp8266_status_t esp8266_server_start(
-    esp8266_handle_t *handle, const esp8266_server_config_t *config,
-    uint16_t timeout_s, uint32_t overall_ms,
-    esp8266_transaction_id_t *transaction_id);
+    esp8266_handle_t *handle,
+    const esp8266_server_start_request_t *request,
+    esp8266_transaction_id_t *transaction_id
+);
 
 /**
  * @brief Admits graceful listener deletion without closing accepted sockets.

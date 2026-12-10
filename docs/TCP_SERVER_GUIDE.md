@@ -108,16 +108,23 @@ multi-link, active RX, CIPDINFO=0, empty table, exact ESP-AT 2.3 profile
 with TCP_SERVER and appropriate rules, and complete link storage.
 
 ```c
-const esp8266_server_config_t listener = {8080u, 2u, ESP8266_TRANSPORT_TCP};
+const esp8266_server_start_request_t listener = {
+    .config = {8080u, 2u, ESP8266_TRANSPORT_TCP},
+    .timeout_s = 60u,
+    .overall_ms = 5000u
+};
 esp8266_transaction_id_t parent = 0u;
 esp8266_status_t admitted =
-    esp8266_server_start(driver, &listener, 60u, 5000u, &parent);
+    esp8266_server_start(driver, &listener, &parent);
 ```
 
 Here 60 is the firmware idle connection timeout in seconds and 5000 is
 the non-renewable parent deadline in milliseconds. These are illustrative
 application choices. PENDING means admitted, not listening. The parent
 ID is valid only on admission. Process owns the four private children.
+The request object is read during admission, not retained. The unreleased
+five-argument server_start signature has been replaced by this three-argument
+form; update callers and rebuild all translation units. No compatibility wrapper.
 
 ## Owner service and results
 

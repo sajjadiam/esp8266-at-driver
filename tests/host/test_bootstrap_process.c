@@ -1990,7 +1990,10 @@ static void test_server_recovery_result(void)
         ESP8266_SERVER_QUERY, ESP8266_SERVER_LIMIT,
         ESP8266_SERVER_START, ESP8266_SERVER_TIMEOUT
     };
-    const esp8266_server_config_t config = {8080u, 2u, ESP8266_TRANSPORT_TCP};
+    const esp8266_server_start_request_t request = {
+        .config = {8080u, 2u, ESP8266_TRANSPORT_TCP},
+        .timeout_s = 60u, .overall_ms = 500u
+    };
     for (unsigned int wrap = 0u; wrap < 2u; ++wrap) {
         for (unsigned int stage = 0u; stage < 3u; ++stage) {
             fixture_t f;
@@ -1998,7 +2001,7 @@ static void test_server_recovery_result(void)
             const esp8266_session_id_t session = f.h.session_id;
             const esp8266_transaction_id_t first = f.h.next_transaction_id;
             esp8266_transaction_id_t parent = 0u;
-            assert(esp8266_server_start(&f.h, &config, 60u, 500u, &parent) == ESP8266_PENDING);
+            assert(esp8266_server_start(&f.h, &request, &parent) == ESP8266_PENDING);
             assert(parent == first);
             if (stage == 1u) {
                 f.net_wire = wires[0];
@@ -2044,7 +2047,7 @@ static void test_server_recovery_result(void)
             lifecycle_ready(&f, 4u, 4u);
             assert(f.h.session_id == session + 1u && f.h.fault.valid && !f.h.fault.latched);
             assert(!f.h.network.server.session_id && !f.h.network.table_valid);
-            assert(esp8266_server_start(&f.h, &config, 60u, 500u, &parent) == ESP8266_ERROR_BUSY);
+            assert(esp8266_server_start(&f.h, &request, &parent) == ESP8266_ERROR_BUSY);
             esp8266_server_result_t result;
             assert(esp8266_server_take_result(&f.h, &result) == ESP8266_OK);
             assert(result.session_id == session && result.parent_id == first &&
@@ -2524,7 +2527,10 @@ static void test_server_public_lifecycle(void)
         ESP8266_SERVER_QUERY, ESP8266_SERVER_LIMIT,
         ESP8266_SERVER_START, ESP8266_SERVER_TIMEOUT
     };
-    const esp8266_server_config_t config = {8080u, 2u, ESP8266_TRANSPORT_TCP};
+    const esp8266_server_start_request_t request = {
+        .config = {8080u, 2u, ESP8266_TRANSPORT_TCP},
+        .timeout_s = 60u, .overall_ms = 500u
+    };
     for (size_t rx = 1u; rx <= 4u; ++rx) {
         for (size_t tx = 1u; tx <= 4u; ++tx) {
             fixture_t f;
@@ -2542,7 +2548,7 @@ static void test_server_public_lifecycle(void)
                    ESP8266_ERROR_INVALID_CONFIG && id == 0u);
             assert(!memcmp(before, &f, sizeof(f)));
             f.h.config.timeouts.tx_ms = tx_ms;
-            assert(esp8266_server_start(&f.h, &config, 60u, 500u, &parent) == ESP8266_PENDING);
+            assert(esp8266_server_start(&f.h, &request, &parent) == ESP8266_PENDING);
             for (size_t j = 0u; j < 4u; ++j) {
                 socket_wire(&f, wires[j], replies[j]);
                 esp8266_server_phase_t phase;
@@ -2643,12 +2649,15 @@ static void test_server_shared_rx(void)
             for (size_t i = 0u; i < 5u; ++i) {
                 assert(f.links[i].rx.buffer.data == f.socket_rx[0]);
             }
-            esp8266_server_config_t config = {8080u, 2u, ESP8266_TRANSPORT_TCP};
+            esp8266_server_start_request_t request = {
+                .config = {8080u, 2u, ESP8266_TRANSPORT_TCP},
+                .timeout_s = 60u, .overall_ms = 500u
+            };
             esp8266_transaction_id_t parent = 99u;
-            assert(esp8266_server_start(&f.h, &config, 60u, 500u, &parent) ==
+            assert(esp8266_server_start(&f.h, &request, &parent) ==
                    ESP8266_ERROR_INVALID_CONFIG && parent == 99u);
-            config.max_connections = 1u;
-            assert(esp8266_server_start(&f.h, &config, 60u, 500u, &parent) == ESP8266_PENDING);
+            request.config.max_connections = 1u;
+            assert(esp8266_server_start(&f.h, &request, &parent) == ESP8266_PENDING);
             for (size_t j = 0u; j < 4u; ++j) {
                 socket_wire(&f, wires[j], replies[j]);
                 const esp8266_server_phase_t phase = f.h.network.server.phase;

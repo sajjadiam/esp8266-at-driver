@@ -2155,17 +2155,19 @@ static void esp8266_server_session_lost(esp8266_handle_t *h, esp8266_status_t st
 }
 
 esp8266_status_t esp8266_server_execute_start(
-    esp8266_handle_t *h, const esp8266_server_config_t *config,
-    uint16_t timeout_s, uint32_t overall_ms)
+    esp8266_handle_t *h,
+    const esp8266_server_start_request_t *request
+)
 {
-    if (!h || !config || !esp8266_server_interval_valid(overall_ms)) {
+    if (!h || !request || !esp8266_server_interval_valid(request->overall_ms)) {
         return ESP8266_ERROR_INVALID_ARG;
     }
     if (h->server_result.pending || h->network.server.executor_active) {
         return ESP8266_ERROR_BUSY;
     }
     esp8266_server_state_t next = {0};
-    esp8266_status_t status = esp8266_server_plan_stage(h, config, timeout_s, &next.plan);
+    esp8266_status_t status = esp8266_server_plan_stage(h, &request->config,
+        request->timeout_s, &next.plan);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -2188,10 +2190,10 @@ esp8266_status_t esp8266_server_execute_start(
     /* begin clears its target, so initialize the phase separately from the plan. */
     next.session_id = h->session_id;
     next.phase = ESP8266_SERVER_QUERY;
-    next.port = config->port;
-    next.max_connections = config->max_connections;
+    next.port = request->config.port;
+    next.max_connections = request->config.max_connections;
     next.started_ms = h->port->required.now_ms(h->port->context);
-    next.interval_ms = overall_ms;
+    next.interval_ms = request->overall_ms;
     next.executor_status = ESP8266_PENDING;
     next.executor_active = true;
     h->network.server = next;
@@ -2322,17 +2324,19 @@ static esp8266_status_t esp8266_server_public_access(const esp8266_handle_t *h)
 }
 
 esp8266_status_t esp8266_server_start(
-    esp8266_handle_t *h, const esp8266_server_config_t *config,
-    uint16_t timeout_s, uint32_t overall_ms, esp8266_transaction_id_t *id)
+    esp8266_handle_t *h,
+    const esp8266_server_start_request_t *request,
+    esp8266_transaction_id_t *id
+)
 {
-    if (!config || !id) {
+    if (!request || !id) {
         return ESP8266_ERROR_INVALID_ARG;
     }
     const esp8266_status_t access = esp8266_server_public_access(h);
     if (access != ESP8266_OK) {
         return access;
     }
-    const esp8266_status_t status = esp8266_server_execute_start(h, config, timeout_s, overall_ms);
+    const esp8266_status_t status = esp8266_server_execute_start(h, request);
     if (status == ESP8266_PENDING) {
         *id = h->server_result.parent_id;
     }
