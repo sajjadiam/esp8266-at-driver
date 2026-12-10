@@ -1,12 +1,15 @@
 # Hardware qualification handoff (P4-02)
 
-Status: optimization frozen on 2026-12-09; pre-release engineering
-candidate, not hardware-qualified. Core candidate:
-[9261ee34d175314ad2972d6a3d6ef17b07ae03dd](https://github.com/sajjadiam/esp8266-at-driver/commit/9261ee34d175314ad2972d6a3d6ef17b07ae03dd).
-P4-02 is documentation-only. Use an exact checkout and record its SHA.
-Do not start new optimization work or change the external Motor Driver
-repository as part of this freeze. Hardware evidence may identify
-specific defects requiring a later corrective change.
+Status (2026-12-10): pre-release engineering candidate, not
+hardware-qualified. The historical P4-02 freeze was followed by
+hardware-driven protocol corrections, API review and measured P2
+optimizations. Latest core candidate:
+[ad02ffe11dd1fadfd5aee21043d276e11342bb1f](https://github.com/sajjadiam/esp8266-at-driver/commit/ad02ffe11dd1fadfd5aee21043d276e11342bb1f).
+Its final resource acceptance and complete CI are still open at this
+handoff. Use an exact checkout and record its SHA; do not treat an
+older green workflow as qualification of a newer source. No further
+speculative optimization or external Motor Driver changes are planned
+before board evidence.
 
 ## Hardware follow-up: CIPSEND receipt (2026-12-09)
 
@@ -253,14 +256,68 @@ reset, all five wire spans and their zero tails, and parent identity.
 No static RAM reduction is expected from this change. Compare its
 actual stack and Flash against 070d624 once target CI completes.
 
+### P2-01D and P2-02A measured results (2026-12-10)
+
+READY convergence revision 070d624 passed
+[Host CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48527537555)
+and [ARM CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48527537495).
+Server staging revision 80474dc passed
+[Host CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48528515208)
+and [ARM CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48528515259).
+
+Matched Cortex-M0+ GCC -Os GC+LTO section totals:
+
+| Fixture | Baseline 6d037ad Flash (B) | READY 070d624 Flash (B) | Server 80474dc Flash (B) | Delta vs baseline (B) | Static RAM (B) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| softap_server | 36768 | 36400 | 36456 | -312 | 12296 |
+| softap_server_low_memory | 35996 | 35656 | 35712 | -284 | 4104 |
+| softap_server_shared_rx | 36956 | 36588 | 36644 | -312 | 4104 |
+| tcp_client | 32256 | 31800 | 31800 | -456 | 12128 |
+| full_switches | 50828 | 50716 | 50768 | -60 | 12776 |
+
+READY convergence costs 80 B in full_switches relative to 7916876,
+but saves 152-272 B in the other fixtures. Server staging costs 56 B
+in the three SoftAP fixtures and 52 B in full_switches; it does not
+change TCP-client Flash. Keep both: the target server benefits and the
+server start low-memory non-LTO GCC single frame falls 296 -> 256 B.
+Other logged frames include wifi_configure_ap 272 B and process 224 B.
+No static RAM reduction or application high-water saving is inferred.
+
+### P2-02B and final software gates
+
+The ad02ffe AP candidate uses a 215-byte local command buffer (220 B
+previously) and immutable admission metadata. The 64-byte hexadecimal
+PSK branch does not escape; the maximum wire command is 216 B including
+CRLF for 32 escaped SSID bytes and 63 escaped password bytes. Retain
+private staging until admission succeeds; no credential writes to
+live workspace on failure. New tests cover exact capacity, one-byte
+short capacity, 64-byte nonhex rejection, ownership and cancellation.
+
+Candidate [Host CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48532963135)
+and [ARM CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48532963113)
+are pending complete conclusions at this documentation update; GCC
+and Clang CTest jobs have passed. Do not retain the change as a measured
+optimization until the matched resource result is evaluated.
+
+The final host matrix archives direct-core stack-chain JSON for
+softap_server, softap_server_low_memory and full_switches. The Clang
+non-LTO graph counts tail calls conservatively, retains mutually
+exclusive branches and excludes runtime helper and callback frames.
+Report those unresolved edges separately; the graph is not a linked
+GCC/ARMCLANG or application stack bound. Check the API/feature audit,
+sanitizer tests and the ARM linked resource matrix on the exact final
+revision before board work. No firmware release or tag is authorized.
+
 ## Ordered board regression
 
 Preserve the previous bench identity and port evidence in the
 [README](../README.md#external-hardware-test-evidence--2026-12-08).
-The earlier ESP-01S/STM32G0B1 test reached qualified READY, SoftAP,
-DHCP and ICMP; listener setup completed but later entered a protocol
-fault before an accepted TCP connection. The root cause is unknown.
-Do not reflash or weaken the parser merely to bypass this fault.
+The 2026-12-08 listener fault is historical. The later 2026-12-09
+owner-reported phone connection, TCP accept/close/reconnect and
+10-byte RX passed on ab5e038; the echo fault on the receipt line
+remains the immediate physical regression priority. Windows DHCP/ARP
+is separately unresolved. Do not reflash or weaken parser guards to
+bypass either issue.
 
 1. Record exact driver SHA, compiler/options, all switch values,
    MCU clock, UART settings, buffer capacities, recovery policy,
@@ -284,10 +341,14 @@ Do not reflash or weaken the parser merely to bypass this fault.
    record, transcript and host network observations. Do not blindly
    replay UNKNOWN results or use the historical LISTENING phase as
    proof of current listener state.
-7. Once successful, exercise binary echo (including NUL/CR/LF),
-   fragmented/coalesced traffic, partial reads, SEND confirmation,
-   close/reconnect, stale identities, RX overflow and recovery.
-   Test arbitrary observed firmware-assigned link IDs, not just 0.
+7. First replay the previous 10-byte echo. Record CIPSEND, prompt,
+   all accepted TX bytes, optional Recv 10 bytes, SEND OK or error,
+   terminal outcome, and independently compare host-received bytes.
+   SEND OK alone does not establish remote delivery. Then exercise
+   binary echo (including NUL/CR/LF), fragmented/coalesced traffic,
+   partial reads, close/reconnect, stale identities, RX overflow and
+   recovery. Test arbitrary observed firmware-assigned link IDs,
+   not just 0.
 8. Repeat for B, specifically unread-old-data/second-open conflicts
    and safe recovery. Then run sustained traffic, measure maximum
    service gap, UART errors, RX high-water and stack high-water.

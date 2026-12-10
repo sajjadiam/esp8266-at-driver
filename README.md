@@ -5,13 +5,15 @@ caller-owned storage and an application-owned UART/timebase. Development
 is on main; this is a pre-release engineering baseline, not a hardware
 qualified release.
 
-**Optimization freeze (P4-02, 2026-12-09):** the agreed incremental
-optimization program is closed to further feature/size work. The core
-candidate is [9261ee3](https://github.com/sajjadiam/esp8266-at-driver/commit/9261ee34d175314ad2972d6a3d6ef17b07ae03dd).
-See [hardware handoff](docs/HARDWARE_HANDOFF.md) for configuration,
-measurement scope, exact candidate CI links and the ordered board test
-procedure. The SoftAP notification protocol fault has a source-level fix below;
-its hardware requalification remains open. This is not a released product.
+**Current qualification (2026-12-10):** the historical P4-02 freeze
+was followed by the hardware-reported CIPSEND receipt fault, protocol
+and API corrections, and the P2 resource review. The current core
+candidate is [ad02ffe](https://github.com/sajjadiam/esp8266-at-driver/commit/ad02ffe11dd1fadfd5aee21043d276e11342bb1f),
+pending complete candidate CI and final measured resource acceptance.
+See [hardware handoff](docs/HARDWARE_HANDOFF.md) for the current
+comparison baseline, exact CI links and ordered board test procedure.
+No additional feature work or speculative size refactor is planned
+before board regression. This is not a hardware-qualified release.
 
 ## Implemented scope
 
@@ -51,6 +53,13 @@ All translation units must share identical feature macro values, because
 public type layouts can vary. See [configuration header](src/esp8266_config.h).
 A compiled macro, firmware command stem or firmware capability alone does
 not prove a usable driver operation. Use independently qualified profiles.
+
+The host matrix also archives Clang Cortex-M0+ non-LTO direct-core
+stack-chain JSON for standard SoftAP, low-memory SoftAP and full
+switches. Each report records compiler, flags, static frames, direct
+call graph, selected roots and unresolved external/indirect calls.
+It is an inventory, not a firmware stack bound. See the
+[resource evidence and handoff](docs/HARDWARE_HANDOFF.md#resource-evidence).
 
 ## Integration
 

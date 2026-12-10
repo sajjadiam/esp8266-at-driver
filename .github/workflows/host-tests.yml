@@ -35,3 +35,17 @@ jobs:
         run: |
           sh -n run_tests.sh
           ./run_tests.sh
+      - name: Direct core stack-chain inventory
+        run: |
+          set -eu
+          out="$RUNNER_TEMP/esp8266-stack-chains"
+          mkdir -p "$out"
+          for preset in softap_server softap_server_low_memory full_switches; do
+            PYTHONDONTWRITEBYTECODE=1 python3 tools/resources/stack_chain_report.py --preset "$preset" > "$out/$preset.json"
+          done
+      - name: Publish stack-chain evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: cortex-m0plus-direct-stack-chains-${{ github.sha }}
+          path: ${{ runner.temp }}/esp8266-stack-chains/
+          if-no-files-found: error
