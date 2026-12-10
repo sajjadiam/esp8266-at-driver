@@ -9,11 +9,14 @@ qualified release.
 was followed by the hardware-reported CIPSEND receipt fault, protocol
 and API corrections, and the P2 resource review. The current core
 candidate is [ad02ffe](https://github.com/sajjadiam/esp8266-at-driver/commit/ad02ffe11dd1fadfd5aee21043d276e11342bb1f),
-pending complete candidate CI and final measured resource acceptance.
-See [hardware handoff](docs/HARDWARE_HANDOFF.md) for the current
-comparison baseline, exact CI links and ordered board test procedure.
-No additional feature work or speculative size refactor is planned
-before board regression. This is not a hardware-qualified release.
+accepted after successful candidate Host and ARM CI and matched
+resource measurements. The low-memory fixture saves 300 B linked
+Flash against 6d037ad with unchanged static RAM; the selected
+non-LTO Clang direct-core stack maximum falls from 708 to 660 B.
+See [hardware handoff](docs/HARDWARE_HANDOFF.md) for exact evidence,
+the remaining CI artifact checks and ordered board test procedure.
+Core optimization is frozen pending board regression. This is not
+a hardware-qualified release.
 
 ## Implemented scope
 

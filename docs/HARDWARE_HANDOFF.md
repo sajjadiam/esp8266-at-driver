@@ -5,11 +5,14 @@ hardware-qualified. The historical P4-02 freeze was followed by
 hardware-driven protocol corrections, API review and measured P2
 optimizations. Latest core candidate:
 [ad02ffe11dd1fadfd5aee21043d276e11342bb1f](https://github.com/sajjadiam/esp8266-at-driver/commit/ad02ffe11dd1fadfd5aee21043d276e11342bb1f).
-Its final resource acceptance and complete CI are still open at this
-handoff. Use an exact checkout and record its SHA; do not treat an
-older green workflow as qualification of a newer source. No further
-speculative optimization or external Motor Driver changes are planned
-before board evidence.
+The candidate passed its complete Host and ARM CI and is accepted
+for the core-source freeze. For the first board regression use this
+exact core checkout (or a later verified documentation/CI-only
+descendant with identical build inputs), and record the full SHA.
+The new three-preset stack-chain artifact workflow remains a
+separate evidence gate, not a hardware test. No further speculative
+optimization or external Motor Driver changes are planned before
+board evidence.
 
 ## Hardware follow-up: CIPSEND receipt (2026-12-09)
 
@@ -295,18 +298,58 @@ short capacity, 64-byte nonhex rejection, ownership and cancellation.
 
 Candidate [Host CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48532963135)
 and [ARM CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48532963113)
-are pending complete conclusions at this documentation update; GCC
-and Clang CTest jobs have passed. Do not retain the change as a measured
-optimization until the matched resource result is evaluated.
+completed successfully, including GCC, Clang and lifecycle/feature/API
+matrix jobs. ARM GCC 13.2.1, Cortex-M0+, -Os GC+LTO:
 
-The final host matrix archives direct-core stack-chain JSON for
-softap_server, softap_server_low_memory and full_switches. The Clang
-non-LTO graph counts tail calls conservatively, retains mutually
-exclusive branches and excludes runtime helper and callback frames.
-Report those unresolved edges separately; the graph is not a linked
-GCC/ARMCLANG or application stack bound. Check the API/feature audit,
-sanitizer tests and the ARM linked resource matrix on the exact final
-revision before board work. No firmware release or tag is authorized.
+| Fixture | Baseline 6d037ad Flash (B) | Candidate ad02ffe Flash (B) | Delta vs 80474dc (B) | Delta vs baseline (B) | Static RAM (B) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| softap_server | 36768 | 36440 | -16 | -328 | 12296 |
+| softap_server_low_memory | 35996 | 35696 | -16 | -300 | 4104 |
+| softap_server_shared_rx | 36956 | 36628 | -16 | -328 | 4104 |
+| tcp_client | 32256 | 31800 | 0 | -456 | 12128 |
+| full_switches | 50828 | 50748 | -20 | -80 | 12776 |
+
+The low-memory GCC -Os GC non-LTO wifi_configure_ap frame decreases
+272 -> 256 B; server_execute_start remains 256 B, bootstrap_probe_step
+120 B and process 224 B. No static RAM change in these fixtures.
+Accept P2-02B and freeze the core source at ad02ffe. The low-memory
+Flash reduction from this baseline is 0.83%; the earlier 10-15 KiB
+product goal remains unproven and the fixture is not a product build.
+
+### P2-03B direct-core stack evidence
+
+Extracted from the successful baseline, server and candidate Host
+matrix logs using the same Ubuntu Clang 21.1.8 Cortex-M0+ -Os
+non-LTO graph method and low-memory preset (30 selected API roots):
+
+| API root | 6d037ad (B) | 80474dc (B) | ad02ffe (B) |
+| --- | ---: | ---: | ---: |
+| wifi_configure_ap | 708 | 684 | 660 |
+| process | 560 | 552 | 552 |
+| server_start | 500 | 452 | 452 |
+| send | 484 | 460 | 460 |
+
+The largest selected root remains wifi_configure_ap, through
+wifi_admit -> submit_prepare -> net_form -> submit_rule_valid ->
+build_rule. Its graph sum falls 48 B (6.78%) versus baseline.
+The process root has 14 reachable indirect-call functions and
+three reachable external call targets. These are counts of distinct
+reported sites/functions or targets, not execution frequencies.
+
+The c8324f6 CI-only/documentation change adds persistent JSON
+artifacts for softap_server, softap_server_low_memory and
+full_switches. Its [Host CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48534358873)
+and [ARM CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48534359503)
+were still running at this update. Do not mark the new artifact
+workflow or the two other graph inventories verified before checking
+their actual results. The accepted ad02ffe source is unchanged.
+
+The Clang non-LTO graph charges tail calls conservatively, retains
+mutually exclusive branches and excludes runtime helper and callback
+frames. Report unresolved edges separately; it is not a linked
+GCC/ARMCLANG or application stack bound. Actual Keil MAP/AXF,
+stack high-water and board regression remain open. No firmware
+release or tag is authorized.
 
 ## Ordered board regression
 
