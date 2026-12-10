@@ -132,6 +132,29 @@ allocations: indirect calls, runtime helpers, ISR/exception stacking,
 application frames and different compiler/LTO behavior must be
 considered. Measure actual high-water under load and allow margin.
 
+### P2 resource baseline (2026-12-10)
+
+Revision 6d037ade1d4848eecc83e7eab7f72d31fed10398 includes the
+response fixes and API refactoring. [ARM resource CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48505899889)
+completed successfully. [Host CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48505899986)
+passed GCC, Clang and feature matrix including the parameter audit.
+
+| Fixture | -Os GC+LTO Flash (B) | Static RAM (B) |
+| --- | ---: | ---: |
+| softap_server | 36768 | 12296 |
+| softap_server_low_memory | 35996 | 4104 |
+| softap_server_shared_rx | 36956 | 4104 |
+| tcp_client | 32256 | 12128 |
+| full_switches | 50828 | 12776 |
+
+This is the P2 comparison baseline, not a Keil/Motor Driver product
+measurement. In the low-memory fixture with -Os GC (non-LTO), individual
+GCC stack frames include server_execute_start 296 B, wifi_configure_ap
+272 B, process 224 B and submit_prepare 120 B; these are not call-chain
+bounds. Preserve fixture roots, profile content and compiler settings
+for matched comparisons. No resource saving is claimed for a source
+refactor until target CI has measured it.
+
 ## Ordered board regression
 
 Preserve the previous bench identity and port evidence in the

@@ -1744,6 +1744,14 @@ static esp8266_status_t esp8266_submit_payload(
         ESP8266_OK : ESP8266_ERROR_BUFFER_OVERFLOW;
 }
 
+/* A typed sender validates payload before constructing the wire length.
+ * A raw caller supplies no geometry; prepare validates its payload itself.
+ * Both paths still qualify the final command and target before admission. */
+typedef struct {
+    uint32_t length;
+    bool datagram;
+} esp8266_send_geometry_t;
+
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
 /* Parse one unsigned decimal field, without wrap or implicit signed conversion. */
 static bool esp8266_submit_decimal(
@@ -1818,11 +1826,6 @@ static bool esp8266_submit_send_target(
 }
 
 /* Match the send rule, grammar, fixed length and live connection identity. */
-typedef struct {
-    uint32_t length;
-    bool datagram;
-} esp8266_send_geometry_t;
-
 static bool esp8266_submit_send_valid(
     const esp8266_handle_t *handle,
     const esp8266_command_t *command,
@@ -1962,43 +1965,43 @@ static esp8266_status_t esp8266_submit_prepare(
     const esp8266_handle_t *handle,
     const esp8266_command_t *command,
     esp8266_admission_t *next,
-    bool datagram
+    const esp8266_send_geometry_t *geometry
 )
 {
-    (void)datagram;
     esp8266_status_t status = esp8266_submit_text_valid(handle, &command->command);
     if (status != ESP8266_OK) {
         return status;
     }
-    uint32_t length;
-    status = esp8266_submit_payload(handle, command, &length);
-    if (status != ESP8266_OK) {
-        return status;
+    esp8266_send_geometry_t validated = {0};
+    if (!geometry) {
+        status = esp8266_submit_payload(handle, command, &validated.length);
+        if (status != ESP8266_OK) {
+            return status;
+        }
+        geometry = &validated;
     }
+    (void)geometry;
     if (!esp8266_submit_storage_valid(handle, command)) {
         return ESP8266_ERROR_INVALID_ARG;
     }
     if (command->completion == ESP8266_COMPLETION_OK_ERROR) {
 #if ESP8266_ENABLE_WIFI
         /* Only typed admission can assign this observation after rule validation. */
-        if (next->wifi_observation) {
-            next->command = *command;
-            return esp8266_submit_timeouts(handle, &next->command) ?
-                ESP8266_OK : ESP8266_ERROR_INVALID_ARG;
-        }
+        if (!next->wifi_observation)
 #endif
+        {
 #if ESP8266_ENABLE_NETWORK
-        next->network_observation = esp8266_net_form(handle, command);
-        if (!next->network_observation && !esp8266_submit_read_valid(handle, command)) {
+            next->network_observation = esp8266_net_form(handle, command);
+            if (!next->network_observation && !esp8266_submit_read_valid(handle, command)) {
 #else
-        if (!esp8266_submit_read_valid(handle, command)) {
+            if (!esp8266_submit_read_valid(handle, command)) {
 #endif
-            return ESP8266_ERROR_UNSUPPORTED;
+                return ESP8266_ERROR_UNSUPPORTED;
+            }
         }
     } else {
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
-        if (!esp8266_submit_send_valid(handle, command,
-                &(const esp8266_send_geometry_t){length, datagram}, &next->target)) {
+        if (!esp8266_submit_send_valid(handle, command, geometry, &next->target)) {
             return ESP8266_ERROR_UNSUPPORTED;
         }
 #else
@@ -2469,7 +2472,7 @@ esp8266_status_t esp8266_submit(
         return status;
     }
     esp8266_admission_t next = {0};
-    status = esp8266_submit_prepare(handle, command, &next, false);
+    status = esp8266_submit_prepare(handle, command, &next, NULL);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -2594,7 +2597,7 @@ static esp8266_status_t esp8266_wifi_admit(
     if (!stem || !esp8266_submit_rule_valid(h, &next.command, &rule, stem)) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
-    status = esp8266_submit_prepare(h, &next.command, &next, false);
+    status = esp8266_submit_prepare(h, &next.command, &next, NULL);
     return status == ESP8266_OK ? esp8266_submit_admit(h, &next, id) : status;
 }
 
@@ -3165,7 +3168,7 @@ static esp8266_status_t esp8266_scan_admit(
     esp8266_admission_t next = {
         .wifi_observation = prepare ? ESP8266_WIFI_OBS_SCAN_PREPARE : ESP8266_WIFI_OBS_SCAN
     };
-    status = esp8266_submit_prepare(h, cmd, &next, false);
+    status = esp8266_submit_prepare(h, cmd, &next, NULL);
     return status == ESP8266_OK ? esp8266_submit_admit(h, &next, id) : status;
 }
 
@@ -3622,7 +3625,7 @@ esp8266_status_t esp8266_qualify_network(
         return ESP8266_ERROR_UNSUPPORTED;
     }
     esp8266_admission_t next = {0};
-    status = esp8266_submit_prepare(h, &cmd, &next, false);
+    status = esp8266_submit_prepare(h, &cmd, &next, NULL);
     return status == ESP8266_OK ? esp8266_submit_admit(h, &next, id) : status;
 }
 
@@ -3783,8 +3786,8 @@ static esp8266_status_t esp8266_net_send(
         return status == ESP8266_ERROR_INVALID_STATE && esp8266_send_boundary_busy(h) ?
             ESP8266_ERROR_BUSY : status;
     }
-    uint32_t length;
-    status = esp8266_submit_payload(h, &cmd, &length);
+    esp8266_send_geometry_t geometry = {.datagram = datagram};
+    status = esp8266_submit_payload(h, &cmd, &geometry.length);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -3794,10 +3797,10 @@ static esp8266_status_t esp8266_net_send(
     } else if (h->network.mode != ESP8266_CONNECTION_MODE_SINGLE || connection->link_id) {
         return ESP8266_ERROR_INVALID_STATE;
     }
-    n += esp8266_net_decimal(text + n, length);
+    n += esp8266_net_decimal(text + n, geometry.length);
     cmd.command.length = n;
     esp8266_admission_t next = {0};
-    status = esp8266_submit_prepare(h, &cmd, &next, datagram);
+    status = esp8266_submit_prepare(h, &cmd, &next, &geometry);
     if (status != ESP8266_OK) {
         return status;
     }

@@ -533,6 +533,81 @@ static void test_syslog_executor(void)
     }
 }
 
+/* Reusing the typed payload geometry must preserve admission guards and
+ * rejection precedence. Raw commands still validate their own payload. */
+static void test_send_prepare_guards(void)
+{
+    for (unsigned int raw = 0u; raw <= (ESP8266_ENABLE_CUSTOM_AT ? 1u : 0u); ++raw) {
+        for (unsigned int i = 0u; i < (raw ? 7u : 6u); ++i) {
+            fixture_t f;
+            setup_admission(&f, ESP8266_TX_BORROWED, !raw);
+            assert(esp8266_cancel(&f.h, 1u) == ESP8266_PENDING);
+            esp8266_transaction_result_t result;
+            assert(esp8266_take_result(&f.h, &result) == ESP8266_OK);
+            esp8266_profile_t limited = profile;
+            esp8266_send_request_t request = {
+                .connection = &f.links[0].handle,
+                .payload = {f.borrowed, sizeof(payload)},
+                .tx_mode = ESP8266_TX_BORROWED
+            };
+            esp8266_status_t expected = ESP8266_ERROR_INVALID_ARG;
+            const char *wire = "AT+CIPSEND=1,7";
+            switch (i) {
+            case 0u:
+                request.payload = (esp8266_const_buffer_t){0};
+                break;
+            case 1u:
+                limited.limits.max_send_length = 6u;
+                f.h.profile = &limited;
+                expected = ESP8266_ERROR_BUFFER_OVERFLOW;
+                break;
+            case 2u:
+                request.payload.data = f.rx;
+                break;
+            case 3u:
+                f.h.config.workspace.command.capacity = 8u;
+                expected = ESP8266_ERROR_BUFFER_OVERFLOW;
+                break;
+            case 4u:
+                f.h.config.workspace.command.capacity = 8u;
+                request.payload = (esp8266_const_buffer_t){0};
+                expected = raw ? ESP8266_ERROR_BUFFER_OVERFLOW : ESP8266_ERROR_INVALID_ARG;
+                break;
+            case 5u:
+                request.options.tx_timeout_ms = UINT32_MAX;
+                break;
+            default:
+                wire = "AT+CIPSEND=1,6";
+                expected = ESP8266_ERROR_UNSUPPORTED;
+                break;
+            }
+            unsigned char before[sizeof(f)];
+            memcpy(before, &f, sizeof(f));
+            esp8266_transaction_id_t id = 99u;
+            esp8266_status_t status;
+#if ESP8266_ENABLE_CUSTOM_AT
+            if (raw) {
+                const esp8266_command_t command = {
+                    .command = {(const uint8_t *)wire, strlen(wire)},
+                    .payload = request.payload, .options = request.options,
+                    .effects = ESP8266_AT_EFFECT_NETWORK,
+                    .completion = ESP8266_COMPLETION_PROMPT_SEND,
+                    .tx_mode = request.tx_mode
+                };
+                status = esp8266_submit(&f.h, &command, &id);
+            } else
+#endif
+            {
+                (void)wire;
+                status = esp8266_send(&f.h, &request, &id);
+            }
+            assert(status == expected && id == 99u);
+            assert(!memcmp(before, &f, sizeof(f)));
+            assert(!f.calls && !f.providers);
+        }
+    }
+}
+
 static void test_rejections(void)
 {
     for (unsigned int i = 0u; i < 10u; ++i) {
@@ -663,6 +738,7 @@ int main(void)
     test_recv_unowned();
     test_send_admission_boundary();
     test_syslog_executor();
+    test_send_prepare_guards();
     test_rejections();
     test_target_resolution();
     test_payload_guards();
