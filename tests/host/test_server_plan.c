@@ -63,7 +63,10 @@ static void reject(const esp8266_handle_t *h, const esp8266_server_config_t *con
     uint8_t before[sizeof(plan)];
     memset(&plan, 0xA5, sizeof(plan));
     memcpy(before, &plan, sizeof(plan));
-    assert(esp8266_server_plan(h, config, timeout, &plan) == expected);
+    const esp8266_server_start_request_t request = {
+        .config = *config, .timeout_s = timeout, .overall_ms = 500u
+    };
+    assert(esp8266_server_plan(h, &request, &plan) == expected);
     assert(memcmp(before, &plan, sizeof(plan)) == 0);
 }
 
@@ -77,7 +80,10 @@ static void test_plan(void)
     memcpy(before, &h, sizeof(h));
     memcpy(records, slots, sizeof(slots));
     memset(work, 0xA5, sizeof(work));
-    assert(esp8266_server_plan(&h, &config, 7200u, &plan) == ESP8266_OK);
+    esp8266_server_start_request_t request = {
+        .config = config, .timeout_s = 7200u, .overall_ms = 500u
+    };
+    assert(esp8266_server_plan(&h, &request, &plan) == ESP8266_OK);
     check(&plan.query, "AT+CIPSERVER?");
     check(&plan.limit, "AT+CIPSERVERMAXCONN=2");
     check(&plan.start, "AT+CIPSERVER=1,65535");
@@ -88,7 +94,8 @@ static void test_plan(void)
     for (size_t i = 0u; i < sizeof(work); ++i) {
         assert(work[i] == UINT8_C(0xA5));
     }
-    assert(esp8266_server_plan(&h, &config, 0u, &plan) == ESP8266_OK);
+    request.timeout_s = 0u;
+    assert(esp8266_server_plan(&h, &request, &plan) == ESP8266_OK);
     check(&plan.timeout, "AT+CIPSTO=0");
     reject(&h, &config, 7201u, ESP8266_ERROR_INVALID_ARG);
     const esp8266_server_config_t bad = {0u, 1u, ESP8266_TRANSPORT_TCP};

@@ -125,6 +125,9 @@ ID is valid only on admission. Process owns the four private children.
 The request object is read during admission, not retained. The unreleased
 five-argument server_start signature has been replaced by this three-argument
 form; update callers and rebuild all translation units. No compatibility wrapper.
+The internal planner consumes the same request; its command builder reuses
+one transient command descriptor for all five planned wire forms. The
+parent deadline remains an executor admission concern, not a wire field.
 
 ## Owner service and results
 

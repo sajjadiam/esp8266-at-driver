@@ -26,22 +26,24 @@ static inline size_t esp8266_server_decimal(uint8_t *dst, uint16_t value)
 
 /* Reuse the profile-aware builder; an override must match canonical syntax. */
 static inline esp8266_status_t esp8266_server_build(
-    const esp8266_handle_t *h, esp8266_command_id_t id, bool query,
-    const char *stem, const uint8_t *parameters, size_t length,
-    esp8266_server_text_t *text)
+    const esp8266_handle_t *h,
+    const esp8266_command_request_t *request,
+    const char *stem,
+    esp8266_server_text_t *text
+)
 {
-    const esp8266_command_request_t request = {
-        .id = id, .type = query ? ESP8266_AT_QUERY : ESP8266_AT_SET,
-        .parameters = {parameters, length}
-    };
-    const esp8266_command_rule_t *rule = esp8266_profile_rule(h->profile, id, request.type);
+    const bool query = request->type == ESP8266_AT_QUERY;
+    const size_t length = request->parameters.length;
+    const uint8_t *parameters = request->parameters.data;
+    const esp8266_command_rule_t *rule = esp8266_profile_rule(h->profile,
+        request->id, request->type);
     if (!rule || rule->syntax != ESP8266_AT_SYNTAX_STANDARD ||
         rule->completion != ESP8266_COMPLETION_OK_ERROR ||
         rule->effects != (query ? ESP8266_AT_EFFECT_NONE : ESP8266_AT_EFFECT_NETWORK)) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
     esp8266_buffer_t dest = {text->data, sizeof(text->data)};
-    const esp8266_status_t status = esp8266_build_command(h, &request, &dest, &text->length);
+    const esp8266_status_t status = esp8266_build_command(h, request, &dest, &text->length);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -115,13 +117,16 @@ static inline bool esp8266_server_slot_ready(const esp8266_connection_t *c, uint
  * failure it may be partially written; never publish it before success.
  */
 static inline esp8266_status_t esp8266_server_plan_stage(
-    const esp8266_handle_t *h, const esp8266_server_config_t *config,
-    uint16_t timeout_s, esp8266_server_plan_t *plan)
+    const esp8266_handle_t *h,
+    const esp8266_server_start_request_t *request,
+    esp8266_server_plan_t *plan
+)
 {
-    if (!h || !config || !plan || !config->port || !config->max_connections ||
-        timeout_s > 7200u) {
+    if (!h || !request || !plan || !request->config.port ||
+        !request->config.max_connections || request->timeout_s > 7200u) {
         return ESP8266_ERROR_INVALID_ARG;
     }
+    const esp8266_server_config_t *config = &request->config;
     if (h->state == ESP8266_STATE_UNINITIALIZED) {
         return ESP8266_ERROR_NOT_INITIALIZED;
     }
@@ -171,49 +176,60 @@ static inline esp8266_status_t esp8266_server_plan_stage(
         }
     }
     uint8_t parameters[7];
-    esp8266_status_t status = esp8266_server_build(h, ESP8266_CMD_CIPSERVER, true,
-        "AT+CIPSERVER", NULL, 0u, &plan->query);
+    esp8266_command_request_t command = {
+        .id = ESP8266_CMD_CIPSERVER, .type = ESP8266_AT_QUERY
+    };
+    esp8266_status_t status = esp8266_server_build(h, &command,
+        "AT+CIPSERVER", &plan->query);
     if (status != ESP8266_OK) {
         return status;
     }
     size_t n = esp8266_server_decimal(parameters, config->max_connections);
-    status = esp8266_server_build(h, ESP8266_CMD_CIPSERVERMAXCONN, false,
-        "AT+CIPSERVERMAXCONN", parameters, n, &plan->limit);
+    command = (esp8266_command_request_t){
+        .id = ESP8266_CMD_CIPSERVERMAXCONN, .type = ESP8266_AT_SET,
+        .parameters = {parameters, n}
+    };
+    status = esp8266_server_build(h, &command, "AT+CIPSERVERMAXCONN", &plan->limit);
     if (status != ESP8266_OK) {
         return status;
     }
     parameters[0] = '1';
     parameters[1] = ',';
     n = 2u + esp8266_server_decimal(parameters + 2u, config->port);
-    status = esp8266_server_build(h, ESP8266_CMD_CIPSERVER, false,
-        "AT+CIPSERVER", parameters, n, &plan->start);
+    command.id = ESP8266_CMD_CIPSERVER;
+    command.parameters.length = n;
+    status = esp8266_server_build(h, &command, "AT+CIPSERVER", &plan->start);
     if (status != ESP8266_OK) {
         return status;
     }
-    n = esp8266_server_decimal(parameters, timeout_s);
-    status = esp8266_server_build(h, ESP8266_CMD_CIPSTO, false,
-        "AT+CIPSTO", parameters, n, &plan->timeout);
+    n = esp8266_server_decimal(parameters, request->timeout_s);
+    command.id = ESP8266_CMD_CIPSTO;
+    command.parameters.length = n;
+    status = esp8266_server_build(h, &command, "AT+CIPSTO", &plan->timeout);
     if (status != ESP8266_OK) {
         return status;
     }
     /* Stop accepting without implicitly destroying existing connections. */
     static const uint8_t stop[] = "0,0";
-    return esp8266_server_build(h, ESP8266_CMD_CIPSERVER, false,
-        "AT+CIPSERVER", stop, sizeof(stop) - 1u, &plan->stop);
+    command.id = ESP8266_CMD_CIPSERVER;
+    command.parameters = (esp8266_const_buffer_t){stop, sizeof(stop) - 1u};
+    return esp8266_server_build(h, &command, "AT+CIPSERVER", &plan->stop);
 }
 
 /* Standalone planner preserves the output on any failure. The executor
  * already owns private staging and does not need a second complete plan.
  */
 static inline esp8266_status_t esp8266_server_plan(
-    const esp8266_handle_t *h, const esp8266_server_config_t *config,
-    uint16_t timeout_s, esp8266_server_plan_t *plan)
+    const esp8266_handle_t *h,
+    const esp8266_server_start_request_t *request,
+    esp8266_server_plan_t *plan
+)
 {
     if (!plan) {
         return ESP8266_ERROR_INVALID_ARG;
     }
     esp8266_server_plan_t next = {0};
-    const esp8266_status_t status = esp8266_server_plan_stage(h, config, timeout_s, &next);
+    const esp8266_status_t status = esp8266_server_plan_stage(h, request, &next);
     if (status == ESP8266_OK) {
         *plan = next;
     }

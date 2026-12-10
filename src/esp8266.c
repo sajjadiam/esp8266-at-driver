@@ -2177,8 +2177,7 @@ esp8266_status_t esp8266_server_execute_start(
         return ESP8266_ERROR_BUSY;
     }
     esp8266_server_state_t next = {0};
-    esp8266_status_t status = esp8266_server_plan_stage(h, &request->config,
-        request->timeout_s, &next.plan);
+    esp8266_status_t status = esp8266_server_plan_stage(h, request, &next.plan);
     if (status != ESP8266_OK) {
         return status;
     }
