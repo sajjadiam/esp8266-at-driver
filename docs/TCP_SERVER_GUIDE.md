@@ -172,7 +172,22 @@ if (esp8266_get_connection_at(driver, slot, &peer) == ESP8266_OK &&
 }
 ```
 
-For send, retain borrowed payload storage until the matching normal
+For stream send, place the current connection identity in the request:
+
+```c
+const esp8266_send_request_t request = {
+    .connection = &peer,
+    .payload = {input, received},
+    .tx_mode = ESP8266_TX_BORROWED
+};
+esp8266_transaction_id_t sent;
+esp8266_status_t admitted = esp8266_send(driver, &request, &sent);
+```
+
+The three-argument send API consumes the request and its connection pointer
+during admission only. UDP uses the same identity field in send.connection.
+The payload ownership policy is unchanged. For send, retain borrowed payload
+storage until the matching normal
 terminal result, including after a fault. A typed send may return BUSY
 while process drains a partial text/IPD frame, retires supported TX or
 waits for the previous operation/result. No ID is allocated and no payload

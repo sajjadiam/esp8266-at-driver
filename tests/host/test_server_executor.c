@@ -390,10 +390,11 @@ static void test_hardware_echo_receipt(void)
             size_t count = 0u;
             assert(esp8266_read(&f.h, &first, &dest, &count) == ESP8266_OK && count == 3u);
             const esp8266_send_request_t request = {
+                .connection = &first,
                 .payload = {(const uint8_t *)"1234567890", 10u}, .tx_mode = ESP8266_TX_BORROWED
             };
             esp8266_transaction_id_t id;
-            assert(esp8266_send(&f.h, &first, &request, &id) == ESP8266_PENDING);
+            assert(esp8266_send(&f.h, &request, &id) == ESP8266_PENDING);
             const esp8266_budget_t budget = {rx, 4u, 1u, 0u};
             for (unsigned int n = 0u; n < 400u &&
                     f.h.terminal.state != ESP8266_MAILBOX_PENDING; ++n) {
@@ -440,11 +441,12 @@ static void test_partial_rx_send_admission(void)
     assert(esp8266_read(&f.h, &peer, &dest, &count) == ESP8266_OK);
     assert(count == 1u && bytes[0] == (uint8_t)'1');
     const esp8266_send_request_t request = {
+        .connection = &peer,
         .payload = {(const uint8_t *)"xyz", 3u}, .tx_mode = ESP8266_TX_BORROWED
     };
     esp8266_transaction_id_t id = 99u;
     const esp8266_transaction_id_t next = f.h.next_transaction_id;
-    assert(esp8266_send(&f.h, &peer, &request, &id) == ESP8266_ERROR_BUSY);
+    assert(esp8266_send(&f.h, &request, &id) == ESP8266_ERROR_BUSY);
     assert(id == 99u && f.h.next_transaction_id == next && f.phase == 4u);
     assert(f.h.terminal.state == ESP8266_MAILBOX_EMPTY && f.h.synchronized);
     for (unsigned int i = 0u; i < 32u && f.h.parser.state != ESP8266_PARSER_TEXT; ++i) {
@@ -452,7 +454,7 @@ static void test_partial_rx_send_admission(void)
     }
     assert(esp8266_read(&f.h, &peer, &dest, &count) == ESP8266_OK);
     assert(count == 9u && !memcmp(bytes, "234567890", 9u));
-    assert(esp8266_send(&f.h, &peer, &request, &id) == ESP8266_PENDING && id == next);
+    assert(esp8266_send(&f.h, &request, &id) == ESP8266_PENDING && id == next);
     assert(socket_result(&f, false).status == ESP8266_OK);
 }
 
@@ -474,10 +476,11 @@ static void test_server_full_report(void)
         f.ten_byte_send = true;
         f.send_reply = "\r\nRecv 10 bytes\r\nHave 2 Connections\r\nSEND OK\r\n";
         const esp8266_send_request_t request = {
+            .connection = &peer,
             .payload = {(const uint8_t *)"1234567890", 10u}, .tx_mode = ESP8266_TX_BORROWED
         };
         esp8266_transaction_id_t id;
-        assert(esp8266_send(&f.h, &peer, &request, &id) == ESP8266_PENDING);
+        assert(esp8266_send(&f.h, &request, &id) == ESP8266_PENDING);
         const esp8266_transaction_result_t result = socket_result(&f, false);
         assert(result.transaction_id == id && result.status == ESP8266_OK);
         assert(result.bytes_confirmed_valid && result.bytes_confirmed == 10u);
@@ -502,13 +505,16 @@ static void test_socket_operations(void)
     size_t count = 0u;
     assert(esp8266_read(&f.h, &first, &dest, &count) == ESP8266_OK);
     assert(count == 3u && !memcmp(bytes, "abc", 3u));
-    const esp8266_send_request_t request = {
+    esp8266_send_request_t request = {
+        .connection = &first,
         .payload = {(const uint8_t *)"xyz", 3u}, .tx_mode = ESP8266_TX_BORROWED
     };
     esp8266_transaction_id_t id = 99u;
     esp8266_connection_handle_t stale = first;
     ++stale.generation;
-    assert(esp8266_send(&f.h, &stale, &request, &id) == ESP8266_ERROR_CONNECTION_LOST);
+    request.connection = &stale;
+    assert(esp8266_send(&f.h, &request, &id) == ESP8266_ERROR_CONNECTION_LOST);
+    request.connection = &first;
     assert(id == 99u);
     assert(esp8266_disconnect(&f.h, &stale, &id) == ESP8266_ERROR_CONNECTION_LOST);
     assert(id == 99u);
@@ -518,7 +524,7 @@ static void test_socket_operations(void)
 #endif
     assert(esp8266_qualify_network(&f.h, ESP8266_NETWORK_PROBE_MUX, &id) == ESP8266_ERROR_BUSY);
     assert(id == 99u);
-    assert(esp8266_send(&f.h, &first, &request, &id) == ESP8266_PENDING && id == 6u);
+    assert(esp8266_send(&f.h, &request, &id) == ESP8266_PENDING && id == 6u);
     esp8266_transaction_result_t result = socket_result(&f, false);
     assert(result.status == ESP8266_OK && result.transaction_id == id);
     assert(result.bytes_confirmed_valid && result.bytes_confirmed == 3u);
@@ -532,7 +538,7 @@ static void test_socket_operations(void)
     const esp8266_connection_handle_t second = f.links[1].handle;
     assert(esp8266_read(&f.h, &second, &dest, &count) == ESP8266_OK);
     assert(count == 2u && !memcmp(bytes, "uv", 2u));
-    assert(esp8266_send(&f.h, &first, &request, &id) == ESP8266_ERROR_CONNECTION_LOST);
+    assert(esp8266_send(&f.h, &request, &id) == ESP8266_ERROR_CONNECTION_LOST);
 }
 
 static void test_close_reuse_conflict(void)
@@ -541,10 +547,11 @@ static void test_close_reuse_conflict(void)
     setup_listener(&f);
     const esp8266_connection_handle_t first = f.links[4].handle;
     const esp8266_send_request_t request = {
+        .connection = &first,
         .payload = {(const uint8_t *)"xyz", 3u}, .tx_mode = ESP8266_TX_BORROWED
     };
     esp8266_transaction_id_t id;
-    assert(esp8266_send(&f.h, &first, &request, &id) == ESP8266_PENDING);
+    assert(esp8266_send(&f.h, &request, &id) == ESP8266_PENDING);
     assert(socket_result(&f, false).status == ESP8266_OK);
     retire(&f);
     f.reuse_during_close = true;

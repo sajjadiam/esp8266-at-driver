@@ -4,6 +4,10 @@
 
 ### API migration (unreleased)
 
+- `esp8266_send` and `esp8266_send_datagram` now accept `(handle, request,
+  transaction_id)`. Set `request.connection` for stream and
+  `request.send.connection` for UDP. The identity pointer is read at admission;
+  payload/provider lifetime remains governed by TX mode. Rebuild consumers.
 - `esp8266_server_start` now accepts `(handle, request, transaction_id)`.
   Move listener configuration, firmware idle timeout and parent deadline into
   `esp8266_server_start_request_t`. No request pointer is retained. This is a

@@ -2111,7 +2111,8 @@ static void udp_send_case(fixture_t *f, const esp8266_connection_handle_t *conne
 {
     uint8_t payload[] = "abc";
     esp8266_datagram_send_t request = {
-        .send = {.payload = {payload, sizeof(payload) - 1u}, .tx_mode = mode}
+        .send = {.connection = connection, .payload = {payload, sizeof(payload) - 1u},
+                 .tx_mode = mode}
     };
 #if ESP8266_ENABLE_TX_STREAM
     if (mode == ESP8266_TX_STREAM) {
@@ -2122,15 +2123,15 @@ static void udp_send_case(fixture_t *f, const esp8266_connection_handle_t *conne
 #endif
     esp8266_transaction_id_t id = 99u;
     request.remote_valid = true;
-    assert(esp8266_send_datagram(&f->h, connection, &request, &id) ==
+    assert(esp8266_send_datagram(&f->h, &request, &id) ==
         ESP8266_ERROR_UNSUPPORTED && id == 99u);
     request.remote_valid = false;
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
-    assert(esp8266_send(&f->h, connection, &request.send, &id) ==
+    assert(esp8266_send(&f->h, &request.send, &id) ==
         ESP8266_ERROR_UNSUPPORTED && id == 99u);
 #endif
     socket_wire(f, multi ? "AT+CIPSEND=0,3\r\n" : "AT+CIPSEND=3\r\n", "OK\r\n>");
-    assert(esp8266_send_datagram(&f->h, connection, &request, &id) == ESP8266_PENDING);
+    assert(esp8266_send_datagram(&f->h, &request, &id) == ESP8266_PENDING);
     if (mode == ESP8266_TX_COPY) {
         memset(payload, 'z', sizeof(payload) - 1u);
     }
@@ -2205,32 +2206,35 @@ static void test_udp_send_failures(void)
         {ESP8266_ERROR_CONNECTION_LOST, ESP8266_OUTCOME_UNKNOWN, 0u, false},
         {ESP8266_ERROR_PROTOCOL, ESP8266_OUTCOME_UNKNOWN, 0u, false}
     };
-    const esp8266_datagram_send_t request = {
-        .send = {.payload = {(const uint8_t *)"abc", 3u}}
-    };
     for (unsigned int multi = 0u; multi < 2u; ++multi) {
         for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
             fixture_t f;
             esp8266_connection_handle_t connection;
             udp_failure_setup(&f, multi != 0u, multi ? UINT32_MAX - 100u : 7u, &connection);
+            const esp8266_datagram_send_t request = {
+                .send = {.connection = &connection, .payload = {(const uint8_t *)"abc", 3u}}
+            };
             const char *wire = multi ? "AT+CIPSEND=0,3\r\n" : "AT+CIPSEND=3\r\n";
             esp8266_transaction_id_t id = 99u;
             const uint32_t caps = f.h.firmware_caps.known;
             f.h.firmware_caps.known &= ~ESP8266_FW_UDP_DATAGRAM;
-            assert(esp8266_send_datagram(&f.h, &connection, &request, &id) ==
+            assert(esp8266_send_datagram(&f.h, &request, &id) ==
                 ESP8266_ERROR_UNSUPPORTED && id == 99u);
             f.h.firmware_caps.known = caps;
             esp8266_datagram_send_t invalid = {0};
-            assert(esp8266_send_datagram(&f.h, &connection, &invalid, &id) ==
+            assert(esp8266_send_datagram(&f.h, &invalid, &id) ==
+                ESP8266_ERROR_INVALID_ARG && id == 99u);
+            invalid.send.connection = &connection;
+            assert(esp8266_send_datagram(&f.h, &invalid, &id) ==
                 ESP8266_ERROR_INVALID_ARG && id == 99u);
             invalid.send.payload = (esp8266_const_buffer_t){(const uint8_t *)"123456789", 9u};
-            assert(esp8266_send_datagram(&f.h, &connection, &invalid, &id) ==
+            assert(esp8266_send_datagram(&f.h, &invalid, &id) ==
                 ESP8266_ERROR_BUFFER_OVERFLOW && id == 99u);
             const char *reply = i == 4u ? "ERROR\r\n" : i == 7u ? "SEND OK\r\n" :
                 (i == 2u || i == 6u) ? "OK\r\n" : "OK\r\n>";
             socket_wire(&f, wire, reply);
             const unsigned int before = f.tx_calls;
-            assert(esp8266_send_datagram(&f.h, &connection, &request, &id) == ESP8266_PENDING);
+            assert(esp8266_send_datagram(&f.h, &request, &id) == ESP8266_PENDING);
             if (i == 0u) {
                 assert(esp8266_cancel(&f.h, id) == ESP8266_PENDING);
                 assert(f.tx_calls == before && !f.written);
@@ -2265,7 +2269,7 @@ static void test_udp_send_failures(void)
                 assert(f.written == 1u);
             }
             if (!cases[i].synchronized) {
-                assert(esp8266_send_datagram(&f.h, &connection, &request, &id) ==
+                assert(esp8266_send_datagram(&f.h, &request, &id) ==
                     ESP8266_ERROR_INVALID_STATE);
             }
         }
@@ -2346,9 +2350,9 @@ static void test_udp_lifecycle(void)
                 assert(r.status == ESP8266_OK && r.connection.generation == 2u);
                 assert(esp8266_receive_datagram(&f.h, &first, &out) == ESP8266_ERROR_CONNECTION_LOST);
                 const esp8266_datagram_send_t stale = {
-                    .send = {.payload = {(const uint8_t *)"x", 1u}}
+                    .send = {.connection = &first, .payload = {(const uint8_t *)"x", 1u}}
                 };
-                assert(esp8266_send_datagram(&f.h, &first, &stale, &id) == ESP8266_ERROR_CONNECTION_LOST);
+                assert(esp8266_send_datagram(&f.h, &stale, &id) == ESP8266_ERROR_CONNECTION_LOST);
             }
         }
     }
@@ -2572,19 +2576,20 @@ static void test_server_public_lifecycle(void)
             assert(esp8266_read(&f.h, &connection, &dest, &n) == ESP8266_OK);
             assert(n == 3u && !memcmp(bytes, "abc", n));
             const esp8266_send_request_t request = {
+                .connection = &connection,
                 .payload = {(const uint8_t *)"xyz", 3u}, .tx_mode = ESP8266_TX_BORROWED
             };
             socket_wire(&f, "AT+CIPSEND=1,3\r\n", "OK\r\n>");
             f.h.config.timeouts.tx_ms = 0u;
             memcpy(before, &f, sizeof(f));
-            assert(esp8266_send(&f.h, &connection, &request, &id) ==
+            assert(esp8266_send(&f.h, &request, &id) ==
                    ESP8266_ERROR_INVALID_ARG && id == 0u);
             assert(!memcmp(before, &f, sizeof(f)));
             assert(esp8266_disconnect(&f.h, &connection, &id) ==
                    ESP8266_ERROR_INVALID_CONFIG && id == 0u);
             assert(!memcmp(before, &f, sizeof(f)));
             f.h.config.timeouts.tx_ms = tx_ms;
-            assert(esp8266_send(&f.h, &connection, &request, &id) == ESP8266_PENDING);
+            assert(esp8266_send(&f.h, &request, &id) == ESP8266_PENDING);
             for (unsigned int i = 0u; i < 200u &&
                  f.h.transaction.state != ESP8266_TRANSACTION_PAYLOAD_TX; ++i) {
                 const esp8266_status_t s = step(&f, rx, tx, 0u);
@@ -2715,11 +2720,12 @@ static void test_server_shared_rx(void)
             assert(esp8266_read(&f.h, &live, &partial, &n) == ESP8266_OK);
             assert(n == strlen(remaining) && !memcmp(burst, remaining, n));
             const esp8266_send_request_t request = {
+                .connection = &live,
                 .payload = {(const uint8_t *)"tx!", 3u}, .tx_mode = ESP8266_TX_BORROWED
             };
             esp8266_transaction_id_t sent_id;
             socket_wire(&f, "AT+CIPSEND=2,3\r\n", "OK\r\n>");
-            assert(esp8266_send(&f.h, &live, &request, &sent_id) == ESP8266_PENDING);
+            assert(esp8266_send(&f.h, &request, &sent_id) == ESP8266_PENDING);
             for (size_t j = 0u; j < 200u && f.h.transaction.state != ESP8266_TRANSACTION_PAYLOAD_TX; ++j) {
                 const esp8266_status_t s = step(&f, rx, 4u, 0u);
                 assert(s == ESP8266_OK || s == ESP8266_PENDING);

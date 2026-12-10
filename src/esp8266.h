@@ -1578,6 +1578,7 @@ typedef struct {
 } esp8266_connect_request_t;
 /** @brief Network send input; payload ownership follows selected TX mode. */
 typedef struct {
+    const esp8266_connection_handle_t *connection; /**< Target identity, read during admission only. */
     esp8266_const_buffer_t payload; /**< Payload, length at most UINT32_MAX. */
     esp8266_transaction_options_t options; /**< Timeouts. */
 #if ESP8266_ENABLE_TX_STREAM
@@ -2402,15 +2403,15 @@ esp8266_status_t esp8266_set_connection_mode(
  *     supported TX retirement. Continue process and retry only unadmitted requests.
  *     Lost framing, invalid session and stale connection are not made retryable.
  * @param[in,out] handle Initialized owner instance unless specified.
- * @param[in] connection Current identity from the same instance and initialization.
- * @param[in] request Payload and ownership policy.
+ * @param[in] request Target identity, payload and ownership policy.
+ *     The request and its connection pointer are not retained; payload and
+ *     provider lifetimes still follow the selected TX mode.
  * @param[out] transaction_id Accepted ID; unchanged on rejection.
  * @return ESP8266_PENDING on admission, or an error.
  * @note Serialized owner only; never from an ISR or a driver callback.
  */
 esp8266_status_t esp8266_send(
     esp8266_handle_t *handle,
-    const esp8266_connection_handle_t *connection,
     const esp8266_send_request_t *request,
     esp8266_transaction_id_t *transaction_id
 );
@@ -2461,15 +2462,15 @@ esp8266_status_t esp8266_pull_rx(esp8266_handle_t *handle,
  *     BUSY may indicate a temporary RX boundary, pending operation/result or
  *     supported TX retirement. Continue process; retry only unadmitted requests.
  * @param[in,out] handle Initialized owner instance unless specified.
- * @param[in] connection Current identity from the same instance and initialization.
- * @param[in] request UDP payload and destination.
+ * @param[in] request UDP target identity (send.connection), payload and destination.
+ *     The request and its connection pointer are not retained; payload and
+ *     provider lifetimes still follow the selected TX mode.
  * @param[out] transaction_id Accepted ID; unchanged on rejection.
  * @return ESP8266_PENDING on admission, or an error.
  * @note Serialized owner only; never from an ISR or a driver callback.
  */
 esp8266_status_t esp8266_send_datagram(
     esp8266_handle_t *handle,
-    const esp8266_connection_handle_t *connection,
     const esp8266_datagram_send_t *request,
     esp8266_transaction_id_t *transaction_id
 );

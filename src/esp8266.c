@@ -3735,7 +3735,6 @@ static bool esp8266_send_boundary_busy(const esp8266_handle_t *h)
 }
 
 typedef struct {
-    const esp8266_connection_handle_t *connection;
     const esp8266_send_request_t *request;
     bool datagram;
 } esp8266_net_send_t;
@@ -3746,12 +3745,12 @@ static esp8266_status_t esp8266_net_send(
     esp8266_transaction_id_t *id
 )
 {
-    const esp8266_connection_handle_t *connection = send->connection;
     const esp8266_send_request_t *request = send->request;
     const bool datagram = send->datagram;
-    if (!h || !connection || !request || !id) {
+    if (!h || !request || !request->connection || !id) {
         return ESP8266_ERROR_INVALID_ARG;
     }
+    const esp8266_connection_handle_t *connection = request->connection;
     const esp8266_status_t access = esp8266_net_access(h);
     if (access != ESP8266_OK) {
         return access;
@@ -3813,28 +3812,32 @@ static esp8266_status_t esp8266_net_send(
 
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
 esp8266_status_t esp8266_send(
-    esp8266_handle_t *h, const esp8266_connection_handle_t *connection,
-    const esp8266_send_request_t *request, esp8266_transaction_id_t *id)
+    esp8266_handle_t *h,
+    const esp8266_send_request_t *request,
+    esp8266_transaction_id_t *id
+)
 {
     return esp8266_net_send(h, &(const esp8266_net_send_t){
-        .connection = connection, .request = request, .datagram = false
+        .request = request, .datagram = false
     }, id);
 }
 #endif
 
 #if ESP8266_ENABLE_UDP
 esp8266_status_t esp8266_send_datagram(
-    esp8266_handle_t *h, const esp8266_connection_handle_t *connection,
-    const esp8266_datagram_send_t *request, esp8266_transaction_id_t *id)
+    esp8266_handle_t *h,
+    const esp8266_datagram_send_t *request,
+    esp8266_transaction_id_t *id
+)
 {
-    if (!h || !connection || !request || !id) {
+    if (!h || !request || !request->send.connection || !id) {
         return ESP8266_ERROR_INVALID_ARG;
     }
     if (request->remote_valid) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
     return esp8266_net_send(h, &(const esp8266_net_send_t){
-        .connection = connection, .request = &request->send, .datagram = true
+        .request = &request->send, .datagram = true
     }, id);
 }
 #endif

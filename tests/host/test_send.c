@@ -178,7 +178,7 @@ static void setup_admission(fixture_t *f, esp8266_tx_mode_t mode, bool typed)
     } else
 #endif
     {
-        const esp8266_send_request_t request = {
+        esp8266_send_request_t request = {
             .payload = c.payload, .tx_mode = c.tx_mode
 #if ESP8266_ENABLE_TX_STREAM
             , .provider = c.provider, .provider_context = c.provider_context,
@@ -188,9 +188,15 @@ static void setup_admission(fixture_t *f, esp8266_tx_mode_t mode, bool typed)
         esp8266_connection_handle_t stale = f->links[0].handle;
         ++stale.generation;
         id = 99u;
-        assert(esp8266_send(h, &stale, &request, &id) == ESP8266_ERROR_CONNECTION_LOST);
+        assert(esp8266_send(h, &request, &id) == ESP8266_ERROR_INVALID_ARG);
         assert(id == 99u && !f->calls && !f->providers);
-        assert(esp8266_send(h, &f->links[0].handle, &request, &id) == ESP8266_PENDING && id == 1u);
+        request.connection = &stale;
+        assert(esp8266_send(h, &request, &id) == ESP8266_ERROR_CONNECTION_LOST);
+        assert(id == 99u && !f->calls && !f->providers);
+        request.connection = &f->links[0].handle;
+        assert(esp8266_send(h, &request, &id) == ESP8266_PENDING && id == 1u);
+        request = (esp8266_send_request_t){0};
+        assert(h->transaction.target.generation == f->links[0].handle.generation);
     }
     assert(!f->providers && !f->calls);
 }
@@ -397,10 +403,11 @@ static void test_recv_executor_faults(void)
             assert(result.bytes_accepted == sizeof(payload) && !f.h.synchronized);
             assert(f.count == 16u + sizeof(payload));
             const esp8266_send_request_t request = {
+                .connection = &f.links[0].handle,
                 .payload = {f.borrowed, sizeof(payload)}, .tx_mode = ESP8266_TX_BORROWED
             };
             esp8266_transaction_id_t id = 99u;
-            assert(esp8266_send(&f.h, &f.links[0].handle, &request, &id) != ESP8266_PENDING);
+            assert(esp8266_send(&f.h, &request, &id) != ESP8266_PENDING);
             assert(id == 99u);
             const size_t calls = f.calls;
             esp8266_work_t work;
@@ -472,10 +479,11 @@ static void test_send_admission_boundary(void)
             --peer.generation;
         }
         const esp8266_send_request_t request = {
+            .connection = &peer,
             .payload = {f.borrowed, sizeof(payload)}, .tx_mode = ESP8266_TX_BORROWED
         };
         esp8266_transaction_id_t id = 99u;
-        assert(esp8266_send(&f.h, &peer, &request, &id) == expected);
+        assert(esp8266_send(&f.h, &request, &id) == expected);
         assert(id == 99u && f.h.next_transaction_id == 2u && !f.calls);
         assert(f.h.terminal.state == ESP8266_MAILBOX_EMPTY);
     }
