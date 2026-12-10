@@ -155,6 +155,30 @@ bounds. Preserve fixture roots, profile content and compiler settings
 for matched comparisons. No resource saving is claimed for a source
 refactor until target CI has measured it.
 
+### P2-01A measured trade-off and rollback (2026-12-10)
+
+Revision 6172ebf4c090efda79e831985bed8ae1ad67f7e5 passed
+[Host CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48507485897)
+and [ARM CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48507486100).
+
+| Matched fixture | Baseline Flash (B) | P2-01A Flash (B) | Delta (B) |
+| --- | ---: | ---: | ---: |
+| softap_server | 36768 | 36760 | -8 |
+| softap_server_low_memory | 35996 | 35988 | -8 |
+| softap_server_shared_rx | 36956 | 36948 | -8 |
+| tcp_client | 32256 | 32248 | -8 |
+| full_switches | 50828 | 50864 | +36 |
+
+All five static RAM totals are unchanged. The low-memory GCC -Os GC
+non-LTO esp8266_send frame increased from 192 to 208 B;
+submit_prepare remained 120 B. The Flash improvement is negligible
+relative to the larger send frame and full-build regression. Restore
+the baseline production admission implementation and retain P2-01A's
+13 rejection regressions. The next candidate changes only workspace
+span iteration to borrow descriptors instead of copying them, with
+additional exact/partial alias checks. Its footprint is not yet measured.
+Compare against 6d037ad to isolate that new change.
+
 ## Ordered board regression
 
 Preserve the previous bench identity and port evidence in the

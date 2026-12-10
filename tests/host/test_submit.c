@@ -150,6 +150,26 @@ static void test_partial_aliases(void)
     esp8266_command_t c = read_command(&f);
     c.response = (esp8266_buffer_t){f.line + 1u, sizeof(f.line) - 1u};
     reject(&f, &c, ESP8266_ERROR_INVALID_ARG);
+    uint8_t *const work[] = {f.wire, f.line, f.rx
+#if ESP8266_ENABLE_TX_COPY || ESP8266_ENABLE_TX_STREAM
+        , f.tx
+#endif
+    };
+    for (size_t j = 0u; j < sizeof(work) / sizeof(work[0]); ++j) {
+        /* Response may not overlap any workspace, even at its exact base. */
+        c = read_command(&f);
+        c.response = (esp8266_buffer_t){work[j], 1u};
+        reject(&f, &c, ESP8266_ERROR_INVALID_ARG);
+        c.response.data = work[j] + 1u;
+        reject(&f, &c, ESP8266_ERROR_INVALID_ARG);
+        if (j != 0u) {
+            /* Only the command workspace base allows in-place command text. */
+            memcpy(work[j], "AT+GMR", 6u);
+            c = read_command(&f);
+            c.command = (esp8266_const_buffer_t){work[j], 6u};
+            reject(&f, &c, ESP8266_ERROR_INVALID_ARG);
+        }
+    }
     c = read_command(&f);
     memcpy(f.wire + 1u, "AT+GMR", 6u);
     c.command = (esp8266_const_buffer_t){f.wire + 1u, 6u};
@@ -385,6 +405,18 @@ static void test_send(void)
     limited.limits.max_send_length = 0u;
     reject(&f, &c, ESP8266_ERROR_UNSUPPORTED);
     f.handle.profile = &profile;
+    const uint8_t *const work[] = {f.wire, f.line, f.rx
+#if ESP8266_ENABLE_TX_COPY || ESP8266_ENABLE_TX_STREAM
+        , f.tx
+#endif
+    };
+    for (size_t j = 0u; j < sizeof(work) / sizeof(work[0]); ++j) {
+        c.payload.data = work[j];
+        reject(&f, &c, ESP8266_ERROR_INVALID_ARG);
+        c.payload.data = work[j] + 1u;
+        reject(&f, &c, ESP8266_ERROR_INVALID_ARG);
+    }
+    c = send_command(&f);
     f.links[0].handle.generation = 0u;
     reject(&f, &c, ESP8266_ERROR_UNSUPPORTED);
     f.links[0].handle.generation = 42u;
