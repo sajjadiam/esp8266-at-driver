@@ -61,7 +61,7 @@ class ApiAuditTest(unittest.TestCase):
 
     def test_parameter_limits_and_callback_exceptions(self) -> None:
         header = self.root / "src/demo.h"
-        header.write_text(HEADER + """
+        header.write_text(HEADER.removesuffix("#endif\n") + """
 int esp8266_public_wide(int a, int b, int c, int d);
 static inline int esp8266_inline_wide(int a, int b, int c, int d, int e)
 { return a + b + c + d + e; }
@@ -70,6 +70,7 @@ typedef int (*esp8266_new_callback_t)(int, int, int, int);
 typedef struct {
     int (*wide)(int, int, int, int);
 } esp8266_ops_t;
+#endif
 """)
         (self.root / "src/demo.c").write_text(SOURCE + """
 int esp8266_public_wide(int a, int b, int c, int d)
