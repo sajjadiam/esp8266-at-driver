@@ -1447,14 +1447,20 @@ esp8266_status_t esp8266_build_command(
  * ========================================================================= */
 #if ESP8266_ENABLE_CUSTOM_AT || ESP8266_ENABLE_NETWORK || ESP8266_ENABLE_WIFI
 
+typedef enum {
+    ESP8266_SUBMIT_TYPED = 0,
+    ESP8266_SUBMIT_RAW,
+    ESP8266_SUBMIT_ACCEPTED_SOCKET
+} esp8266_submit_policy_t;
+
 /* Admission is separate from processing; no UART observation occurs here. */
 static esp8266_status_t esp8266_submit_validate(
     const esp8266_handle_t *handle,
     const esp8266_command_t *command,
-    const esp8266_transaction_id_t *id, bool raw, bool accepted_socket
+    const esp8266_transaction_id_t *id,
+    esp8266_submit_policy_t policy
 )
 {
-    (void)accepted_socket;
     if (!handle || !command || !id || !command->command.data || !command->command.length ||
         !esp8266_storage_valid(command->payload.data, command->payload.length, 1u) ||
         !esp8266_storage_valid(command->response.data, command->response.capacity, 1u)) {
@@ -1466,11 +1472,11 @@ static esp8266_status_t esp8266_submit_validate(
 #if ESP8266_ENABLE_TCP_SERVER
     /* Only typed send/close after identity and listener proof can bypass
      * server exclusivity. Raw AT and other commands never receive this permit. */
-    if (handle->network.server.inbound_owned && !accepted_socket) {
+    if (handle->network.server.inbound_owned && policy != ESP8266_SUBMIT_ACCEPTED_SOCKET) {
         return ESP8266_ERROR_BUSY;
     }
 #endif
-    if (raw && !(handle->config.features & ESP8266_FEATURE_CUSTOM_AT)) {
+    if (policy == ESP8266_SUBMIT_RAW && !(handle->config.features & ESP8266_FEATURE_CUSTOM_AT)) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
     if (esp8266_operation_busy(handle)) {
@@ -1813,11 +1819,15 @@ static bool esp8266_submit_send_target(
 }
 
 /* Match the send rule, grammar, fixed length and live connection identity. */
+typedef struct {
+    uint32_t length;
+    bool datagram;
+} esp8266_send_geometry_t;
+
 static bool esp8266_submit_send_valid(
     const esp8266_handle_t *handle,
     const esp8266_command_t *command,
-    uint32_t length,
-    bool datagram,
+    const esp8266_send_geometry_t *geometry,
     esp8266_connection_handle_t *target
 )
 {
@@ -1831,8 +1841,8 @@ static bool esp8266_submit_send_valid(
         (handle->network.mode != ESP8266_CONNECTION_MODE_MULTIPLE ||
          ((handle->firmware_caps.known & multi) && (handle->firmware_caps.supported & multi))) &&
         esp8266_submit_rule_valid(handle, command, &request, "AT+CIPSEND") &&
-        esp8266_submit_send_fields(handle, &command->command, length, &link) &&
-        esp8266_submit_send_target(handle, link, datagram, target);
+        esp8266_submit_send_fields(handle, &command->command, geometry->length, &link) &&
+        esp8266_submit_send_target(handle, link, geometry->datagram, target);
 }
 #endif
 
@@ -1988,7 +1998,8 @@ static esp8266_status_t esp8266_submit_prepare(
         }
     } else {
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
-        if (!esp8266_submit_send_valid(handle, command, length, datagram, &next->target)) {
+        if (!esp8266_submit_send_valid(handle, command,
+                &(const esp8266_send_geometry_t){length, datagram}, &next->target)) {
             return ESP8266_ERROR_UNSUPPORTED;
         }
 #else
@@ -2449,7 +2460,8 @@ esp8266_status_t esp8266_submit(
     esp8266_transaction_id_t *transaction_id
 )
 {
-    esp8266_status_t status = esp8266_submit_validate(handle, command, transaction_id, true, false);
+    esp8266_status_t status = esp8266_submit_validate(handle, command, transaction_id,
+        ESP8266_SUBMIT_RAW);
     if (status != ESP8266_OK) {
 #if ESP8266_ENABLE_STATISTICS
         if (status == ESP8266_ERROR_BUSY) {
@@ -2468,12 +2480,25 @@ esp8266_status_t esp8266_submit(
 #endif
 
 #if ESP8266_ENABLE_WIFI
+typedef struct {
+    esp8266_command_id_t command;
+    uint32_t effects;
+    uint8_t observation;
+    esp8266_wifi_mode_t mode;
+} esp8266_wifi_admission_t;
+
 /* Wi-Fi mutations share the single mailbox and never bypass profile rules. */
 static esp8266_status_t esp8266_wifi_admit(
-    esp8266_handle_t *h, const char *text, esp8266_command_id_t command,
-    uint32_t effects, uint8_t observation, esp8266_wifi_mode_t mode,
-    esp8266_transaction_id_t *id)
+    esp8266_handle_t *h,
+    const char *text,
+    const esp8266_wifi_admission_t *request,
+    esp8266_transaction_id_t *id
+)
 {
+    const esp8266_command_id_t command = request->command;
+    const uint32_t effects = request->effects;
+    const uint8_t observation = request->observation;
+    const esp8266_wifi_mode_t mode = request->mode;
     size_t n = 0u;
     while (text[n]) {
         ++n;
@@ -2482,7 +2507,8 @@ static esp8266_status_t esp8266_wifi_admit(
         .command = {.command = {(const uint8_t *)text, n}, .effects = effects},
         .wifi_observation = observation, .wifi_mode = mode
     };
-    esp8266_status_t status = esp8266_submit_validate(h, &next.command, id, false, false);
+    esp8266_status_t status = esp8266_submit_validate(h, &next.command, id,
+        ESP8266_SUBMIT_TYPED);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -2577,8 +2603,11 @@ static esp8266_status_t esp8266_wifi_admit(
 esp8266_status_t esp8266_wifi_prepare_volatile(
     esp8266_handle_t *h, esp8266_transaction_id_t *id)
 {
-    return esp8266_wifi_admit(h, "AT+SYSSTORE=0", ESP8266_CMD_SYSSTORE,
-        ESP8266_AT_EFFECT_PERSISTENT, ESP8266_WIFI_OBS_VOLATILE, ESP8266_WIFI_MODE_UNKNOWN, id);
+    return esp8266_wifi_admit(h, "AT+SYSSTORE=0",
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_SYSSTORE, .effects = ESP8266_AT_EFFECT_PERSISTENT,
+            .observation = ESP8266_WIFI_OBS_VOLATILE, .mode = ESP8266_WIFI_MODE_UNKNOWN
+        }, id);
 }
 
 esp8266_status_t esp8266_wifi_set_mode(
@@ -2611,9 +2640,11 @@ esp8266_status_t esp8266_wifi_set_mode(
     if ((h->config.features & required) != required) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
-    return esp8266_wifi_admit(h, text, ESP8266_CMD_CWMODE,
-        ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
-        ESP8266_WIFI_OBS_MODE, mode, id);
+    return esp8266_wifi_admit(h, text,
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CWMODE, .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
+            .observation = ESP8266_WIFI_OBS_MODE, .mode = mode
+        }, id);
 }
 
 #if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
@@ -2694,8 +2725,10 @@ esp8266_status_t esp8266_wifi_join(
     }
     text[n] = 0u;
     const esp8266_status_t status = esp8266_wifi_admit(h, (const char *)text,
-        ESP8266_CMD_CWJAP, ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
-        ESP8266_WIFI_OBS_JOIN, ESP8266_WIFI_MODE_STATION, id);
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CWJAP, .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
+            .observation = ESP8266_WIFI_OBS_JOIN, .mode = ESP8266_WIFI_MODE_STATION
+        }, id);
     esp8266_wifi_erase(text, sizeof(text));
     return status;
 }
@@ -2703,9 +2736,11 @@ esp8266_status_t esp8266_wifi_join(
 esp8266_status_t esp8266_wifi_leave(
     esp8266_handle_t *h, esp8266_transaction_id_t *id)
 {
-    return esp8266_wifi_admit(h, "AT+CWQAP", ESP8266_CMD_CWQAP,
-        ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
-        ESP8266_WIFI_OBS_LEAVE, ESP8266_WIFI_MODE_STATION, id);
+    return esp8266_wifi_admit(h, "AT+CWQAP",
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CWQAP, .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
+            .observation = ESP8266_WIFI_OBS_LEAVE, .mode = ESP8266_WIFI_MODE_STATION
+        }, id);
 }
 
 #endif
@@ -2783,8 +2818,11 @@ esp8266_status_t esp8266_wifi_configure_ipv4(
     const uint32_t effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK;
     if (config->mode == ESP8266_IP_MODE_DHCP) {
         /* Bit 0 selects only station DHCP; SoftAP DHCP is untouched. */
-        return esp8266_wifi_admit(h, "AT+CWDHCP=1,1", ESP8266_CMD_CWDHCP, effects,
-            ESP8266_WIFI_OBS_DHCP, ESP8266_WIFI_MODE_STATION, id);
+        return esp8266_wifi_admit(h, "AT+CWDHCP=1,1",
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CWDHCP, .effects = effects,
+            .observation = ESP8266_WIFI_OBS_DHCP, .mode = ESP8266_WIFI_MODE_STATION
+        }, id);
     }
     if (config->mode != ESP8266_IP_MODE_STATIC ||
         !esp8266_wifi_ipv4_valid(&config->static_ip)) {
@@ -2800,22 +2838,31 @@ esp8266_status_t esp8266_wifi_configure_ipv4(
     text[n++] = ',';
     n += esp8266_wifi_ipv4_text(text + n, &config->static_ip.netmask);
     text[n] = 0u;
-    return esp8266_wifi_admit(h, (const char *)text, ESP8266_CMD_CIPSTA, effects,
-        ESP8266_WIFI_OBS_STATIC_IP, ESP8266_WIFI_MODE_STATION, id);
+    return esp8266_wifi_admit(h, (const char *)text,
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CIPSTA, .effects = effects,
+            .observation = ESP8266_WIFI_OBS_STATIC_IP, .mode = ESP8266_WIFI_MODE_STATION
+        }, id);
 }
 
 esp8266_status_t esp8266_wifi_qualify_sta_ipv4(
     esp8266_handle_t *h, esp8266_transaction_id_t *id)
 {
-    return esp8266_wifi_admit(h, "AT+CIPSTA?", ESP8266_CMD_CIPSTA, ESP8266_AT_EFFECT_NONE,
-        ESP8266_WIFI_OBS_STA_IPV4, ESP8266_WIFI_MODE_STATION, id);
+    return esp8266_wifi_admit(h, "AT+CIPSTA?",
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CIPSTA, .effects = ESP8266_AT_EFFECT_NONE,
+            .observation = ESP8266_WIFI_OBS_STA_IPV4, .mode = ESP8266_WIFI_MODE_STATION
+        }, id);
 }
 
 esp8266_status_t esp8266_wifi_query_sta_mac(
     esp8266_handle_t *h, esp8266_transaction_id_t *id)
 {
-    return esp8266_wifi_admit(h, "AT+CIPSTAMAC?", ESP8266_CMD_CIPSTAMAC, ESP8266_AT_EFFECT_NONE,
-        ESP8266_WIFI_OBS_STA_MAC, ESP8266_WIFI_MODE_STATION, id);
+    return esp8266_wifi_admit(h, "AT+CIPSTAMAC?",
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CIPSTAMAC, .effects = ESP8266_AT_EFFECT_NONE,
+            .observation = ESP8266_WIFI_OBS_STA_MAC, .mode = ESP8266_WIFI_MODE_STATION
+        }, id);
 }
 
 /* Conservative single DNS-label hostname; never accept AT delimiters. */
@@ -2847,15 +2894,21 @@ esp8266_status_t esp8266_wifi_set_hostname(
     esp8266_build_copy(text, (const uint8_t *)"AT+CWHOSTNAME=", n);
     n += esp8266_wifi_quote(text + n, name);
     text[n] = 0u;
-    return esp8266_wifi_admit(h, (const char *)text, ESP8266_CMD_CWHOSTNAME,
-        ESP8266_AT_EFFECT_WIFI, ESP8266_WIFI_OBS_HOSTNAME_SET, ESP8266_WIFI_MODE_STATION, id);
+    return esp8266_wifi_admit(h, (const char *)text,
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CWHOSTNAME, .effects = ESP8266_AT_EFFECT_WIFI,
+            .observation = ESP8266_WIFI_OBS_HOSTNAME_SET, .mode = ESP8266_WIFI_MODE_STATION
+        }, id);
 }
 
 esp8266_status_t esp8266_wifi_query_hostname(
     esp8266_handle_t *h, esp8266_transaction_id_t *id)
 {
-    return esp8266_wifi_admit(h, "AT+CWHOSTNAME?", ESP8266_CMD_CWHOSTNAME,
-        ESP8266_AT_EFFECT_NONE, ESP8266_WIFI_OBS_HOSTNAME_QUERY, ESP8266_WIFI_MODE_STATION, id);
+    return esp8266_wifi_admit(h, "AT+CWHOSTNAME?",
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CWHOSTNAME, .effects = ESP8266_AT_EFFECT_NONE,
+            .observation = ESP8266_WIFI_OBS_HOSTNAME_QUERY, .mode = ESP8266_WIFI_MODE_STATION
+        }, id);
 }
 
 #if ESP8266_ENABLE_DNS
@@ -2887,15 +2940,21 @@ esp8266_status_t esp8266_wifi_configure_dns(
         n += esp8266_wifi_ipv4_text(text + n, &config->servers[i]);
     }
     text[n] = 0u;
-    return esp8266_wifi_admit(h, (const char *)text, ESP8266_CMD_CIPDNS,
-        ESP8266_AT_EFFECT_NETWORK, ESP8266_WIFI_OBS_DNS_SET, ESP8266_WIFI_MODE_STATION, id);
+    return esp8266_wifi_admit(h, (const char *)text,
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CIPDNS, .effects = ESP8266_AT_EFFECT_NETWORK,
+            .observation = ESP8266_WIFI_OBS_DNS_SET, .mode = ESP8266_WIFI_MODE_STATION
+        }, id);
 }
 
 esp8266_status_t esp8266_wifi_query_dns(
     esp8266_handle_t *h, esp8266_transaction_id_t *id)
 {
-    return esp8266_wifi_admit(h, "AT+CIPDNS?", ESP8266_CMD_CIPDNS,
-        ESP8266_AT_EFFECT_NONE, ESP8266_WIFI_OBS_DNS_QUERY, ESP8266_WIFI_MODE_STATION, id);
+    return esp8266_wifi_admit(h, "AT+CIPDNS?",
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CIPDNS, .effects = ESP8266_AT_EFFECT_NONE,
+            .observation = ESP8266_WIFI_OBS_DNS_QUERY, .mode = ESP8266_WIFI_MODE_STATION
+        }, id);
 }
 #endif
 #endif
@@ -2960,8 +3019,10 @@ esp8266_status_t esp8266_wifi_configure_ap(
     text[n++] = config->hidden ? '1' : '0';
     text[n] = 0u;
     const esp8266_status_t status = esp8266_wifi_admit(h, (const char *)text,
-        ESP8266_CMD_CWSAP, ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
-        ESP8266_WIFI_OBS_AP, ESP8266_WIFI_MODE_SOFTAP, id);
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CWSAP, .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
+            .observation = ESP8266_WIFI_OBS_AP, .mode = ESP8266_WIFI_MODE_SOFTAP
+        }, id);
     esp8266_wifi_erase(text, sizeof(text));
     return status;
 }
@@ -2970,23 +3031,30 @@ esp8266_status_t esp8266_wifi_set_dhcp_server_enabled(
     esp8266_handle_t *h, bool enabled, esp8266_transaction_id_t *id)
 {
     return esp8266_wifi_admit(h, enabled ? "AT+CWDHCP=1,2" : "AT+CWDHCP=0,2",
-        ESP8266_CMD_CWDHCP, ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
-        enabled ? ESP8266_WIFI_OBS_AP_DHCP_ON : ESP8266_WIFI_OBS_AP_DHCP_OFF,
-        ESP8266_WIFI_MODE_SOFTAP, id);
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CWDHCP, .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
+            .observation = enabled ? ESP8266_WIFI_OBS_AP_DHCP_ON : ESP8266_WIFI_OBS_AP_DHCP_OFF, .mode = ESP8266_WIFI_MODE_SOFTAP
+        }, id);
 }
 
 esp8266_status_t esp8266_wifi_qualify_ap_ipv4(
     esp8266_handle_t *h, esp8266_transaction_id_t *id)
 {
-    return esp8266_wifi_admit(h, "AT+CIPAP?", ESP8266_CMD_CIPAP, ESP8266_AT_EFFECT_NONE,
-        ESP8266_WIFI_OBS_AP_IPV4, ESP8266_WIFI_MODE_SOFTAP, id);
+    return esp8266_wifi_admit(h, "AT+CIPAP?",
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CIPAP, .effects = ESP8266_AT_EFFECT_NONE,
+            .observation = ESP8266_WIFI_OBS_AP_IPV4, .mode = ESP8266_WIFI_MODE_SOFTAP
+        }, id);
 }
 
 esp8266_status_t esp8266_wifi_query_ap_mac(
     esp8266_handle_t *h, esp8266_transaction_id_t *id)
 {
-    return esp8266_wifi_admit(h, "AT+CIPAPMAC?", ESP8266_CMD_CIPAPMAC, ESP8266_AT_EFFECT_NONE,
-        ESP8266_WIFI_OBS_AP_MAC, ESP8266_WIFI_MODE_SOFTAP, id);
+    return esp8266_wifi_admit(h, "AT+CIPAPMAC?",
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CIPAPMAC, .effects = ESP8266_AT_EFFECT_NONE,
+            .observation = ESP8266_WIFI_OBS_AP_MAC, .mode = ESP8266_WIFI_MODE_SOFTAP
+        }, id);
 }
 
 /* Both endpoints must be usable on-link hosts; neither AP nor gateway may be leased. */
@@ -3052,9 +3120,11 @@ esp8266_status_t esp8266_wifi_configure_dhcp_server(
     text[n++] = ',';
     n += esp8266_wifi_ipv4_text(text + n, &config->end_address);
     text[n] = 0u;
-    return esp8266_wifi_admit(h, (const char *)text, ESP8266_CMD_CWDHCPS,
-        ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
-        ESP8266_WIFI_OBS_AP_LEASE, ESP8266_WIFI_MODE_SOFTAP, id);
+    return esp8266_wifi_admit(h, (const char *)text,
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CWDHCPS, .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
+            .observation = ESP8266_WIFI_OBS_AP_LEASE, .mode = ESP8266_WIFI_MODE_SOFTAP
+        }, id);
 }
 #endif
 
@@ -3064,7 +3134,8 @@ static esp8266_status_t esp8266_scan_admit(
     esp8266_handle_t *h, const esp8266_command_t *cmd, bool prepare,
     esp8266_transaction_id_t *id)
 {
-    esp8266_status_t status = esp8266_submit_validate(h, cmd, id, false, false);
+    esp8266_status_t status = esp8266_submit_validate(h, cmd, id,
+        ESP8266_SUBMIT_TYPED);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -3283,10 +3354,22 @@ static bool esp8266_net_host(const esp8266_remote_host_t *r)
 #endif
 
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
+typedef struct {
+    size_t slot;
+    esp8266_transport_t transport;
+    bool opening;
+} esp8266_net_admission_t;
+
 static esp8266_status_t esp8266_net_admit(
-    esp8266_handle_t *h, const esp8266_command_t *cmd, size_t slot,
-    bool opening, esp8266_transport_t transport, esp8266_transaction_id_t *id)
+    esp8266_handle_t *h,
+    const esp8266_command_t *cmd,
+    const esp8266_net_admission_t *request,
+    esp8266_transaction_id_t *id
+)
 {
+    const size_t slot = request->slot;
+    const bool opening = request->opening;
+    const esp8266_transport_t transport = request->transport;
 #if !(ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP)
     if (opening) {
         return ESP8266_ERROR_UNSUPPORTED;
@@ -3304,7 +3387,8 @@ static esp8266_status_t esp8266_net_admit(
         }
     }
 #endif
-    esp8266_status_t status = esp8266_submit_validate(h, cmd, id, false, accepted_socket);
+    esp8266_status_t status = esp8266_submit_validate(h, cmd, id,
+        accepted_socket ? ESP8266_SUBMIT_ACCEPTED_SOCKET : ESP8266_SUBMIT_TYPED);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -3447,7 +3531,10 @@ esp8266_status_t esp8266_connect(
     }
     /* Omitted UDP mode is documented as fixed peer (mode 0). */
     const esp8266_command_t cmd = {.command = {text, n}, .effects = ESP8266_AT_EFFECT_NETWORK};
-    return esp8266_net_admit(h, &cmd, slot, true, request->transport, id);
+    return esp8266_net_admit(h, &cmd,
+        &(const esp8266_net_admission_t){
+            .slot = slot, .transport = request->transport, .opening = true
+        }, id);
 #else
     return ESP8266_ERROR_UNSUPPORTED;
 #endif
@@ -3488,7 +3575,10 @@ esp8266_status_t esp8266_disconnect(
         n += esp8266_net_decimal(text + n, connection->link_id);
     }
     const esp8266_command_t cmd = {.command = {text, n}, .effects = ESP8266_AT_EFFECT_NETWORK};
-    return esp8266_net_admit(h, &cmd, (size_t)(c - h->config.network.connections.data), false, c->transport, id);
+    return esp8266_net_admit(h, &cmd,
+        &(const esp8266_net_admission_t){
+            .slot = (size_t)(c - h->config.network.connections.data), .transport = c->transport, .opening = false
+        }, id);
 #else
     return ESP8266_ERROR_UNSUPPORTED;
 #endif
@@ -3525,7 +3615,8 @@ esp8266_status_t esp8266_qualify_network(
     const esp8266_command_t cmd = {
         .command = {(const uint8_t *)text, n}, .effects = effects
     };
-    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false, false);
+    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id,
+        ESP8266_SUBMIT_TYPED);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -3552,7 +3643,8 @@ static esp8266_status_t esp8266_net_set_mode(
             mux ? sizeof("AT+CIPMUX=0") - 1u : sizeof("AT+CIPRECVMODE=0") - 1u},
         .effects = ESP8266_AT_EFFECT_PARSER | ESP8266_AT_EFFECT_NETWORK
     };
-    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false, false);
+    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id,
+        ESP8266_SUBMIT_TYPED);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -3643,10 +3735,21 @@ static bool esp8266_send_boundary_busy(const esp8266_handle_t *h)
     }
 }
 
+typedef struct {
+    const esp8266_connection_handle_t *connection;
+    const esp8266_send_request_t *request;
+    bool datagram;
+} esp8266_net_send_t;
+
 static esp8266_status_t esp8266_net_send(
-    esp8266_handle_t *h, const esp8266_connection_handle_t *connection,
-    const esp8266_send_request_t *request, esp8266_transaction_id_t *id, bool datagram)
+    esp8266_handle_t *h,
+    const esp8266_net_send_t *send,
+    esp8266_transaction_id_t *id
+)
 {
+    const esp8266_connection_handle_t *connection = send->connection;
+    const esp8266_send_request_t *request = send->request;
+    const bool datagram = send->datagram;
     if (!h || !connection || !request || !id) {
         return ESP8266_ERROR_INVALID_ARG;
     }
@@ -3677,7 +3780,8 @@ static esp8266_status_t esp8266_net_send(
 #if ESP8266_ENABLE_TCP_SERVER
     accepted_socket = !datagram && esp8266_server_socket_ready(h, c);
 #endif
-    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false, accepted_socket);
+    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id,
+        accepted_socket ? ESP8266_SUBMIT_ACCEPTED_SOCKET : ESP8266_SUBMIT_TYPED);
     if (status != ESP8266_OK) {
         return status == ESP8266_ERROR_INVALID_STATE && esp8266_send_boundary_busy(h) ?
             ESP8266_ERROR_BUSY : status;
@@ -3713,7 +3817,9 @@ esp8266_status_t esp8266_send(
     esp8266_handle_t *h, const esp8266_connection_handle_t *connection,
     const esp8266_send_request_t *request, esp8266_transaction_id_t *id)
 {
-    return esp8266_net_send(h, connection, request, id, false);
+    return esp8266_net_send(h, &(const esp8266_net_send_t){
+        .connection = connection, .request = request, .datagram = false
+    }, id);
 }
 #endif
 
@@ -3728,7 +3834,9 @@ esp8266_status_t esp8266_send_datagram(
     if (request->remote_valid) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
-    return esp8266_net_send(h, connection, &request->send, id, true);
+    return esp8266_net_send(h, &(const esp8266_net_send_t){
+        .connection = connection, .request = &request->send, .datagram = true
+    }, id);
 }
 #endif
 
@@ -6181,12 +6289,12 @@ static bool esp8266_gmr_digit(uint8_t byte)
 /* Parse a numeric prefix, never coerce a missing component or silently overflow. */
 static bool esp8266_gmr_version(
     const esp8266_const_buffer_t *line,
-    size_t offset,
+    size_t *suffix,
     bool sdk,
-    esp8266_version_t *version,
-    size_t *suffix
+    esp8266_version_t *version
 )
 {
+    size_t offset = *suffix;
     uint16_t parts[4] = {0u};
     unsigned int count = 0u;
     if (sdk && offset < line->length && line->data[offset] == (uint8_t)'v') {
@@ -6338,21 +6446,21 @@ esp8266_status_t esp8266_gmr_line(
     bool valid;
     if (esp8266_gmr_prefix(line, "AT version:", sizeof("AT version:") - 1u)) {
         bit = ESP8266_GMR_AT_VERSION;
-        valid = esp8266_gmr_version(line, sizeof("AT version:") - 1u, false,
-                                    &info.at_version, &suffix);
+        suffix = sizeof("AT version:") - 1u;
+        valid = esp8266_gmr_version(line, &suffix, false, &info.at_version);
         if (valid) {
             marker = esp8266_gmr_marker(line, suffix);
             info.at_version_valid = true;
         }
     } else if (esp8266_gmr_prefix(line, "SDK version:", sizeof("SDK version:") - 1u)) {
         bit = ESP8266_GMR_SDK_VERSION;
-        valid = esp8266_gmr_version(line, sizeof("SDK version:") - 1u, true,
-                                    &info.sdk_version, &suffix);
+        suffix = sizeof("SDK version:") - 1u;
+        valid = esp8266_gmr_version(line, &suffix, true, &info.sdk_version);
         info.sdk_version_valid = valid;
     } else if (esp8266_gmr_prefix(line, "Bin version:", sizeof("Bin version:") - 1u)) {
         bit = ESP8266_GMR_BIN_VERSION;
-        valid = esp8266_gmr_version(line, sizeof("Bin version:") - 1u, false,
-                                    &info.binary_version, &suffix);
+        suffix = sizeof("Bin version:") - 1u;
+        valid = esp8266_gmr_version(line, &suffix, false, &info.binary_version);
         info.binary_version_valid = valid;
     } else if (esp8266_gmr_prefix(line, "compile time", sizeof("compile time") - 1u)) {
         bit = ESP8266_GMR_COMPILE;
@@ -7017,15 +7125,16 @@ static esp8266_at_probe_result_t esp8266_bootstrap_execute(
 
 /* T08C6B: READY text/transaction executor. No unqualified binary routing. */
 static esp8266_status_t esp8266_ready_fault(
-    esp8266_handle_t *h, esp8266_status_t status, uint32_t faults,
-    esp8266_error_source_t source, esp8266_time_t now
+    esp8266_handle_t *h,
+    esp8266_fault_observation_t *observation,
+    esp8266_time_t now
 )
 {
-    esp8266_fault_observation_t observation = {faults, status, source};
-    if (!esp8266_fault_observation_valid(&observation)) {
-        observation.status = ESP8266_ERROR_PROTOCOL;
+    const esp8266_status_t status = observation->status;
+    if (!esp8266_fault_observation_valid(observation)) {
+        observation->status = ESP8266_ERROR_PROTOCOL;
     }
-    const esp8266_status_t contained = esp8266_fault_latch(h, &observation, now);
+    const esp8266_status_t contained = esp8266_fault_latch(h, observation, now);
     return contained == ESP8266_OK ? status : contained;
 }
 
@@ -7977,7 +8086,8 @@ esp8266_status_t esp8266_pull_rx(esp8266_handle_t *h,
     const esp8266_command_t cmd = {
         .command = {text, n}, .effects = ESP8266_AT_EFFECT_NETWORK
     };
-    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id, false, false);
+    esp8266_status_t status = esp8266_submit_validate(h, &cmd, id,
+        ESP8266_SUBMIT_TYPED);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -8434,8 +8544,10 @@ static esp8266_status_t esp8266_ready_execute(
     const esp8266_port_t *port = h->port;
     esp8266_time_t now = port->required.now_ms(port->context);
     if (!h->synchronized || !h->profile || !h->session_id || h->fault.latched) {
-        return esp8266_ready_fault(h, ESP8266_ERROR_SYNC_LOST, 0u,
-                                   ESP8266_ERROR_SOURCE_TRANSACTION, now);
+        return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                0u, ESP8266_ERROR_SYNC_LOST,
+                ESP8266_ERROR_SOURCE_TRANSACTION
+            }, now);
     }
 #if ESP8266_ENABLE_TCP_SERVER
     if (h->network.server.executor_active && h->terminal.state == ESP8266_MAILBOX_EMPTY &&
@@ -8448,16 +8560,25 @@ static esp8266_status_t esp8266_ready_execute(
     work->rx_bytes = rx.count;
     now = port->required.now_ms(port->context);
     if (rx.status != ESP8266_OK && rx.status != ESP8266_ERROR_BUSY) {
-        return esp8266_ready_fault(h, rx.status, rx.faults, ESP8266_ERROR_SOURCE_UART, now);
+        return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                rx.faults, rx.status,
+                ESP8266_ERROR_SOURCE_UART
+            }, now);
     }
     esp8266_status_t status = esp8266_parser_guard(&h->parser, now, false);
     if (status != ESP8266_OK) {
-        return esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_PARSER, now);
+        return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                0u, status,
+                ESP8266_ERROR_SOURCE_PARSER
+            }, now);
     }
     status = esp8266_ready_stop(h, now);
     if (status != ESP8266_PENDING) {
         return status == ESP8266_OK ? status :
-            esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_TRANSACTION, now);
+            esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                0u, status,
+                ESP8266_ERROR_SOURCE_TRANSACTION
+            }, now);
     }
     if (rx.status == ESP8266_ERROR_BUSY) {
         return ESP8266_PENDING;
@@ -8475,8 +8596,10 @@ static esp8266_status_t esp8266_ready_execute(
             !target || h->transaction.network_conflict ||
             (target->state != ESP8266_CONNECTION_OPEN &&
              (!h->transaction.network_seen || h->transaction.pull_written != h->transaction.pull_actual))) {
-            return esp8266_ready_fault(h, ESP8266_ERROR_CONNECTION_LOST, 0u,
-                                       ESP8266_ERROR_SOURCE_NETWORK, now);
+            return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                0u, ESP8266_ERROR_CONNECTION_LOST,
+                ESP8266_ERROR_SOURCE_NETWORK
+            }, now);
         }
         input.recvdata = (esp8266_recvdata_grammar_t){
             .max_actual_length = h->transaction.pull_requested,
@@ -8488,8 +8611,10 @@ static esp8266_status_t esp8266_ready_execute(
 #endif
 #endif
     if (h->parser.state != ESP8266_PARSER_TEXT && !stream) {
-        return esp8266_ready_fault(h, ESP8266_ERROR_PROTOCOL, 0u,
-                                   ESP8266_ERROR_SOURCE_PARSER, now);
+        return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                0u, ESP8266_ERROR_PROTOCOL,
+                ESP8266_ERROR_SOURCE_PARSER
+            }, now);
     }
     size_t parsed = 0u;
     while (parsed < budget->max_rx_bytes &&
@@ -8517,12 +8642,17 @@ static esp8266_status_t esp8266_ready_execute(
             status = esp8266_stream_payload(h, &token);
 #endif
             return status == ESP8266_PENDING ? status :
-                esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_NETWORK, now);
+                esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                0u, status,
+                ESP8266_ERROR_SOURCE_NETWORK
+            }, now);
         }
 #endif
         if (token.status != ESP8266_OK || !token.consumed) {
-            return esp8266_ready_fault(h, token.status == ESP8266_OK ?
-                ESP8266_ERROR_PARSER : token.status, 0u, ESP8266_ERROR_SOURCE_PARSER, now);
+            return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                0u, token.status == ESP8266_OK ? ESP8266_ERROR_PARSER : token.status,
+                ESP8266_ERROR_SOURCE_PARSER
+            }, now);
         }
         parsed += token.consumed;
         /* Only the expected pull may authorize +CIPRECVDATA. */
@@ -8540,8 +8670,10 @@ static esp8266_status_t esp8266_ready_execute(
               h->config.workspace.line.data[3] != (uint8_t)'D') &&
               !recvdata_expected))) {
             now = port->required.now_ms(port->context);
-            return esp8266_ready_fault(h, ESP8266_ERROR_PROTOCOL, 0u,
-                                       ESP8266_ERROR_SOURCE_PARSER, now);
+            return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                0u, ESP8266_ERROR_PROTOCOL,
+                ESP8266_ERROR_SOURCE_PARSER
+            }, now);
         }
         if (token.kind == ESP8266_PARSE_MORE) {
             continue;
@@ -8557,7 +8689,10 @@ static esp8266_status_t esp8266_ready_execute(
                        )) {
             status = esp8266_parser_guard(&h->parser, now, false);
             if (status != ESP8266_OK) {
-                return esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_PARSER, now);
+                return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                0u, status,
+                ESP8266_ERROR_SOURCE_PARSER
+            }, now);
             }
 #if ESP8266_ENABLE_TCP && ESP8266_ENABLE_PASSIVE_RX && (ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER)
             status = esp8266_pull_active(h) && token.kind == ESP8266_PARSE_FRAME_START ?
@@ -8566,13 +8701,19 @@ static esp8266_status_t esp8266_ready_execute(
             status = esp8266_stream_header(h, &token, now);
 #endif
             return status == ESP8266_PENDING ? status :
-                esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_NETWORK, now);
+                esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                0u, status,
+                ESP8266_ERROR_SOURCE_NETWORK
+            }, now);
         }
 #endif
         status = esp8266_ready_stop(h, now);
         if (status != ESP8266_PENDING) {
             return status == ESP8266_OK ? status :
-                esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_TRANSACTION, now);
+                esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                0u, status,
+                ESP8266_ERROR_SOURCE_TRANSACTION
+            }, now);
         }
         if (token.kind == ESP8266_PARSE_LINE) {
             status = esp8266_ready_line(h, &token.bytes, now);
@@ -8587,7 +8728,10 @@ static esp8266_status_t esp8266_ready_execute(
             status = ESP8266_ERROR_PROTOCOL;
         }
         if (status != ESP8266_OK && status != ESP8266_PENDING) {
-            return esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_TRANSACTION, now);
+            return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                0u, status,
+                ESP8266_ERROR_SOURCE_TRANSACTION
+            }, now);
         }
         return status;
     }
@@ -8605,7 +8749,10 @@ static esp8266_status_t esp8266_ready_execute(
                 return ESP8266_PENDING;
             }
             if (status != ESP8266_OK) {
-                return esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_PORT, now);
+                return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                0u, status,
+                ESP8266_ERROR_SOURCE_PORT
+            }, now);
             }
         }
 #if ESP8266_ENABLE_TCP_SERVER
@@ -8620,8 +8767,10 @@ static esp8266_status_t esp8266_ready_execute(
           h->transaction.network_observation == ESP8266_NET_OBS_CONNECT) ||
          h->transaction.network_observation == ESP8266_NET_OBS_CLOSE) &&
         (!h->network.table_valid || h->transaction.network_conflict)) {
-        return esp8266_ready_fault(h, ESP8266_ERROR_CONNECTION_LOST, 0u,
-                                   ESP8266_ERROR_SOURCE_NETWORK, now);
+        return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                0u, ESP8266_ERROR_CONNECTION_LOST,
+                ESP8266_ERROR_SOURCE_NETWORK
+            }, now);
     }
 #endif
     if (!budget->max_tx_bytes) {
@@ -8643,9 +8792,10 @@ static esp8266_status_t esp8266_ready_execute(
     now = port->required.now_ms(port->context);
     if (tx.status != ESP8266_OK && tx.status != ESP8266_PENDING &&
         tx.status != ESP8266_ERROR_BUSY && tx.status != ESP8266_ERROR_NO_DATA) {
-        return esp8266_ready_fault(h, tx.status, 0u,
-            tx.status == ESP8266_ERROR_UART ? ESP8266_ERROR_SOURCE_UART :
-            ESP8266_ERROR_SOURCE_TRANSACTION, now);
+        return esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                0u, tx.status,
+                tx.status == ESP8266_ERROR_UART ? ESP8266_ERROR_SOURCE_UART : ESP8266_ERROR_SOURCE_TRANSACTION
+            }, now);
     }
     /* A phase transition cannot hide the expiration of the old TX guard. */
     if (esp8266_pending_due(now, old_deadline, true)) {
@@ -8653,7 +8803,10 @@ static esp8266_status_t esp8266_ready_execute(
     }
     status = esp8266_ready_stop(h, now);
     return status == ESP8266_PENDING || status == ESP8266_OK ? status :
-        esp8266_ready_fault(h, status, 0u, ESP8266_ERROR_SOURCE_TRANSACTION, now);
+        esp8266_ready_fault(h, &(esp8266_fault_observation_t){
+                0u, status,
+                ESP8266_ERROR_SOURCE_TRANSACTION
+            }, now);
 }
 
 static esp8266_status_t esp8266_ready_process(
