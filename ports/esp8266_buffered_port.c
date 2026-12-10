@@ -141,16 +141,21 @@ void esp8266_buffered_port_fault(esp8266_buffered_port_t *backend, uint32_t faul
 }
 
 size_t esp8266_buffered_port_tx_take(
-    esp8266_buffered_port_t *backend, uint8_t *destination, size_t capacity,
-    uint32_t *ticket)
+    esp8266_buffered_port_t *backend,
+    const esp8266_buffered_tx_staging_t *staging,
+    uint32_t *ticket
+)
 {
+    if (!backend || !staging || !staging->data || !staging->capacity || !ticket) {
+        return 0u;
+    }
     const uintptr_t state = backend->config.enter(backend->config.context);
     size_t count = 0u;
-    if (!backend->faults && !backend->active_ticket && capacity && backend->tx.count) {
+    if (!backend->faults && !backend->active_ticket && backend->tx.count) {
         if (!backend->next_ticket) {
             backend->faults |= ESP8266_IO_ASYNC_ERROR;
         } else {
-            count = esp8266_buffered_read(&backend->tx, destination, capacity);
+            count = esp8266_buffered_read(&backend->tx, staging->data, staging->capacity);
             backend->active_ticket = backend->next_ticket++;
             *ticket = backend->active_ticket;
         }

@@ -163,7 +163,8 @@ static void pump(fixture_t *f)
 {
     uint8_t byte;
     uint32_t ticket = 0u;
-    if (!esp8266_buffered_port_tx_take(&f->uart, &byte, 1u, &ticket)) {
+    if (!esp8266_buffered_port_tx_take(&f->uart,
+        &(const esp8266_buffered_tx_staging_t){.data = &byte, .capacity = 1u}, &ticket)) {
         return;
     }
     assert(f->qualified && !f->inactive && f->written < sizeof(f->wire));

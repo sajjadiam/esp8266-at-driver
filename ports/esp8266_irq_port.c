@@ -136,8 +136,10 @@ void esp8266_irq_port_service(esp8266_irq_port_t *b)
     if (!b->ticket && !r.faults) {
         const size_t limit = b->config.staging_capacity < b->config.tx_budget ?
             b->config.staging_capacity : b->config.tx_budget;
-        b->length = esp8266_buffered_port_tx_take(
-            &b->buffered, b->config.staging, limit, &b->ticket);
+        const esp8266_buffered_tx_staging_t staging = {
+            .data = b->config.staging, .capacity = limit
+        };
+        b->length = esp8266_buffered_port_tx_take(&b->buffered, &staging, &b->ticket);
     }
     if (!b->ticket) {
         ops->select_tx_irq(context, ESP8266_IRQ_TX_OFF);

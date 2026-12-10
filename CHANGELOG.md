@@ -4,6 +4,9 @@
 
 ### API migration (unreleased)
 
+- `esp8266_buffered_port_tx_take` now accepts `(backend, staging, ticket)`.
+  Supply `esp8266_buffered_tx_staging_t` with data and capacity. The descriptor
+  is not retained; physical staging lifetime and ticket retirement are unchanged.
 - `esp8266_build_command` now accepts `(handle, request, output)`.
   Set `esp8266_command_output_t.destination` and `.written`; neither
   pointer is retained and both outputs remain unchanged on failure.

@@ -78,16 +78,19 @@ static void test_queue(size_t capacity)
         w = p->required.write_tx(p->context, input, 1u);
         assert(w.status == ESP8266_IO_BUSY && !w.accepted);
         uint32_t ticket = 0u;
-        assert(esp8266_buffered_port_tx_take(&b, copy, 1u, &ticket) == 1u);
+        assert(esp8266_buffered_port_tx_take(&b,
+            &(const esp8266_buffered_tx_staging_t){.data = copy, .capacity = 1u}, &ticket) == 1u);
         assert(ticket && copy[0] == input[0]);
         assert(p->optional.query_tx_idle(p->context) == ESP8266_IO_BUSY);
         uint32_t other = 0u;
-        assert(!esp8266_buffered_port_tx_take(&b, copy, capacity, &other) && !other);
+        assert(!esp8266_buffered_port_tx_take(&b,
+            &(const esp8266_buffered_tx_staging_t){.data = copy, .capacity = capacity}, &other) && !other);
         assert(!esp8266_buffered_port_tx_finish(&b, ticket + 1u, true));
         assert(p->required.write_tx(p->context, input, 1u).accepted == 1u);
         assert(esp8266_buffered_port_tx_finish(&b, ticket, true));
         assert(!esp8266_buffered_port_tx_finish(&b, ticket, true));
-        assert(esp8266_buffered_port_tx_take(&b, copy, capacity, &other) == capacity);
+        assert(esp8266_buffered_port_tx_take(&b,
+            &(const esp8266_buffered_tx_staging_t){.data = copy, .capacity = capacity}, &other) == capacity);
         assert(other != ticket && !memcmp(copy, input + 1u, capacity - 1u) &&
             copy[capacity - 1u] == input[0]);
         /* Queue is now empty but old data may still reach the UART. */
@@ -119,12 +122,29 @@ static void test_copy_and_failure(void)
     assert(esp8266_buffered_port_init(&b, &config));
     assert(b.port.required.write_tx(&b, input, 3u).accepted == 3u);
     memset(input, 'x', 3u);
-    uint32_t ticket = 0u;
-    assert(esp8266_buffered_port_tx_take(&b, copy, 1u, &ticket) == 1u && copy[0] == 'a');
+    uint32_t ticket = 99u;
+    memset(copy, 0xA5, sizeof(copy));
+    const esp8266_buffered_tx_staging_t staging = {copy, sizeof(copy)};
+    const esp8266_buffered_tx_staging_t empty = {copy, 0u};
+    const esp8266_buffered_tx_staging_t invalid = {NULL, sizeof(copy)};
+    const size_t entered = f.entered;
+    assert(!esp8266_buffered_port_tx_take(NULL, &staging, &ticket));
+    assert(!esp8266_buffered_port_tx_take(&b, NULL, &ticket));
+    assert(!esp8266_buffered_port_tx_take(&b, &empty, &ticket));
+    assert(!esp8266_buffered_port_tx_take(&b, &invalid, &ticket));
+    assert(!esp8266_buffered_port_tx_take(&b, &staging, NULL));
+    assert(ticket == 99u && b.tx.count == 3u && b.next_ticket == 1u);
+    assert(!b.active_ticket && f.entered == entered);
+    assert(copy[0] == UINT8_C(0xA5) && copy[1] == UINT8_C(0xA5) &&
+        copy[2] == UINT8_C(0xA5));
+    ticket = 0u;
+    assert(esp8266_buffered_port_tx_take(&b,
+        &(const esp8266_buffered_tx_staging_t){.data = copy, .capacity = 1u}, &ticket) == 1u && copy[0] == 'a');
     assert(esp8266_buffered_port_tx_finish(&b, ticket, false));
     assert(b.port.required.read_rx(&b, NULL, 0u).faults == ESP8266_IO_ASYNC_ERROR);
     assert(b.port.optional.query_tx_idle(&b) == ESP8266_IO_BUSY);
-    assert(!esp8266_buffered_port_tx_take(&b, copy, sizeof(copy), &ticket));
+    assert(!esp8266_buffered_port_tx_take(&b,
+        &(const esp8266_buffered_tx_staging_t){.data = copy, .capacity = sizeof(copy)}, &ticket));
     esp8266_buffered_port_tx_shutdown(&b);
     assert(b.port.optional.query_tx_idle(&b) == ESP8266_IO_OK);
     assert(!tx[0] && !tx[1] && !tx[2]);
@@ -133,9 +153,11 @@ static void test_copy_and_failure(void)
     assert(esp8266_buffered_port_init(&b, &config));
     b.next_ticket = UINT32_MAX;
     assert(b.port.required.write_tx(&b, input, 2u).accepted == 2u);
-    assert(esp8266_buffered_port_tx_take(&b, copy, 1u, &ticket) == 1u && ticket == UINT32_MAX);
+    assert(esp8266_buffered_port_tx_take(&b,
+        &(const esp8266_buffered_tx_staging_t){.data = copy, .capacity = 1u}, &ticket) == 1u && ticket == UINT32_MAX);
     assert(esp8266_buffered_port_tx_finish(&b, ticket, true));
-    assert(!esp8266_buffered_port_tx_take(&b, copy, 1u, &ticket));
+    assert(!esp8266_buffered_port_tx_take(&b,
+        &(const esp8266_buffered_tx_staging_t){.data = copy, .capacity = 1u}, &ticket));
     assert(b.port.required.read_rx(&b, NULL, 0u).faults == ESP8266_IO_ASYNC_ERROR);
     esp8266_buffered_port_tx_shutdown(&b);
     assert(!f.locked && f.entered == f.left);

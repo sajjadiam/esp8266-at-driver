@@ -68,14 +68,27 @@ size_t esp8266_buffered_port_rx_push(
 /** @brief Latch UART or asynchronous TX fault bits. Never silently clears them. */
 void esp8266_buffered_port_fault(esp8266_buffered_port_t *backend, uint32_t faults);
 
+/** @brief Hardware-owned writable TX staging span; descriptor is not retained. */
+typedef struct {
+    uint8_t *data; /**< Writable staging memory. */
+    size_t capacity; /**< Maximum bytes to claim. */
+} esp8266_buffered_tx_staging_t;
+
 /** @brief Copy one TX batch to hardware-owned staging and issue a unique ticket.
  * @details At most one outstanding batch. Zero progress leaves ticket unchanged.
  *     Destination must remain owned by the backend hardware until physical
  *     completion. Never start a transfer without a successful claim.
+ *     The staging descriptor itself is only read during this call.
+ *     A zero capacity or NULL descriptor, data, backend or ticket returns zero.
+ * @pre Non-NULL backend is initialized; staging bytes and ticket are disjoint
+ *     from queue storage, descriptor and live backend state (except the
+ *     caller's external ticket field). Descriptors are stable during this call.
  */
 size_t esp8266_buffered_port_tx_take(
-    esp8266_buffered_port_t *backend, uint8_t *destination, size_t capacity,
-    uint32_t *ticket);
+    esp8266_buffered_port_t *backend,
+    const esp8266_buffered_tx_staging_t *staging,
+    uint32_t *ticket
+);
 
 /** @brief Retire a matching ticket only after UART and producer are physically idle.
  * @pre Hardware has proven DMA/ISR, FIFO and shift register can emit no batch bytes.

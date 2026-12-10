@@ -34,6 +34,9 @@ No MCU, HAL, RTOS, heap or C11 atomic library dependency is introduced.
   sticky until external teardown and reinit; no read silently clears them.
 - Schedule TX service independently of core calls. tx_take copies one batch into
   hardware-owned staging and marks a ticket active before hardware starts.
+  Pass an `esp8266_buffered_tx_staging_t` descriptor (data and capacity) to
+  `esp8266_buffered_port_tx_take(backend, &staging, &ticket)`. Only the
+  hardware-owned bytes, not the descriptor, must outlive the call.
   Keep staging stable until physical completion. Call tx_finish only after actual
   UART transmission complete, including DMA/ISR, FIFO and shift register; never
   on DMA TC alone. One active batch limits throughput but avoids unproven overlap.

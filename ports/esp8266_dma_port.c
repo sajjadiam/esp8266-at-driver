@@ -198,8 +198,10 @@ void esp8266_dma_port_service(esp8266_dma_port_t *b)
     if (!b->ticket && !r.faults) {
         const size_t limit = b->config.tx_budget < b->config.tx_staging_capacity ?
             b->config.tx_budget : b->config.tx_staging_capacity;
-        b->tx_length = esp8266_buffered_port_tx_take(
-            &b->buffered, b->config.tx_staging, limit, &b->ticket);
+        const esp8266_buffered_tx_staging_t staging = {
+            .data = b->config.tx_staging, .capacity = limit
+        };
+        b->tx_length = esp8266_buffered_port_tx_take(&b->buffered, &staging, &b->ticket);
     }
     if (!b->ticket) {
         return;
