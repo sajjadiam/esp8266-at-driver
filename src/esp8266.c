@@ -2177,8 +2177,8 @@ esp8266_status_t esp8266_server_execute_start(
     if (h->server_result.pending || h->network.server.executor_active) {
         return ESP8266_ERROR_BUSY;
     }
-    esp8266_server_state_t next = {0};
-    esp8266_status_t status = esp8266_server_plan_stage(h, request, &next.plan);
+    esp8266_server_plan_t plan = {0};
+    const esp8266_status_t status = esp8266_server_plan_stage(h, request, &plan);
     if (status != ESP8266_OK) {
         return status;
     }
@@ -2198,16 +2198,33 @@ esp8266_status_t esp8266_server_execute_start(
     if (!esp8266_submit_options(h, &options, false)) {
         return ESP8266_ERROR_INVALID_CONFIG;
     }
-    /* begin clears its target, so initialize the phase separately from the plan. */
-    next.session_id = h->session_id;
-    next.phase = ESP8266_SERVER_QUERY;
-    next.port = request->config.port;
-    next.max_connections = request->config.max_connections;
-    next.started_ms = h->port->required.now_ms(h->port->context);
-    next.interval_ms = request->overall_ms;
-    next.executor_status = ESP8266_PENDING;
-    next.executor_active = true;
-    h->network.server = next;
+    /* No state or workspace writes until preflight and the clock read
+     * have completed. Only the plan needs full private staging. */
+    const esp8266_session_id_t session = h->session_id;
+    const uint16_t port = request->config.port;
+    const uint16_t maximum = request->config.max_connections;
+    const esp8266_time_t started = h->port->required.now_ms(h->port->context);
+    const uint32_t interval = request->overall_ms;
+
+    /* Serialized, non-failing commit: initialize every state member,
+     * including stale inactive metadata, without a second full state object. */
+    esp8266_server_state_t *s = &h->network.server;
+    s->session_id = session;
+    s->last_id = 0u;
+    s->active_id = 0u;
+    s->phase = ESP8266_SERVER_QUERY;
+    s->listener = ESP8266_LISTENER_UNKNOWN;
+    s->evidence = ESP8266_SERVER_EVIDENCE_NONE;
+    s->port = port;
+    s->max_connections = maximum;
+    s->plan = plan;
+    s->started_ms = started;
+    s->interval_ms = interval;
+    s->executor_status = ESP8266_PENDING;
+    s->inbound_owned = false;
+    s->limit_confirmed = false;
+    s->timeout_confirmed = false;
+    s->executor_active = true;
     esp8266_server_result_begin(h, false, first_child);
     return ESP8266_PENDING;
 }

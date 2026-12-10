@@ -894,6 +894,71 @@ static uint32_t rejected_clock(void *context)
     return 0u;
 }
 
+/* The clock callback must observe the old state and untouched wire storage.
+ * This is a read-only observation, not reentrant driver execution. */
+static uint32_t clock_before_server_commit(void *context)
+{
+    const fixture_t *f = context;
+    const esp8266_server_state_t *s = &f->h.network.server;
+    assert(!s->session_id && !s->executor_active && !s->inbound_owned);
+    assert(s->last_id == 17u && s->active_id == 18u);
+    assert(s->phase == ESP8266_SERVER_BLOCKED && s->limit_confirmed);
+    assert(s->plan.query.length == 1u && s->plan.query.data[0] == 0xA5u);
+    assert(f->h.next_transaction_id == 1u && !f->h.server_result.parent_id);
+    assert(f->wire[0] == 0xA5u && !f->written && !f->phase);
+    return f->now;
+}
+
+static void test_server_commit(void)
+{
+    fixture_t f;
+    setup(&f);
+    f.now = UINT32_MAX - 2u;
+    memset(f.wire, 0xA5, sizeof(f.wire));
+    esp8266_server_state_t *s = &f.h.network.server;
+    /* Inactive, unowned metadata was also cleared by the old whole-state
+     * assignment; preserve that behavior rather than tightening admission. */
+    s->last_id = 17u;
+    s->active_id = 18u;
+    s->phase = ESP8266_SERVER_BLOCKED;
+    s->listener = ESP8266_LISTENER_ACTIVE;
+    s->evidence = ESP8266_SERVER_EVIDENCE_INVALID;
+    s->limit_confirmed = true;
+    s->timeout_confirmed = true;
+    s->plan.query.length = 1u;
+    s->plan.query.data[0] = 0xA5u;
+    s->executor_status = ESP8266_ERROR_PROTOCOL;
+    f.port.required.now_ms = clock_before_server_commit;
+
+    assert(esp8266_server_execute_start(&f.h, &start_request) == ESP8266_PENDING);
+    assert(s->session_id == f.h.session_id && !s->last_id && !s->active_id);
+    assert(s->phase == ESP8266_SERVER_QUERY && s->listener == ESP8266_LISTENER_UNKNOWN);
+    assert(s->evidence == ESP8266_SERVER_EVIDENCE_NONE);
+    assert(s->executor_active && !s->inbound_owned &&
+           !s->limit_confirmed && !s->timeout_confirmed);
+    assert(s->executor_status == ESP8266_PENDING && s->started_ms == f.now &&
+           s->interval_ms == start_request.overall_ms);
+    assert(s->port == start_request.config.port &&
+           s->max_connections == start_request.config.max_connections);
+    const esp8266_server_text_t *const texts[] = {
+        &s->plan.query, &s->plan.limit, &s->plan.start, &s->plan.timeout, &s->plan.stop
+    };
+    const char *const expected[] = {
+        commands[0], commands[1], commands[2], commands[3], commands[7]
+    };
+    for (size_t i = 0u; i < sizeof(texts) / sizeof(texts[0]); ++i) {
+        assert(texts[i]->length == strlen(expected[i]) - 2u);
+        assert(!memcmp(texts[i]->data, expected[i], texts[i]->length));
+        for (size_t j = texts[i]->length; j < sizeof(texts[i]->data); ++j) {
+            assert(!texts[i]->data[j]);
+        }
+    }
+    assert(f.h.server_result.parent_id == 1u &&
+           f.h.server_result.first_child_id == 2u &&
+           f.h.next_transaction_id == 2u && !f.h.server_result.pending);
+    assert(f.wire[0] == 0xA5u && !f.written && !f.phase);
+}
+
 static void test_admission_atomic(void)
 {
     static const esp8266_status_t expected[] = {
@@ -980,6 +1045,7 @@ int main(void)
     test_lifecycle(true);
 #endif
     test_admission_atomic();
+    test_server_commit();
     test_rejections();
     test_socket_operations();
     test_server_full_report();

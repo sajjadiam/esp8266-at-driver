@@ -221,6 +221,38 @@ its matrix and ARM resource results were still pending when this
 candidate was prepared. Do not treat either candidate as a measured
 resource improvement until matched ARM results are available.
 
+### P2-01C measured bootstrap improvement (2026-12-10)
+
+Revision 7916876c548813dfdbf9a9e907e643574b3ebf14 passed all
+[Host CI jobs](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48526007763)
+and [ARM CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48526007862).
+
+| Fixture | -Os GC+LTO Flash (B) | Delta vs 9ad271d (B) | Static RAM (B) |
+| --- | ---: | ---: | ---: |
+| softap_server | 36576 | -188 | 12296 |
+| softap_server_low_memory | 35808 | -184 | 4104 |
+| softap_server_shared_rx | 36768 | -184 | 4104 |
+| tcp_client | 32072 | -180 | 12128 |
+| full_switches | 50636 | -188 | 12776 |
+
+The low-memory non-LTO GCC bootstrap_probe_step single frame decreased
+from 160 to 120 B. Keep the bootstrap refactor. The READY candidate
+070d624 passed GCC and Clang; its matrix and ARM measurement were still
+in progress when P2-02A was prepared.
+
+### P2-02A server admission staging
+
+Keep a private, zero-initialized five-command plan rather than a full
+temporary server state. Preserve the existing preflight order and error
+precedence. Sample the clock before any publication; initialize every
+server state member during the serialized non-failing commit, then
+reserve the parent result/ID. Do not write live workspaces on rejection.
+The existing eight atomic-rejection tests remain; the new successful
+commit test checks the precommit clock observation, stale inactive state
+reset, all five wire spans and their zero tails, and parent identity.
+No static RAM reduction is expected from this change. Compare its
+actual stack and Flash against 070d624 once target CI completes.
+
 ## Ordered board regression
 
 Preserve the previous bench identity and port evidence in the
