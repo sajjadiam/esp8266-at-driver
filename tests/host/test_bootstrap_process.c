@@ -157,6 +157,8 @@ static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COU
         .required_capabilities = ESP8266_FW_WIFI_STA},
     [ESP8266_CMD_CIPAPMAC][ESP8266_AT_QUERY] = {.supported = true,
         .required_capabilities = ESP8266_FW_WIFI_AP},
+    [ESP8266_CMD_CWDHCPS][ESP8266_AT_QUERY] = {.supported = true,
+        .required_capabilities = ESP8266_FW_BASE_AT},
     [ESP8266_CMD_CWDHCPS][ESP8266_AT_SET] = {.supported = true,
         .required_capabilities = ESP8266_FW_WIFI_AP,
         .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK},
@@ -1556,6 +1558,28 @@ static void wifi_dhcp_server_case(fixture_t *f, size_t rx, size_t tx)
         assert(f->h.wifi.ap_lease_known && f->h.wifi.ap_dhcp_enabled &&
             f->h.wifi.ap_ipv4_known);
     }
+    const char *const pool_replies[] = {
+        "+CWDHCPS:1,\"192.168.9.10\",\"192.168.9.20\"\r\nOK\r\n",
+        "+CWDHCPS:2880,192.168.9.10,192.168.9.20\r\nOK\r\n"
+    };
+    for (size_t i = 0u; i < 2u; ++i) {
+        wifi_wire(f, "AT+CWDHCPS?\r\n", pool_replies[i]);
+        assert(esp8266_wifi_query_dhcp_pool(&f->h, &id) == ESP8266_PENDING);
+        result = wifi_result(f, rx, tx, id);
+        assert(result.status == ESP8266_OK && result.dhcp_pool_valid);
+        assert(result.dhcp_pool.enabled && result.dhcp_pool.lease_time_s == lease_seconds[i]);
+        assert(!memcmp(&result.dhcp_pool.start_address, &config.start_address,
+            sizeof(config.start_address)));
+        assert(!memcmp(&result.dhcp_pool.end_address, &config.end_address,
+            sizeof(config.end_address)));
+        assert(!result.interface_ipv4_valid && !result.dhcp_state_valid);
+        assert(f->h.wifi.ap_lease_known && f->h.wifi.ap_ipv4_known);
+    }
+    wifi_wire(f, "AT+CWDHCPS?\r\n", "ERROR\r\n");
+    assert(esp8266_wifi_query_dhcp_pool(&f->h, &id) == ESP8266_PENDING);
+    result = wifi_result(f, rx, tx, id);
+    assert(result.status == ESP8266_ERROR_FIRMWARE && !result.dhcp_pool_valid);
+    assert(!f->h.wifi.ap_lease_known);
     const char *wire = "AT+CWDHCPS=1,3,\"192.168.9.10\",\"192.168.9.20\"\r\n";
     wifi_wire(f, wire, "OK\r\n");
     assert(esp8266_wifi_configure_dhcp_server(&f->h, &config, &id) == ESP8266_PENDING);
