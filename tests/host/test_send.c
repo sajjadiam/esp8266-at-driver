@@ -722,6 +722,98 @@ static void test_command_rx_fairness(void)
     assert(!work.tx_bytes && f.count == 1u && !f.h.synchronized);
 }
 
+/* A qualified prompt already owns the payload phase. Benign, drained
+ * asynchronous text must not starve that phase, even before its first byte. */
+static void test_payload_rx_fairness(void)
+{
+    static const char urc[] = "WIFI CONNECTED\r\n";
+    const esp8266_budget_t budget = {32u, 16u, 1u, 0u};
+    fixture_t f;
+    setup_admission(&f, ESP8266_TX_BORROWED, true);
+    prompt_chain(&f);
+    f.limit = 1u;
+    esp8266_work_t work;
+    for (size_t i = 0u; i < sizeof(payload); ++i) {
+        feed_command_rx(&f, urc, sizeof(urc) - 1u);
+        assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+        assert(work.rx_bytes == sizeof(urc) - 1u && work.tx_bytes == 1u);
+        assert(f.count == 16u + i + 1u);
+    }
+    assert(f.h.transaction.state == ESP8266_TRANSACTION_WAIT_SEND_RESULT);
+    assert(!memcmp(f.captured + 16u, payload, sizeof(payload)));
+
+    /* A retained close must be dispatched before offering payload. */
+    setup_admission(&f, ESP8266_TX_BORROWED, true);
+    prompt_chain(&f);
+    const char closed[] = "WIFI CONNECTED\r\n1,CLOSED\r\n";
+    feed_command_rx(&f, closed, sizeof(closed) - 1u);
+    assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+    assert(!work.tx_bytes && f.count == 16u);
+    const esp8266_status_t status = esp8266_process(&f.h, &budget, &work);
+    assert(status == ESP8266_PENDING || status == ESP8266_ERROR_CONNECTION_LOST);
+    assert(!work.tx_bytes && f.count == 16u);
+    if (f.h.terminal.state == ESP8266_MAILBOX_RESERVED) {
+        assert(esp8266_process(&f.h, &budget, &work) == ESP8266_ERROR_CONNECTION_LOST);
+    }
+    assert(!work.tx_bytes && f.count == 16u && !f.h.synchronized);
+}
+
+#if ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER
+/* Exercise final frame boundaries in both TX phases with a fragmented
+ * binary token. No TX is permitted until all bytes are committed to RX. */
+static void test_binary_rx_fairness(void)
+{
+    static const uint8_t frame[] = "+IPD,1,7:\x00OK\r\n>\xff";
+    static const uint8_t binary[] = {0u, 'O', 'K', '\r', '\n', '>', 255u};
+    for (unsigned int phase = 0u; phase < 2u; ++phase) {
+        for (size_t rx = 1u; rx <= 32u; rx *= 2u) {
+            fixture_t f;
+            setup_admission(&f, ESP8266_TX_BORROWED, true);
+            esp8266_profile_t active = profile;
+            uint8_t storage[sizeof(binary)];
+            active.limits.max_frame_length = sizeof(storage);
+            f.h.profile = &active;
+            f.h.firmware_caps.known |= ESP8266_FW_ACTIVE_RX;
+            f.h.firmware_caps.supported |= ESP8266_FW_ACTIVE_RX;
+            f.h.network.rx_mode = ESP8266_RX_MODE_ACTIVE;
+            f.h.network.remote_info_known = true;
+            f.h.config.network.max_rx_chunk_size = 3u;
+#if ESP8266_ENABLE_RX_LINEAR_BUFFER
+            f.h.config.features |= ESP8266_FEATURE_RX_LINEAR;
+            f.links[0].rx.mode = ESP8266_RX_STORAGE_LINEAR;
+#else
+            f.h.config.features |= ESP8266_FEATURE_RX_RING;
+            f.links[0].rx.mode = ESP8266_RX_STORAGE_RING;
+#endif
+            f.links[0].rx.buffer = (esp8266_buffer_t){storage, sizeof(storage)};
+            const esp8266_budget_t budget = {rx, 1u, 1u, 0u};
+            esp8266_work_t work;
+            if (phase) {
+                prompt_chain(&f);
+            } else {
+                assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+            }
+            const size_t before = f.count;
+            feed_command_rx(&f, frame, sizeof(frame) - 1u);
+            for (size_t n = 0u; n < 80u; ++n) {
+                assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+                if (f.links[0].buffered_rx_bytes == sizeof(binary)) {
+                    assert(work.tx_bytes == 1u && f.count == before + 1u);
+                    break;
+                }
+                assert(!work.tx_bytes && f.count == before);
+            }
+            assert(f.links[0].buffered_rx_bytes == sizeof(binary));
+            assert(!memcmp(storage, binary, sizeof(binary)));
+            assert(f.count == before + 1u);
+            assert(f.h.parser.state == ESP8266_PARSER_TEXT);
+            assert(f.h.transaction.state == (phase ?
+                ESP8266_TRANSACTION_PAYLOAD_TX : ESP8266_TRANSACTION_COMMAND_TX));
+        }
+    }
+}
+#endif
+
 /* Neither unrelated text nor a prefix ahead of the accepted offset authorizes TX.
  * A valid prefix does not bypass a zero budget, cancellation, deadline or UART error. */
 static void test_command_echo_containment(void)
@@ -1020,6 +1112,10 @@ int main(void)
     test_partial_command_echo();
     test_command_echo_continuous();
     test_command_rx_fairness();
+    test_payload_rx_fairness();
+#if ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER
+    test_binary_rx_fairness();
+#endif
     test_command_echo_containment();
     test_recv_contract();
     test_recv_executor_faults();
