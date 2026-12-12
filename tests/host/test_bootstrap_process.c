@@ -1577,6 +1577,12 @@ static void wifi_dhcp_server_case(fixture_t *f, size_t rx, size_t tx)
         assert(f->h.wifi.ap_dhcp_known && f->h.wifi.ap_dhcp_enabled == ((masks[i] & 2u) != 0u));
         assert(f->h.wifi.ap_ipv4_known == (i < 2u));
     }
+    wifi_wire(f, "AT+CWDHCP?\r\n", "+CWDHCP:2\r\nOK\r\n");
+    assert(esp8266_wifi_query_dhcp_server(&f->h, &id) == ESP8266_PENDING);
+    assert(esp8266_cancel(&f->h, id) == ESP8266_PENDING);
+    result = wifi_result(f, rx, tx, id);
+    assert(result.outcome == ESP8266_OUTCOME_NOT_EXECUTED && !result.dhcp_state_valid);
+    assert(!f->written && f->h.wifi.ap_dhcp_known && !f->h.wifi.ap_dhcp_enabled);
     wifi_wire(f, "AT+CWDHCP?\r\n", "ERROR\r\n");
     assert(esp8266_wifi_query_dhcp_server(&f->h, &id) == ESP8266_PENDING);
     result = wifi_result(f, rx, tx, id);
@@ -1838,6 +1844,17 @@ static void test_wifi_query_failures(void)
 #endif
 #endif
 #if ESP8266_ENABLE_WIFI_AP
+        {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_query_dhcp_server, "AT+CWDHCP?\r\n", "OK\r\n"},
+        {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_query_dhcp_server, "AT+CWDHCP?\r\n",
+            "+CWDHCP:2\r\n+CWDHCP:3\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_query_dhcp_server, "AT+CWDHCP?\r\n",
+            "+CWDHCP:4\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_query_dhcp_server, "AT+CWDHCP?\r\n",
+            "+CWDHCP:02\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_query_dhcp_server, "AT+CWDHCP?\r\n",
+            "+CWDHCP:\r\nOK\r\n"},
+        {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_query_dhcp_server, "AT+CWDHCP?\r\n",
+            "+CWDHCP:2,1\r\nOK\r\n"},
         {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_qualify_ap_ipv4, "AT+CIPAP?\r\n",
             "+CIPAP:ip:\"192.168.9.1\"\r\n+CIPAP:gateway:\"192.168.9.1\"\r\n"
             "+CIPAP:netmask:\"255.0.255.0\"\r\nOK\r\n"},
