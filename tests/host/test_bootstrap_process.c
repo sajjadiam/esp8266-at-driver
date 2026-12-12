@@ -1538,6 +1538,22 @@ static void wifi_dhcp_server_case(fixture_t *f, size_t rx, size_t tx)
         assert(esp8266_wifi_configure_dhcp_server(&f->h, &bad, &id) ==
             ESP8266_ERROR_INVALID_ARG && id == 99u);
     }
+    /* The documented lease limits are inclusive; check the actual wire
+     * conversion at both ends, including the four-digit minute field. */
+    const uint32_t lease_seconds[] = {60u, UINT32_C(172800)};
+    const char *const lease_wires[] = {
+        "AT+CWDHCPS=1,1,\"192.168.9.10\",\"192.168.9.20\"\r\n",
+        "AT+CWDHCPS=1,2880,\"192.168.9.10\",\"192.168.9.20\"\r\n"
+    };
+    for (size_t i = 0u; i < sizeof(lease_seconds) / sizeof(lease_seconds[0]); ++i) {
+        esp8266_dhcp_server_config_t edge = config;
+        edge.lease_time_s = lease_seconds[i];
+        wifi_wire(f, lease_wires[i], "OK\r\n");
+        assert(esp8266_wifi_configure_dhcp_server(&f->h, &edge, &id) == ESP8266_PENDING);
+        assert(wifi_result(f, rx, tx, id).status == ESP8266_OK);
+        assert(f->h.wifi.ap_lease_known && f->h.wifi.ap_dhcp_enabled &&
+            f->h.wifi.ap_ipv4_known);
+    }
     const char *wire = "AT+CWDHCPS=1,3,\"192.168.9.10\",\"192.168.9.20\"\r\n";
     wifi_wire(f, wire, "OK\r\n");
     assert(esp8266_wifi_configure_dhcp_server(&f->h, &config, &id) == ESP8266_PENDING);
