@@ -94,6 +94,7 @@ static const char *const stems[] = {
     [ESP8266_CMD_CWLAPOPT] = "AT+CWLAPOPT",
     [ESP8266_CMD_CWLAP] = "AT+CWLAP",
     [ESP8266_CMD_CWSAP] = "AT+CWSAP",
+    [ESP8266_CMD_CWLIF] = "AT+CWLIF",
     [ESP8266_CMD_CIPAP] = "AT+CIPAP",
     [ESP8266_CMD_CIPSTAMAC] = "AT+CIPSTAMAC",
     [ESP8266_CMD_CIPAPMAC] = "AT+CIPAPMAC",
@@ -146,6 +147,8 @@ static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COU
         .required_capabilities = ESP8266_FW_WIFI_STA, .effects = ESP8266_AT_EFFECT_PARSER},
     [ESP8266_CMD_CWLAP][ESP8266_AT_EXECUTE] = {.supported = true,
         .required_capabilities = ESP8266_FW_WIFI_STA},
+    [ESP8266_CMD_CWLIF][ESP8266_AT_EXECUTE] = {.supported = true,
+        .required_capabilities = ESP8266_FW_WIFI_AP},
     [ESP8266_CMD_CWSAP][ESP8266_AT_SET] = {.supported = true,
         .required_capabilities = ESP8266_FW_WIFI_AP,
         .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK},
@@ -1835,6 +1838,147 @@ static void wifi_failure_result(fixture_t *f, size_t rx, size_t tx,
 }
 
 #if ESP8266_ENABLE_WIFI_AP
+static void test_dhcp_station_listing(void)
+{
+    static const char first[] = "+CWLIF:192.168.9.10,02:01:02:03:04:05\r\n";
+    static const char rows[] =
+        "+CWLIF:192.168.9.10,02:01:02:03:04:05\r\n"
+        "+CWLIF:\"192.168.9.20\",\"02:AA:BB:CC:DD:EE\"\r\nOK\r\n";
+    const size_t total = sizeof(rows) - sizeof("OK\r\n");
+    const size_t capacities[] = {1u, sizeof(first) - 2u, sizeof(first) - 1u,
+        total - 1u, total, sizeof(rows)};
+    for (size_t rx = 1u; rx <= 4u; rx += 3u) {
+        for (size_t tx = 1u; tx <= 4u; tx += 3u) {
+            fixture_t f;
+            wifi_regression_setup(&f, ESP8266_WIFI_MODE_SOFTAP, rx, tx);
+            uint8_t storage[sizeof(rows) + 1u];
+            esp8266_buffer_t buffer = {storage, sizeof(rows)};
+            esp8266_transaction_id_t id = 99u;
+            assert(esp8266_wifi_list_dhcp_stations(&f.h, &buffer, &id) ==
+                ESP8266_ERROR_INVALID_STATE && id == 99u);
+            wifi_wire(&f, "AT+CWDHCP?\r\n", "+CWDHCP:2\r\nOK\r\n");
+            assert(esp8266_wifi_query_dhcp_server(&f.h, &id) == ESP8266_PENDING);
+            assert(wifi_result(&f, rx, tx, id).status == ESP8266_OK);
+            for (size_t i = 0u; i < sizeof(capacities) / sizeof(capacities[0]); ++i) {
+                memset(storage, 0x5a, sizeof(storage));
+                buffer.capacity = capacities[i];
+                wifi_wire(&f, "AT+CWLIF\r\n", rows);
+                assert(esp8266_wifi_list_dhcp_stations(&f.h, &buffer, &id) == ESP8266_PENDING);
+                const esp8266_session_id_t session = f.h.session_id;
+                for (size_t n = 0u; n < 200u &&
+                        f.h.terminal.state != ESP8266_MAILBOX_PENDING; ++n) {
+                    const esp8266_status_t status = step(&f, rx, tx, 0u);
+                    assert(status == ESP8266_PENDING || status == ESP8266_OK);
+                }
+                assert(f.h.terminal.state == ESP8266_MAILBOX_PENDING);
+                esp8266_transaction_id_t rejected = 99u;
+                assert(esp8266_wifi_list_dhcp_stations(&f.h, &buffer, &rejected) ==
+                    ESP8266_ERROR_BUSY && rejected == 99u);
+                const esp8266_transaction_result_t r = wifi_result(&f, rx, tx, id);
+                const size_t expected = buffer.capacity >= total ? total :
+                    buffer.capacity >= sizeof(first) - 1u ? sizeof(first) - 1u : 0u;
+                assert(r.status == ESP8266_OK && r.outcome == ESP8266_OUTCOME_SUCCEEDED &&
+                    r.session_id == session && r.response_length == expected &&
+                    r.response_truncated == (expected != total));
+                assert(!r.interface_ipv4_valid && !r.interface_mac_valid &&
+                    !r.dhcp_state_valid && !r.dhcp_pool_valid);
+                assert(!memcmp(storage, rows, expected));
+                for (size_t n = expected; n < sizeof(storage); ++n) {
+                    assert(storage[n] == 0x5au);
+                }
+                const esp8266_const_buffer_t response = {storage, expected};
+                esp8266_dhcp_station_t station;
+                size_t at = 0u;
+                if (expected) {
+                    assert(esp8266_wifi_station_next(&response, &at, &station) == ESP8266_OK);
+                    assert(at == sizeof(first) - 1u && station.address.bytes[3] == 10u &&
+                        station.mac.bytes[5] == 5u);
+                }
+                if (expected == total) {
+                    assert(esp8266_wifi_station_next(&response, &at, &station) == ESP8266_OK);
+                    assert(station.address.bytes[3] == 20u && station.mac.bytes[5] == 0xeeu);
+                }
+                assert(esp8266_wifi_station_next(&response, &at, &station) == ESP8266_ERROR_NO_DATA);
+                assert(at == expected && f.h.synchronized);
+            }
+            buffer.capacity = sizeof(rows);
+            wifi_wire(&f, "AT+CWLIF\r\n", "OK\r\n");
+            assert(esp8266_wifi_list_dhcp_stations(&f.h, &buffer, &id) == ESP8266_PENDING);
+            esp8266_transaction_result_t result = wifi_result(&f, rx, tx, id);
+            assert(result.status == ESP8266_OK && !result.response_length && !result.response_truncated);
+            wifi_wire(&f, "AT+CWLIF\r\n", rows);
+            assert(esp8266_wifi_list_dhcp_stations(&f.h, &buffer, &id) == ESP8266_PENDING);
+            assert(esp8266_cancel(&f.h, id) == ESP8266_PENDING);
+            result = wifi_result(&f, rx, tx, id);
+            assert(result.outcome == ESP8266_OUTCOME_NOT_EXECUTED &&
+                !result.response_length && !f.written && f.h.synchronized);
+            wifi_wire(&f, "AT+CWLIF\r\n", "ERROR\r\n");
+            assert(esp8266_wifi_list_dhcp_stations(&f.h, &buffer, &id) == ESP8266_PENDING);
+            result = wifi_result(&f, rx, tx, id);
+            assert(result.status == ESP8266_ERROR_FIRMWARE && !result.response_length);
+        }
+    }
+
+    static const char *const invalid[] = {
+        "+CWLIF:192.168.9.256,02:01:02:03:04:05\r\nOK\r\n",
+        "+CWLIF:224.1.1.1,02:01:02:03:04:05\r\nOK\r\n",
+        "+CWLIF:192.168.9.10,01:01:02:03:04:05\r\nOK\r\n",
+        "+CWLIF:192.168.9.10,00:00:00:00:00:00\r\nOK\r\n",
+        "+CWLIF:192.168.9.10,02:01:02:03:04:0z\r\nOK\r\n",
+        "+CWLIF:192.168.9.10,02:01:02:03:04:05,1\r\nOK\r\n",
+        ("+CWLIF:192.168.9.10,02:01:02:03:04:05\r\n"
+         "+CWLIF:192.168.9.20,00:00:00:00:00:00\r\nOK\r\n"),
+        "", ""
+    };
+    for (size_t rx = 1u; rx <= 4u; rx += 3u) {
+        for (size_t tx = 1u; tx <= 4u; tx += 3u) {
+            for (size_t i = 0u; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+                fixture_t f;
+                wifi_regression_setup(&f, ESP8266_WIFI_MODE_SOFTAP, rx, tx);
+                esp8266_transaction_id_t id = 0u;
+                wifi_wire(&f, "AT+CWDHCP?\r\n", "+CWDHCP:2\r\nOK\r\n");
+                assert(esp8266_wifi_query_dhcp_server(&f.h, &id) == ESP8266_PENDING);
+                assert(wifi_result(&f, rx, tx, id).status == ESP8266_OK);
+                uint8_t storage = 0x5au;
+                esp8266_buffer_t buffer = {&storage, 1u};
+                wifi_wire(&f, "AT+CWLIF\r\n", invalid[i]);
+                assert(esp8266_wifi_list_dhcp_stations(&f.h, &buffer, &id) == ESP8266_PENDING);
+                esp8266_status_t expected = ESP8266_ERROR_PROTOCOL;
+                if (i == 7u) {
+                    for (size_t n = 0u; n < 100u &&
+                            f.h.transaction.state != ESP8266_TRANSACTION_WAIT_RESPONSE; ++n) {
+                        assert(step(&f, rx, tx, 0u) == ESP8266_PENDING);
+                    }
+                    assert(f.h.transaction.state == ESP8266_TRANSACTION_WAIT_RESPONSE);
+                    f.now = f.h.transaction.phase_deadline_ms;
+                    expected = ESP8266_ERROR_TIMEOUT;
+                } else if (i == 8u) {
+                    for (size_t n = 0u; n < 100u && !f.written; ++n) {
+                        assert(step(&f, rx, 1u, 0u) == ESP8266_PENDING);
+                    }
+                    assert(f.written == 1u);
+                    assert(esp8266_cancel(&f.h, id) == ESP8266_PENDING);
+                    expected = ESP8266_ERROR_CANCELED;
+                }
+                wifi_failure_result(&f, rx, tx, id, expected);
+                assert(storage == 0x5au);
+                if (i < 6u) {
+                    const esp8266_const_buffer_t bad = {
+                        (const uint8_t *)invalid[i], strlen(invalid[i])
+                    };
+                    esp8266_dhcp_station_t station;
+                    memset(&station, 0x5a, sizeof(station));
+                    uint8_t before[sizeof(station)];
+                    memcpy(before, &station, sizeof(station));
+                    size_t at = 0u;
+                    assert(esp8266_wifi_station_next(&bad, &at, &station) == ESP8266_ERROR_PROTOCOL);
+                    assert(!at && !memcmp(before, &station, sizeof(station)));
+                }
+            }
+        }
+    }
+}
+
 static void test_dhcp_pool_failures(void)
 {
     static const char *const replies[] = {
@@ -3190,6 +3334,7 @@ int main(void)
         test_wifi_query_failures();
 #if ESP8266_ENABLE_WIFI_AP
         test_dhcp_pool_failures();
+        test_dhcp_station_listing();
 #endif
 #endif
 #if ESP8266_ENABLE_WIFI_STA
