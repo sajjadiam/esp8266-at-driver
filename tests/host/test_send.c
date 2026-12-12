@@ -684,6 +684,44 @@ static void test_command_echo_continuous(void)
     }
 }
 
+/* RX never goes idle: a complete benign URC on every owner pass.
+ * An admitted but unexposed command must still wait. Once started, a
+ * drained complete token can authorize one bounded command TX offer. */
+static void test_command_rx_fairness(void)
+{
+    static const char urc[] = "WIFI CONNECTED\r\n";
+    static const char command[] = "AT+CIPSEND=1,7\r\n";
+    const esp8266_budget_t budget = {32u, 16u, 1u, 0u};
+    fixture_t f;
+    setup_admission(&f, ESP8266_TX_BORROWED, true);
+    f.limit = 1u;
+    esp8266_work_t work;
+    feed_command_rx(&f, urc, sizeof(urc) - 1u);
+    assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+    assert(!work.tx_bytes && !f.count);
+    assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+    assert(work.tx_bytes == 1u && f.count == 1u);
+    for (size_t i = 1u; i < sizeof(command) - 1u; ++i) {
+        feed_command_rx(&f, urc, sizeof(urc) - 1u);
+        assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+        assert(work.rx_bytes == sizeof(urc) - 1u && work.tx_bytes == 1u);
+        assert(f.count == i + 1u);
+    }
+    assert(f.h.transaction.state == ESP8266_TRANSACTION_WAIT_RESPONSE);
+    assert(!memcmp(f.captured, command, sizeof(command) - 1u));
+
+    /* Do not skip a coalesced, as yet unclassified restart token. */
+    setup_admission(&f, ESP8266_TX_BORROWED, true);
+    f.limit = 1u;
+    assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+    const char restart[] = "WIFI CONNECTED\r\nready\r\n";
+    feed_command_rx(&f, restart, sizeof(restart) - 1u);
+    assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+    assert(!work.tx_bytes && f.count == 1u);
+    assert(esp8266_process(&f.h, &budget, &work) == ESP8266_ERROR_SYNC_LOST);
+    assert(!work.tx_bytes && f.count == 1u && !f.h.synchronized);
+}
+
 /* Neither unrelated text nor a prefix ahead of the accepted offset authorizes TX.
  * A valid prefix does not bypass a zero budget, cancellation, deadline or UART error. */
 static void test_command_echo_containment(void)
@@ -981,6 +1019,7 @@ int main(void)
     test_executor(ESP8266_TX_BORROWED);
     test_partial_command_echo();
     test_command_echo_continuous();
+    test_command_rx_fairness();
     test_command_echo_containment();
     test_recv_contract();
     test_recv_executor_faults();
