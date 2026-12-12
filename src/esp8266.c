@@ -1924,6 +1924,7 @@ enum {
     ESP8266_WIFI_OBS_AP_DHCP_OFF,
     ESP8266_WIFI_OBS_AP_IPV4,
     ESP8266_WIFI_OBS_AP_LEASE,
+    ESP8266_WIFI_OBS_AP_DHCP_QUERY,
     ESP8266_WIFI_OBS_STA_IPV4,
     ESP8266_WIFI_OBS_STA_MAC,
     ESP8266_WIFI_OBS_AP_MAC,
@@ -2563,7 +2564,7 @@ static esp8266_status_t esp8266_wifi_admit(
                 return ESP8266_ERROR_INVALID_STATE;
             }
         }
-        if ((observation >= ESP8266_WIFI_OBS_AP && observation <= ESP8266_WIFI_OBS_AP_LEASE) ||
+        if ((observation >= ESP8266_WIFI_OBS_AP && observation <= ESP8266_WIFI_OBS_AP_DHCP_QUERY) ||
             observation == ESP8266_WIFI_OBS_AP_MAC) {
             if (!(h->config.features & ESP8266_FEATURE_WIFI_AP)) {
                 return ESP8266_ERROR_UNSUPPORTED;
@@ -3052,6 +3053,16 @@ esp8266_status_t esp8266_wifi_set_dhcp_server_enabled(
         &(const esp8266_wifi_admission_t){
             .command = ESP8266_CMD_CWDHCP, .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK,
             .observation = enabled ? ESP8266_WIFI_OBS_AP_DHCP_ON : ESP8266_WIFI_OBS_AP_DHCP_OFF, .mode = ESP8266_WIFI_MODE_SOFTAP
+        }, id);
+}
+
+esp8266_status_t esp8266_wifi_query_dhcp_server(
+    esp8266_handle_t *h, esp8266_transaction_id_t *id)
+{
+    return esp8266_wifi_admit(h, "AT+CWDHCP?",
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CWDHCP, .effects = ESP8266_AT_EFFECT_NONE,
+            .observation = ESP8266_WIFI_OBS_AP_DHCP_QUERY, .mode = ESP8266_WIFI_MODE_SOFTAP
         }, id);
 }
 
@@ -4626,6 +4637,15 @@ static void esp8266_wifi_publish(esp8266_handle_t *h, const esp8266_transaction_
 #if ESP8266_ENABLE_NETWORK
         h->network.table_valid = false;
 #endif
+    } else if (t->wifi_observation == ESP8266_WIFI_OBS_AP_DHCP_QUERY &&
+               outcome == ESP8266_OUTCOME_SUCCEEDED) {
+        const bool enabled = ((t->dhcp_candidate - 1u) & 2u) != 0u;
+        if (!h->wifi.ap_dhcp_known || h->wifi.ap_dhcp_enabled != enabled) {
+            h->wifi.ap_ipv4_known = false;
+            h->wifi.ap_lease_known = false;
+        }
+        h->wifi.ap_dhcp_known = true;
+        h->wifi.ap_dhcp_enabled = enabled;
     } else if (t->wifi_observation == ESP8266_WIFI_OBS_AP_IPV4) {
         h->wifi.ap_ipv4_known = outcome == ESP8266_OUTCOME_SUCCEEDED;
         h->wifi.ap_lease_known = false;
@@ -4731,6 +4751,13 @@ esp8266_status_t esp8266_transaction_publish(
     if (t->wifi_observation) {
         esp8266_wifi_publish(handle, t, decision->outcome);
     }
+#if ESP8266_ENABLE_WIFI_AP
+    if (decision->outcome == ESP8266_OUTCOME_SUCCEEDED &&
+        t->wifi_observation == ESP8266_WIFI_OBS_AP_DHCP_QUERY) {
+        handle->terminal.result.dhcp_state = (uint8_t)(t->dhcp_candidate - 1u);
+        handle->terminal.result.dhcp_state_valid = true;
+    }
+#endif
 #if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
     if (decision->outcome == ESP8266_OUTCOME_SUCCEEDED) {
         if (t->wifi_observation == ESP8266_WIFI_OBS_STA_IPV4 ||
@@ -7404,6 +7431,25 @@ static bool esp8266_wifi_parse_ipv4(const esp8266_const_buffer_t *line,
     return true;
 }
 
+#if ESP8266_ENABLE_WIFI_AP
+/* The documented query returns exactly one decimal mask in 0..3. */
+static bool esp8266_wifi_dhcp_line(esp8266_transaction_context_t *t,
+                                   const esp8266_const_buffer_t *line)
+{
+    const size_t n = sizeof("+CWDHCP:") - 1u;
+    if (t->dhcp_candidate || line->length != n + 1u) {
+        return false;
+    }
+    const esp8266_const_buffer_t prefix = {line->data, n};
+    if (!esp8266_submit_equals(&prefix, "+CWDHCP:") ||
+        line->data[n] < '0' || line->data[n] > '3') {
+        return false;
+    }
+    t->dhcp_candidate = (uint8_t)(line->data[n] - '0' + 1);
+    return true;
+}
+#endif
+
 /* Strict IPv4-only interface query: exactly one value for each documented IPv4 field. */
 static bool esp8266_wifi_ipv4_line(esp8266_transaction_context_t *t,
                                       const esp8266_const_buffer_t *line)
@@ -7948,6 +7994,12 @@ static esp8266_status_t esp8266_ready_line(
 #endif
 #if ESP8266_ENABLE_WIFI
             if (t->wifi_observation) {
+#if ESP8266_ENABLE_WIFI_AP
+                if (t->wifi_observation == ESP8266_WIFI_OBS_AP_DHCP_QUERY) {
+                    return esp8266_wifi_dhcp_line(t, line) ?
+                        ESP8266_PENDING : ESP8266_ERROR_PROTOCOL;
+                }
+#endif
 #if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
                 if (t->wifi_observation == ESP8266_WIFI_OBS_AP_IPV4 ||
                     t->wifi_observation == ESP8266_WIFI_OBS_STA_IPV4) {
@@ -8002,6 +8054,13 @@ static esp8266_status_t esp8266_ready_line(
     if (decision.outcome == ESP8266_OUTCOME_UNKNOWN) {
         return decision.status;
     }
+#if ESP8266_ENABLE_WIFI_AP
+    if (decision.outcome == ESP8266_OUTCOME_SUCCEEDED &&
+        t->wifi_observation == ESP8266_WIFI_OBS_AP_DHCP_QUERY &&
+        !t->dhcp_candidate) {
+        return ESP8266_ERROR_PROTOCOL;
+    }
+#endif
 #if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
     if (decision.outcome == ESP8266_OUTCOME_SUCCEEDED &&
         (((t->wifi_observation == ESP8266_WIFI_OBS_AP_IPV4 ||
