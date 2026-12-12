@@ -273,7 +273,7 @@ static esp8266_tx_result_t write_tx(void *context, const uint8_t *data, size_t l
         const size_t offset = f->written - sizeof(f->wire);
         assert(offset < sizeof(f->echo_wire));
         assert(length <= sizeof(f->echo_wire) - offset);
-        assert(!memcmp(data, "ATE0\r\n" + offset, length));
+        assert(!memcmp(data, &"ATE0\r\n"[offset], length));
         assert(f->h.recovery.gmr.phase == ESP8266_GMR_DONE);
         assert(!f->h.synchronized);
         memcpy(f->echo_wire + offset, data, length);
