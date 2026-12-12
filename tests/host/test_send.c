@@ -489,6 +489,72 @@ static void test_send_admission_boundary(void)
     }
 }
 
+/* Reproduce the hardware COMMAND_TX stall, including CR before LF.
+ * A byte-at-a-time port accepts the command; the peer returns its accepted
+ * prefix before the rest of the command can be sent. */
+static void test_partial_command_echo(void)
+{
+    static const char command[] = "AT+CIPSEND=0,2\r\n";
+    for (size_t split = 1u; split < sizeof(command) - 1u; ++split) {
+        for (size_t rx = 1u; rx <= 16u; rx *= 2u) {
+            fixture_t f;
+            setup_admission(&f, ESP8266_TX_BORROWED, true);
+            assert(esp8266_cancel(&f.h, 1u) == ESP8266_PENDING);
+            esp8266_transaction_result_t result;
+            assert(esp8266_take_result(&f.h, &result) == ESP8266_OK);
+            f.links[0].handle.link_id = 0u;
+            const esp8266_send_request_t request = {
+                .connection = &f.links[0].handle,
+                .payload = {f.borrowed, 2u}, .tx_mode = ESP8266_TX_BORROWED
+            };
+            esp8266_transaction_id_t id = 0u;
+            assert(esp8266_send(&f.h, &request, &id) == ESP8266_PENDING);
+            f.limit = 1u;
+            const esp8266_budget_t budget = {rx, 16u, 1u, 0u};
+            esp8266_work_t work;
+            for (size_t i = 0u; i < split; ++i) {
+                assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+                assert(work.tx_bytes == 1u && f.count == i + 1u);
+            }
+            memcpy(f.inbound, command, split);
+            f.inbound_length = split;
+            for (size_t i = 0u; i < 80u && f.count < sizeof(command) - 1u; ++i) {
+                assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+                assert(work.tx_bytes <= 1u);
+            }
+            assert(f.count == sizeof(command) - 1u);
+            assert(f.inbound_offset == f.inbound_length);
+            assert(!memcmp(f.captured, command, f.count));
+            assert(f.h.transaction.state == ESP8266_TRANSACTION_WAIT_RESPONSE);
+
+            const char reply[] = "\r\nOK\r\n>";
+            const size_t rest = sizeof(command) - 1u - split;
+            memcpy(f.inbound, command + split, rest);
+            memcpy(f.inbound + rest, reply, sizeof(reply) - 1u);
+            f.inbound_offset = 0u;
+            f.inbound_length = rest + sizeof(reply) - 1u;
+            for (size_t i = 0u; i < 80u && f.count < sizeof(command) + 1u; ++i) {
+                assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+            }
+            assert(f.count == sizeof(command) + 1u);
+            assert(!memcmp(f.captured + sizeof(command) - 1u, f.borrowed, 2u));
+            const char terminal[] = "\r\nRecv 2 bytes\r\nSEND OK\r\n";
+            memcpy(f.inbound, terminal, sizeof(terminal) - 1u);
+            f.inbound_offset = 0u;
+            f.inbound_length = sizeof(terminal) - 1u;
+            for (size_t i = 0u; i < 80u &&
+                    f.h.terminal.state != ESP8266_MAILBOX_PENDING; ++i) {
+                const esp8266_status_t status = esp8266_process(&f.h, &budget, &work);
+                assert(status == ESP8266_PENDING || status == ESP8266_OK);
+            }
+            assert(esp8266_take_result(&f.h, &result) == ESP8266_OK);
+            assert(result.transaction_id == id && result.status == ESP8266_OK);
+            assert(result.outcome == ESP8266_OUTCOME_SUCCEEDED);
+            assert(result.bytes_accepted == 2u && result.bytes_confirmed == 2u);
+        }
+    }
+}
+
 /* SYSLOG evidence belongs to a fully transmitted command before its prompt.
  * No payload may be offered after a diagnostic or contradictory terminal. */
 static void test_syslog_executor(void)
@@ -733,6 +799,7 @@ int main(void)
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS
     test_modes(ESP8266_TX_BORROWED);
     test_executor(ESP8266_TX_BORROWED);
+    test_partial_command_echo();
     test_recv_contract();
     test_recv_executor_faults();
     test_recv_unowned();
