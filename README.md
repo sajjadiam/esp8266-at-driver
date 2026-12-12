@@ -420,6 +420,36 @@ The low-memory fixture grows 7.07% in Flash and 40 B static RAM.
 Do not claim resource savings versus the board-tested baseline yet.
 Stack-chain and product MAP/high-water comparison remain outstanding.
 
+### Optional SoftAP DHCP diagnostics isolation
+
+`ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS` defaults to
+`ESP8266_ENABLE_WIFI_AP`. Set it to 0 for a product build that does not
+need typed CWDHCP?/CWDHCPS?/CWLIF diagnostics. The four diagnostic public
+symbols and their dedicated candidate/result fields are then absent.
+AP configuration, DHCP enable/disable, lease configuration, CIPAP? and
+CIPAPMAC? remain available. This is a build-only switch; no runtime
+capability bit is added. Use 1 for the forthcoming DHCP/ARP bench
+diagnosis. Compile every translation unit with identical feature values.
+
+Matched ARM GCC 13.2.1, Cortex-M0+, -Os GC+LTO measurements at
+[a386c78](https://github.com/sajjadiam/esp8266-at-driver/commit/a386c78df075d06544432272844bb706d5865552)
+([ARM CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48951528059)):
+
+| Low-memory fixture | Flash (B) | Static RAM (B) |
+|---|---:|---:|
+| dd308077 hardware-tested baseline | 35696 | 4104 |
+| Diagnostics enabled | 38220 | 4144 |
+| Diagnostics disabled | 36956 | 4112 |
+| Saving (enabled minus disabled) | 1264 | 32 |
+
+The application roots and buffer sizes are unchanged between the two
+new presets. These are linked fixture totals, not Keil product costs.
+The disabled build remains 1260 B Flash and 8 B RAM above the hardware
+baseline. At this measurement GCC/Clang default jobs passed, but the
+feature matrix stopped at the intentionally strict feature inventory
+check; complete matrix qualification of the switch is outstanding.
+No functional or hardware qualification follows from the size report.
+
 ### Feature decomposition — staged implementation and proposed work
 
 `ESP8266_ENABLE_TCP_CLIENT` defaults to `ESP8266_ENABLE_TCP`. Set it to 0

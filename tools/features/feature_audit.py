@@ -26,7 +26,8 @@ FEATURES = {
 }
 RESERVED: frozenset[str] = frozenset()
 BUILD_ONLY = frozenset({"TCP_CLIENT", "SOFTWARE_RESET", "POWER_CYCLE", "SERVER_SHARED_RX",
-                        "COMPACT_PROFILE_RULES", "DEFAULT_COMMAND_TABLE", "PROFILE_ESP_AT_2_3",
+                        "COMPACT_PROFILE_RULES", "WIFI_AP_DHCP_DIAGNOSTICS",
+                        "DEFAULT_COMMAND_TABLE", "PROFILE_ESP_AT_2_3",
                         "PROFILE_ESP_AT_2_2", "PROFILE_NONOS_AT", "CUSTOM_PROFILE"})
 MINIMAL = ("WIFI", "TCP", "CUSTOM_AT", "DEFAULT_COMMAND_TABLE", "PROFILE_ESP_AT_2_3")
 FLAGS = ("-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Wconversion",
@@ -56,6 +57,10 @@ def modes(names: set[str]) -> dict[str, list[str]]:
         "software_reset_off": ["-DESP8266_ENABLE_SOFTWARE_RESET=0"],
         "power_cycle_off": ["-DESP8266_ENABLE_POWER_CYCLE=0"],
         "compact_profile": ["-DESP8266_ENABLE_COMPACT_PROFILE_RULES=1"],
+        "ap_diagnostics_off": ["-DESP8266_ENABLE_WIFI_AP=1",
+                               "-DESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS=0"],
+        "ap_diagnostics_on": ["-DESP8266_ENABLE_WIFI_AP=1",
+                              "-DESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS=1"],
         "server_shared_rx": ["-DESP8266_ENABLE_TCP_SERVER=1", "-DESP8266_ENABLE_TCP_CLIENT=0",
                              "-DESP8266_ENABLE_SERVER_SHARED_RX=1", "-DESP8266_ENABLE_CUSTOM_AT=0",
                              "-DESP8266_ENABLE_PASSIVE_RX=0"],

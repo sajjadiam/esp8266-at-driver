@@ -43,12 +43,12 @@ class FeatureAuditTest(unittest.TestCase):
         lines.append(f'#define ESP8266_SW_COMPILED ({mask})')
         self.header.write_text('\n'.join(lines) + '\n')
 
-    def test_thirteen_configurations(self) -> None:
+    def test_fifteen_configurations(self) -> None:
         for cc in ("gcc", "clang"):
             with self.subTest(cc=cc):
                 report = audit(self.root, cc)
                 self.assertEqual(report["status"], "PASS")
-                self.assertEqual(len(report["configurations"]), 13)
+                self.assertEqual(len(report["configurations"]), 15)
                 row = report["configurations"]["server_enabled"]
                 self.assertEqual(row["macros"]["TCP_SERVER"], 1)
                 self.assertTrue(row["compiled_mask"] & row["feature_bits"]["TCP_SERVER"])
@@ -64,6 +64,12 @@ class FeatureAuditTest(unittest.TestCase):
                 self.assertEqual(compact["macros"]["COMPACT_PROFILE_RULES"], 1)
                 self.assertEqual(compact["compiled_mask"], default["compiled_mask"])
                 self.assertFalse(default["compiled_mask"] & default["feature_bits"]["TCP_SERVER"])
+                on = report["configurations"]["ap_diagnostics_on"]
+                off = report["configurations"]["ap_diagnostics_off"]
+                self.assertEqual(on["macros"]["WIFI_AP_DHCP_DIAGNOSTICS"], 1)
+                self.assertEqual(off["macros"]["WIFI_AP_DHCP_DIAGNOSTICS"], 0)
+                self.assertEqual(on["compiled_mask"], off["compiled_mask"])
+                self.assertTrue(on["compiled_mask"] & on["feature_bits"]["WIFI_AP"])
 
     def test_disabled_server_leak(self) -> None:
         self.write_header(leak=True)
