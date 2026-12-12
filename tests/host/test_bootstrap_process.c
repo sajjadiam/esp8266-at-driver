@@ -17,6 +17,8 @@ typedef struct {
     uint8_t chunk[64];
     uint8_t rx[512];
     uint8_t wire[12];
+    const char *echo_reply; /* Optional ATE0 terminal; NULL means no response. */
+    uint8_t echo_wire[6];
     size_t read_offset;
     size_t read_length;
     size_t written;
@@ -80,7 +82,8 @@ typedef struct {
 } fixture_t;
 
 static const char *const stems[] = {
-    [ESP8266_CMD_AT] = "AT", [ESP8266_CMD_GMR] = "AT+GMR"
+    [ESP8266_CMD_AT] = "AT", [ESP8266_CMD_GMR] = "AT+GMR",
+    [ESP8266_CMD_ATE] = "ATE"
 #if ESP8266_ENABLE_WIFI
     , [ESP8266_CMD_SYSSTORE] = "AT+SYSSTORE",
     [ESP8266_CMD_CWMODE] = "AT+CWMODE",
@@ -266,6 +269,23 @@ static esp8266_tx_result_t write_tx(void *context, const uint8_t *data, size_t l
         return (esp8266_tx_result_t){length, f->tx_status};
     }
 #endif
+    if (f->h.config.disable_command_echo && f->written >= sizeof(f->wire)) {
+        const size_t offset = f->written - sizeof(f->wire);
+        assert(offset < sizeof(f->echo_wire));
+        assert(length <= sizeof(f->echo_wire) - offset);
+        assert(!memcmp(data, "ATE0\r\n" + offset, length));
+        assert(f->h.recovery.gmr.phase == ESP8266_GMR_DONE);
+        assert(!f->h.synchronized);
+        memcpy(f->echo_wire + offset, data, length);
+        f->written += length;
+        if (f->echo) {
+            enqueue(f, data, length);
+        }
+        if (offset + length == sizeof(f->echo_wire) && f->echo_reply) {
+            enqueue_text(f, f->echo_reply);
+        }
+        return (esp8266_tx_result_t){length, f->tx_status};
+    }
     assert(length <= sizeof(f->wire) - f->written);
     assert(memcmp(data, command + f->written, length) == 0);
     memcpy(f->wire + f->written, data, length);
@@ -641,6 +661,89 @@ static void test_sequences(void)
         }
     }
     printf("PASS: %u public bootstrap executor sequences\n", cases);
+}
+
+/* Exercise the public bootstrap executor with the optional echo policy.
+ * All existing sequences retain their original default-off wire contract. */
+static void test_bootstrap_echo_policy(void)
+{
+    for (unsigned int owner = 0u; owner < 3u; ++owner) {
+        for (size_t rx = 1u; rx <= 8u; rx *= 2u) {
+            for (size_t tx = 1u; tx <= 8u; tx *= 2u) {
+                for (unsigned int echo = 0u; echo < 2u; ++echo) {
+                    fixture_t f;
+                    setup(&f, owner, ESP8266_RECOVERY_RESET, UINT32_MAX - 4u, false);
+                    f.h.config.disable_command_echo = true;
+                    f.echo = echo != 0u;
+                    f.echo_reply = "\r\nOK\r\n";
+                    const esp8266_session_id_t old = f.h.session_id;
+                    for (size_t n = 0u; n < 800u; ++n) {
+                        assert(esp8266_has_pending(&f.h));
+                        const esp8266_status_t status = step(&f, rx, tx, 0u);
+                        assert(status == ESP8266_PENDING || status == ESP8266_OK);
+                        if (f.h.state == ESP8266_STATE_READY) {
+                            break;
+                        }
+                        assert(!f.h.synchronized && f.h.session_id == old);
+                        if (f.h.recovery.echo_probe_phase == ESP8266_AT_PROBE_TX ||
+                            f.h.recovery.echo_probe_phase == ESP8266_AT_PROBE_WAIT) {
+                            esp8266_time_t deadline;
+                            assert(esp8266_next_deadline(&f.h, &deadline) == ESP8266_OK);
+                            const uint32_t phase_left =
+                                f.h.recovery.physical_deadline_ms - f.now;
+                            assert((uint32_t)(deadline - f.now) <= phase_left);
+                        }
+                    }
+                    assert(f.h.state == ESP8266_STATE_READY && f.h.synchronized);
+                    assert(f.h.session_id == old + 1u && f.h.profile == &f.profile);
+                    assert(f.written == sizeof(f.wire) + sizeof(f.echo_wire));
+                    assert(!memcmp(f.wire, command, sizeof(f.wire)));
+                    assert(!memcmp(f.echo_wire, "ATE0\r\n", sizeof(f.echo_wire)));
+                    assert(f.read_offset == f.read_length && !f.h.fault.latched);
+                }
+            }
+        }
+    }
+
+    /* Failure must not publish the candidate or start a public transaction. */
+    for (unsigned int mode = 0u; mode < 7u; ++mode) {
+        fixture_t f;
+        setup(&f, 0u, ESP8266_RECOVERY_RESET, 7u, false);
+        f.h.config.disable_command_echo = true;
+        f.echo_reply = mode == 0u ? "\r\nERROR\r\n" :
+            mode == 1u ? NULL : mode == 2u ? "ATE0\r\nATE0\r\nOK\r\n" :
+            mode == 3u ? "OK\r\nready\r\n" : "\r\nOK\r\n";
+        for (size_t n = 0u; n < 400u &&
+                f.h.recovery.echo_probe_phase != ESP8266_AT_PROBE_TX; ++n) {
+            assert(step(&f, 8u, 1u, 0u) == ESP8266_PENDING);
+        }
+        assert(f.h.recovery.echo_probe_phase == ESP8266_AT_PROBE_TX);
+        assert(f.written == sizeof(f.wire));
+        if (mode == 4u || mode == 5u) {
+            assert(step(&f, 8u, 1u, 0u) == ESP8266_PENDING);
+            enqueue_text(&f, mode == 4u ? "X" : "AT");
+        } else if (mode == 6u) {
+            f.faults = ESP8266_RX_OVERRUN;
+        }
+        esp8266_status_t status = ESP8266_PENDING;
+        for (size_t n = 0u; n < 400u && f.h.state != ESP8266_STATE_FAULT; ++n) {
+            if (mode == 1u && f.h.recovery.echo_probe_phase == ESP8266_AT_PROBE_WAIT) {
+                f.now = f.h.recovery.physical_deadline_ms;
+            }
+            status = step(&f, 8u, 1u, 0u);
+        }
+        const esp8266_status_t expected = mode == 1u ? ESP8266_ERROR_TIMEOUT :
+            mode == 6u ? ESP8266_ERROR_DATA_LOSS : ESP8266_ERROR_PROTOCOL;
+        assert(status == expected && f.h.state == ESP8266_STATE_FAULT);
+        assert(!f.h.synchronized && !f.h.session_id && f.h.fault.latched);
+        assert(f.h.terminal.state == ESP8266_MAILBOX_EMPTY);
+        if (mode == 4u || mode == 5u) {
+            assert(f.written == sizeof(f.wire) + 1u);
+        } else if (mode == 6u) {
+            assert(f.written == sizeof(f.wire));
+        }
+    }
+    puts("PASS: optional ATE0 bootstrap/recovery and containment");
 }
 
 static void test_failures(void)
@@ -2943,6 +3046,7 @@ int main(void)
 {
     if (ESP8266_ENABLE_PROFILE_ESP_AT_2_3) {
         test_sequences();
+        test_bootstrap_echo_policy();
         test_failures();
         test_abort_policy();
         test_retry_policy();
