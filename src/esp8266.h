@@ -1292,19 +1292,26 @@ typedef struct {
     uint8_t wifi_observation; /**< Typed Wi-Fi command kind, zero if none. */
     esp8266_wifi_mode_t wifi_mode; /**< Candidate mode; publish only after terminal OK. */
 #if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
+    /* One observation owns the candidate until terminal publication.
+     * IPv4 is the first member for aggregate initialization; other members
+     * read before their first complete assignment are initialized at admission. */
     union {
         esp8266_static_ipv4_config_t ipv4_candidate; /**< Staged interface query. */
+        esp8266_mac_t mac_candidate; /**< Staged MAC query. */
 #if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
         esp8266_dhcp_server_config_t dhcp_pool_candidate; /**< Staged pool query. */
+        uint8_t dhcp_candidate; /**< Observed mask plus one; zero means absent. */
+#endif
+#if ESP8266_ENABLE_WIFI_STA
+        esp8266_hostname_t hostname_candidate; /**< Staged hostname response. */
+#if ESP8266_ENABLE_DNS
+        esp8266_dns_config_t dns_candidate; /**< Staged DNS response. */
+#endif
 #endif
     };
-    esp8266_mac_t mac_candidate; /**< Staged MAC query. */
     uint8_t ipv4_seen; /**< Three distinct IPv4 fields. */
     bool ipv4_conflict; /**< Concurrent station association/address observation. */
     bool mac_seen; /**< Exactly one MAC response. */
-#endif
-#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
-    uint8_t dhcp_candidate; /**< Observed mask plus one; zero means absent. */
 #endif
 #if ESP8266_ENABLE_WIFI_SCAN || ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
     bool scan_truncated; /**< Whole-row prefix storage exhausted (scan or CWLIF). */
@@ -1312,9 +1319,7 @@ typedef struct {
 #if ESP8266_ENABLE_WIFI_STA
     uint8_t wifi_evidence; /**< Ordered association and IPv4 evidence. */
     bool wifi_error_seen; /**< One CWJAP failure detail. */
-    esp8266_hostname_t hostname_candidate; /**< Staged hostname response. */
 #if ESP8266_ENABLE_DNS
-    esp8266_dns_config_t dns_candidate; /**< Staged DNS response. */
     bool dns_seen; /**< Exactly one DNS response. */
 #endif
 #endif

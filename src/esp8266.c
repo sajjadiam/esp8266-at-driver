@@ -2103,6 +2103,28 @@ static esp8266_status_t esp8266_submit_admit_at(
 #if ESP8266_ENABLE_WIFI
     t->wifi_observation = next->wifi_observation;
     t->wifi_mode = next->wifi_mode;
+#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS || ESP8266_ENABLE_WIFI_STA
+    /* Do not read an inactive union member to detect the first response.
+     * MAC and DNS parsers assign their complete candidate before publication;
+     * IPv4 was initialized by the aggregate above. */
+    switch (t->wifi_observation) {
+#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
+    case ESP8266_WIFI_OBS_AP_DHCP_QUERY:
+        t->dhcp_candidate = 0u;
+        break;
+    case ESP8266_WIFI_OBS_AP_POOL_QUERY:
+        t->dhcp_pool_candidate = (esp8266_dhcp_server_config_t){0};
+        break;
+#endif
+#if ESP8266_ENABLE_WIFI_STA
+    case ESP8266_WIFI_OBS_HOSTNAME_QUERY:
+        t->hostname_candidate = (esp8266_hostname_t){0};
+        break;
+#endif
+    default:
+        break;
+    }
+#endif
 #endif
 #if ESP8266_ENABLE_TCP_SERVER
     t->server_child = next->server_child;

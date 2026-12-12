@@ -1271,6 +1271,10 @@ static void wifi_hostname_case(fixture_t *f, size_t rx, size_t tx)
     assert(r.status == ESP8266_OK && !r.hostname_valid);
     wifi_wire(f, "AT+CWHOSTNAME?\r\n", "+CWHOSTNAME:esp-node-01\r\nOK\r\n");
     assert(esp8266_wifi_query_hostname(&f->h, &id) == ESP8266_PENDING);
+    assert(!f->h.transaction.hostname_candidate.length);
+    for (size_t i = 0u; i < sizeof(f->h.transaction.hostname_candidate.bytes); ++i) {
+        assert(!f->h.transaction.hostname_candidate.bytes[i]);
+    }
     r = wifi_result(f, rx, tx, id);
     assert(r.status == ESP8266_OK && r.hostname_valid && r.hostname.length == 11u &&
         !memcmp(r.hostname.bytes, "esp-node-01", 11u));
@@ -1584,6 +1588,8 @@ static void wifi_dhcp_server_case(fixture_t *f, size_t rx, size_t tx)
     for (size_t i = 0u; i < 2u; ++i) {
         wifi_wire(f, "AT+CWDHCPS?\r\n", pool_replies[i]);
         assert(esp8266_wifi_query_dhcp_pool(&f->h, &id) == ESP8266_PENDING);
+        assert(!f->h.transaction.dhcp_pool_candidate.enabled &&
+            !f->h.transaction.dhcp_pool_candidate.lease_time_s);
         result = wifi_result(f, rx, tx, id);
         assert(result.status == ESP8266_OK && result.dhcp_pool_valid);
         assert(result.dhcp_pool.enabled && result.dhcp_pool.lease_time_s == lease_seconds[i]);
@@ -1623,6 +1629,7 @@ static void wifi_dhcp_server_case(fixture_t *f, size_t rx, size_t tx)
     for (size_t i = 0u; i < sizeof(masks); ++i) {
         wifi_wire(f, "AT+CWDHCP?\r\n", replies[i]);
         assert(esp8266_wifi_query_dhcp_server(&f->h, &id) == ESP8266_PENDING);
+        assert(!f->h.transaction.dhcp_candidate);
         result = wifi_result(f, rx, tx, id);
         assert(result.status == ESP8266_OK && result.dhcp_state_valid &&
             result.dhcp_state == masks[i]);
