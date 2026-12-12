@@ -1631,6 +1631,7 @@ static uint8_t esp8266_net_form(const esp8266_handle_t *h, const esp8266_command
 }
 #endif
 
+#if ESP8266_ENABLE_CUSTOM_AT || ESP8266_ENABLE_NETWORK
 /* Deliberately small read-only allowlist; state-changing forms need dedicated validators. */
 static bool esp8266_submit_read_valid(
     const esp8266_handle_t *handle,
@@ -1662,6 +1663,8 @@ static bool esp8266_submit_read_valid(
     }
     return false;
 }
+
+#endif
 
 /* Resolve payload ownership and exact length; do not invoke a streaming provider. */
 static esp8266_status_t esp8266_submit_ownership(
@@ -1962,36 +1965,59 @@ typedef struct {
 #endif
 } esp8266_admission_t;
 
-/* Prepare admission metadata without changing the instance or user buffers. */
-static esp8266_status_t esp8266_submit_prepare(
-    const esp8266_handle_t *handle,
-    const esp8266_command_t *command,
-    esp8266_admission_t *next,
-    bool datagram
+/* Shared text, ownership and storage validation; no mutation before admission. */
+static esp8266_status_t esp8266_submit_prepare_common(
+    const esp8266_handle_t *handle, const esp8266_command_t *command,
+    uint32_t *length
 )
 {
-    (void)datagram;
     esp8266_status_t status = esp8266_submit_text_valid(handle, &command->command);
     if (status != ESP8266_OK) {
         return status;
     }
-    uint32_t length;
-    status = esp8266_submit_payload(handle, command, &length);
+    status = esp8266_submit_payload(handle, command, length);
     if (status != ESP8266_OK) {
         return status;
     }
-    if (!esp8266_submit_storage_valid(handle, command)) {
-        return ESP8266_ERROR_INVALID_ARG;
+    return esp8266_submit_storage_valid(handle, command) ?
+        ESP8266_OK : ESP8266_ERROR_INVALID_ARG;
+}
+
+#if ESP8266_ENABLE_WIFI
+/* Called only after typed Wi-Fi rule validation. No raw or network dispatch. */
+static esp8266_status_t esp8266_submit_prepare_wifi(
+    const esp8266_handle_t *handle, const esp8266_command_t *command,
+    esp8266_admission_t *next
+)
+{
+    uint32_t length;
+    const esp8266_status_t status = esp8266_submit_prepare_common(handle, command, &length);
+    if (status != ESP8266_OK) {
+        return status;
+    }
+    if (!next->wifi_observation || command->completion != ESP8266_COMPLETION_OK_ERROR) {
+        return ESP8266_ERROR_UNSUPPORTED;
+    }
+    next->command = *command;
+    return esp8266_submit_timeouts(handle, &next->command) ?
+        ESP8266_OK : ESP8266_ERROR_INVALID_ARG;
+}
+#endif
+
+#if ESP8266_ENABLE_CUSTOM_AT || ESP8266_ENABLE_NETWORK
+/* Prepare raw or network admission metadata without changing instance state. */
+static esp8266_status_t esp8266_submit_prepare(
+    const esp8266_handle_t *handle, const esp8266_command_t *command,
+    esp8266_admission_t *next, bool datagram
+)
+{
+    (void)datagram;
+    uint32_t length;
+    const esp8266_status_t status = esp8266_submit_prepare_common(handle, command, &length);
+    if (status != ESP8266_OK) {
+        return status;
     }
     if (command->completion == ESP8266_COMPLETION_OK_ERROR) {
-#if ESP8266_ENABLE_WIFI
-        /* Only typed admission can assign this observation after rule validation. */
-        if (next->wifi_observation) {
-            next->command = *command;
-            return esp8266_submit_timeouts(handle, &next->command) ?
-                ESP8266_OK : ESP8266_ERROR_INVALID_ARG;
-        }
-#endif
 #if ESP8266_ENABLE_NETWORK
         next->network_observation = esp8266_net_form(handle, command);
         if (!next->network_observation && !esp8266_submit_read_valid(handle, command)) {
@@ -2014,6 +2040,8 @@ static esp8266_status_t esp8266_submit_prepare(
     return esp8266_submit_timeouts(handle, &next->command) ?
         ESP8266_OK : ESP8266_ERROR_INVALID_ARG;
 }
+
+#endif
 
 /* Copy command text and optional payload only after all fallible validation completes. */
 static void esp8266_submit_stage(
@@ -2654,7 +2682,7 @@ static esp8266_status_t esp8266_wifi_admit(
     if (!stem || !esp8266_submit_rule_valid(h, &next.command, &rule, stem)) {
         return ESP8266_ERROR_UNSUPPORTED;
     }
-    status = esp8266_submit_prepare(h, &next.command, &next, false);
+    status = esp8266_submit_prepare_wifi(h, &next.command, &next);
     return status == ESP8266_OK ? esp8266_submit_admit(h, &next, id) : status;
 }
 
@@ -3278,7 +3306,7 @@ static esp8266_status_t esp8266_scan_admit(
     esp8266_admission_t next = {
         .wifi_observation = prepare ? ESP8266_WIFI_OBS_SCAN_PREPARE : ESP8266_WIFI_OBS_SCAN
     };
-    status = esp8266_submit_prepare(h, cmd, &next, false);
+    status = esp8266_submit_prepare_wifi(h, cmd, &next);
     return status == ESP8266_OK ? esp8266_submit_admit(h, &next, id) : status;
 }
 
