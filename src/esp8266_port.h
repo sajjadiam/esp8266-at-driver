@@ -257,7 +257,11 @@ typedef esp8266_io_status_t (*esp8266_port_qualify_boot_t)(void *context);
  *     Do not consume command-stream data or hide UART faults. On OK retain new
  *     reset/boot evidence until qualify_boot observes it, even if reboot occurs
  *     before TX retirement. Normal read_rx remains usable through command TX;
- *     after complete command acceptance qualify_boot owns reset/boot traffic.
+ *     before complete acceptance the core may consume an exact in-order echo
+ *     prefix limited to accepted TX bytes. After complete acceptance qualify_boot
+ *     owns any unread echo suffix and reset/boot traffic. The backend must track
+ *     its own RX history to attribute a suffix, or fail closed if ambiguous.
+ *     Echo alone is never evidence of a new boot.
  *     No assumption that elapsed time or a stale ready token proves reboot.
  *     Re-arming after a fault/physical recovery must invalidate abandoned epochs.
  */
