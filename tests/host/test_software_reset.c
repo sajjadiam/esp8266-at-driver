@@ -45,6 +45,8 @@ typedef struct {
     bool reset_asserted;
     esp8266_io_status_t arm_status, idle_status, boot_status, tx_status;
     bool armed, booted, suppress_boot;
+    unsigned int reset_echo_mode; /* 0: off, 1: immediate, 2: delayed. */
+    size_t reset_echo_read;
 } fixture_t;
 
 static void enqueue(fixture_t *f, const char *s)
@@ -71,6 +73,9 @@ static esp8266_rx_result_t read_rx(void *context, uint8_t *data, size_t capacity
     if (n) {
         memcpy(data, f->rx + f->read_offset, n);
         f->read_offset += n;
+        if (f->armed && !f->booted && f->reset_echo_mode) {
+            f->reset_echo_read += n;
+        }
     }
     return (esp8266_rx_result_t){n, f->faults, ESP8266_IO_OK};
 }
@@ -89,6 +94,12 @@ static esp8266_tx_result_t write_tx(void *context, const uint8_t *data, size_t l
     } else if (f->written >= 20u) {
         assert(f->booted);
     }
+    if (f->written >= 12u && f->written < 20u && f->reset_echo_mode == 1u) {
+        char echo[9] = {0};
+        assert(length < sizeof(echo));
+        memcpy(echo, data, length);
+        enqueue(f, echo);
+    }
     memcpy(f->sent + f->written, data, length);
     f->written += length;
     f->now += f->tx_delay;
@@ -98,6 +109,9 @@ static esp8266_tx_result_t write_tx(void *context, const uint8_t *data, size_t l
         enqueue(f, identity);
         enqueue(f, "\r\nOK\r\n");
     } else if (f->written == 20u && !f->suppress_boot) {
+        if (f->reset_echo_mode == 2u) {
+            enqueue(f, "AT+RST\r\n");
+        }
         enqueue(f, boot_bytes);
     }
     return (esp8266_tx_result_t){length, f->tx_status};
@@ -155,6 +169,19 @@ static esp8266_io_status_t boot(void *context)
     assert(f->armed && f->written == 20u && !f->h.tx_quiescence_required);
     if (f->boot_status != ESP8266_IO_OK) {
         return f->boot_status;
+    }
+    /* The synthetic backend observes its own read history and owns the
+     * remaining echo suffix only after complete reset TX and retirement. */
+    if (f->reset_echo_mode) {
+        static const char reset_echo[] = "AT+RST\r\n";
+        assert(f->reset_echo_read <= sizeof(reset_echo) - 1u);
+        const size_t remaining = sizeof(reset_echo) - 1u - f->reset_echo_read;
+        if (f->read_length - f->read_offset < remaining + sizeof(boot_bytes) - 1u) {
+            return ESP8266_IO_BUSY;
+        }
+        assert(!memcmp(f->rx + f->read_offset, reset_echo + f->reset_echo_read, remaining));
+        f->read_offset += remaining;
+        f->reset_echo_read += remaining;
     }
     if (f->read_length - f->read_offset != sizeof(boot_bytes) - 1u) {
         return ESP8266_IO_BUSY;
@@ -275,6 +302,53 @@ static void test_sequences(void)
     }
 }
 
+/* Echo ownership is split at complete command acceptance, not at a
+ * guessed delay or a ready token. No extra software reset is permitted. */
+static void test_reset_echo(void)
+{
+    for (unsigned int mode = 1u; mode <= 2u; ++mode) {
+        for (size_t tx = 1u; tx <= 8u; ++tx) {
+            for (size_t rx = 1u; rx <= 4u; rx *= 2u) {
+                fixture_t f;
+                setup(&f, UINT32_MAX - 100u);
+                f.reset_echo_mode = mode;
+                const esp8266_time_t deadline = f.h.recovery.deadline_ms;
+                for (size_t n = 0u; n < 800u && f.h.state != ESP8266_STATE_READY; ++n) {
+                    const esp8266_status_t status = step(&f, rx, tx);
+                    assert(status == ESP8266_PENDING || status == ESP8266_OK);
+                    if (f.h.state != ESP8266_STATE_READY) {
+                        assert(f.h.session_id == 1u && !f.h.synchronized);
+                        assert(f.h.recovery.deadline_ms == deadline);
+                    }
+                }
+                assert(f.h.state == ESP8266_STATE_READY && f.h.session_id == 2u);
+                assert(f.arms == 1u && f.boots == 1u && f.written == sizeof(f.sent));
+                assert(!memcmp(f.sent, wire, sizeof(f.sent)));
+                assert(f.reset_echo_read == 8u && f.read_offset == f.read_length);
+            }
+        }
+    }
+
+    /* Before full TX, a mismatch or a byte beyond the accepted prefix
+     * must stop the epoch without consuming boot evidence or replaying TX. */
+    for (unsigned int mode = 0u; mode < 3u; ++mode) {
+        fixture_t f;
+        setup(&f, 0u);
+        assert(step(&f, 1u, 1u) == ESP8266_PENDING);
+        assert(step(&f, 1u, 1u) == ESP8266_PENDING && f.armed);
+        assert(step(&f, 1u, 1u) == ESP8266_PENDING && f.written == 13u);
+        enqueue(&f, mode == 0u ? "X" : mode == 1u ? "AT" : "AA");
+        if (mode) {
+            assert(step(&f, 1u, 1u) == ESP8266_PENDING);
+            assert(f.written == 13u);
+        }
+        assert(step(&f, 1u, 1u) == ESP8266_ERROR_PROTOCOL);
+        assert(f.h.state == ESP8266_STATE_FAULT && f.h.session_id == 1u);
+        assert(!f.h.synchronized && !f.boots && f.written == 13u && f.arms == 1u);
+    }
+    puts("PASS: software reset echo partitions and rejection");
+}
+
 static void test_guards(void)
 {
     fixture_t f;
@@ -365,6 +439,7 @@ int main(void)
     }
     if (ESP8266_ENABLE_PROFILE_ESP_AT_2_3) {
         test_sequences();
+        test_reset_echo();
         test_guards();
         test_physical_fallback();
     }
