@@ -1224,6 +1224,21 @@ static esp8266_transaction_result_t wifi_result(fixture_t *f, size_t rx, size_t 
     }
     esp8266_transaction_result_t r;
     assert(esp8266_take_result(&f->h, &r) == ESP8266_OK && r.transaction_id == id);
+#if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
+    unsigned int valid = (unsigned int)r.interface_ipv4_valid +
+        (unsigned int)r.interface_mac_valid;
+#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
+    valid += (unsigned int)r.dhcp_state_valid + (unsigned int)r.dhcp_pool_valid;
+#endif
+#if ESP8266_ENABLE_WIFI_STA
+    valid += (unsigned int)r.hostname_valid;
+#if ESP8266_ENABLE_DNS
+    valid += (unsigned int)r.dns_valid;
+#endif
+#endif
+    assert(valid <= 1u);
+    assert(r.status == ESP8266_OK || !valid);
+#endif
     if (f->h.state == ESP8266_STATE_READY) {
         assert(step(f, rx, tx, 0u) == ESP8266_OK && !f->h.tx_quiescence_required);
     }

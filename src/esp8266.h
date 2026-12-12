@@ -852,24 +852,37 @@ typedef struct {
     uint32_t bytes_confirmed; /**< Firmware-confirmed bytes if valid. */
     size_t response_length; /**< Response bytes stored. */
 #if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
-    esp8266_static_ipv4_config_t interface_ipv4; /**< Qualified IPv4 query result. */
-    esp8266_mac_t interface_mac; /**< Qualified MAC query result. */
-    esp8266_wifi_mode_t interface_mode; /**< STATION or SOFTAP for valid query data. */
-    bool interface_ipv4_valid; /**< IPv4 result belongs to this completed query. */
-    bool interface_mac_valid; /**< MAC result belongs to this completed query. */
+    /** @brief Mutually exclusive query payloads.
+     * @details Read only the member selected by its valid flag. At most one
+     *     Wi-Fi query payload is valid per terminal result. Inactive members
+     *     are unspecified, even when their storage overlaps a valid member.
+     */
+    union {
+#if ESP8266_ENABLE_WIFI_STA
+        esp8266_hostname_t hostname; /**< Observed station hostname. */
+#if ESP8266_ENABLE_DNS
+        esp8266_dns_config_t dns; /**< Observed DNS policy and addresses. */
+#endif
 #endif
 #if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
-    uint8_t dhcp_state; /**< Queried mask: bit 0 STA, bit 1 SoftAP. */
+        esp8266_dhcp_server_config_t dhcp_pool; /**< Observed active DHCP range. */
+        uint8_t dhcp_state; /**< Queried mask: bit 0 STA, bit 1 AP. */
+#endif
+        esp8266_static_ipv4_config_t interface_ipv4; /**< Qualified IPv4 query result. */
+        esp8266_mac_t interface_mac; /**< Qualified MAC query result. */
+    };
+    esp8266_wifi_mode_t interface_mode; /**< STATION or SOFTAP for valid interface data. */
+    bool interface_ipv4_valid; /**< IPv4 result belongs to this completed query. */
+    bool interface_mac_valid; /**< MAC result belongs to this completed query. */
+#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
     bool dhcp_state_valid; /**< Valid only on successful DHCP query. */
-    esp8266_dhcp_server_config_t dhcp_pool; /**< Observed active DHCP range. */
     bool dhcp_pool_valid; /**< Valid only on successful pool query. */
 #endif
 #if ESP8266_ENABLE_WIFI_STA
-    esp8266_hostname_t hostname; /**< Observed station hostname. */
     bool hostname_valid; /**< Valid only on successful hostname query. */
 #if ESP8266_ENABLE_DNS
-    esp8266_dns_config_t dns; /**< Observed DNS policy and addresses. */
     bool dns_valid; /**< Valid only on successful DNS query. */
+#endif
 #endif
 #endif
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP || ESP8266_ENABLE_TLS
