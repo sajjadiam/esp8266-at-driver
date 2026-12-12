@@ -581,6 +581,13 @@ typedef struct {
     uint32_t lease_time_s; /**< Lease duration in seconds. */
     bool enabled; /**< Server enabled. */
 } esp8266_dhcp_server_config_t;
+#if ESP8266_ENABLE_WIFI_AP
+/** @brief One DHCP-visible SoftAP station, not an association census. */
+typedef struct {
+    esp8266_ipv4_t address; /**< Reported client IPv4 address. */
+    esp8266_mac_t mac; /**< Reported station MAC. */
+} esp8266_dhcp_station_t;
+#endif
 /** @brief Requested Wi-Fi initialization policy; init performs no AT I/O. */
 typedef struct {
     esp8266_wifi_mode_t mode; /**< Desired mode; unknown leaves unchanged. */
@@ -1286,8 +1293,8 @@ typedef struct {
 #if ESP8266_ENABLE_WIFI_AP
     uint8_t dhcp_candidate; /**< Observed mask plus one; zero means absent. */
 #endif
-#if ESP8266_ENABLE_WIFI_SCAN
-    bool scan_truncated; /**< Whole-row prefix storage exhausted. */
+#if ESP8266_ENABLE_WIFI_SCAN || ESP8266_ENABLE_WIFI_AP
+    bool scan_truncated; /**< Whole-row prefix storage exhausted (scan or CWLIF). */
 #endif
 #if ESP8266_ENABLE_WIFI_STA
     uint8_t wifi_evidence; /**< Ordered association and IPv4 evidence. */
@@ -2232,6 +2239,28 @@ esp8266_status_t esp8266_wifi_query_dhcp_server(
  */
 esp8266_status_t esp8266_wifi_query_dhcp_pool(
     esp8266_handle_t *handle, esp8266_transaction_id_t *transaction_id);
+
+/** @brief List DHCP-visible SoftAP stations via CWLIF.
+ * @details Requires enabled AP DHCP, volatile policy, pristine socket ownership
+ *     and an authorized EXECUTE rule. Static-IP stations are not reported.
+ *     Retains a contiguous prefix of complete validated CRLF rows; drains and
+ *     validates remaining rows after truncation. An empty successful result
+ *     does not prove that no stations are associated. Caller owns disjoint
+ *     storage until terminal result consumption. Decode only on successful
+ *     result, using response_length and response_truncated.
+ */
+esp8266_status_t esp8266_wifi_list_dhcp_stations(
+    esp8266_handle_t *handle, esp8266_buffer_t *response,
+    esp8266_transaction_id_t *transaction_id);
+
+/** @brief Decode one retained CWLIF row without instance or UART access.
+ * @details Advance offset and write station only on OK; start offset at zero.
+ *     NO_DATA at end, PROTOCOL for malformed rows, INVALID_ARG for invalid
+ *     descriptors. Inputs and outputs must not overlap.
+ */
+esp8266_status_t esp8266_wifi_station_next(
+    const esp8266_const_buffer_t *response, size_t *offset,
+    esp8266_dhcp_station_t *station);
 
 /** @brief Qualify actual SoftAP subnet via CIPAP? and terminal OK.
  * @details Supports IPv4-only response grammar; no default address assumption.
