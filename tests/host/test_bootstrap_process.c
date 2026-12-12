@@ -1851,8 +1851,8 @@ static void test_dhcp_pool_failures(void)
         "+CWDHCPS:1,192.168.9.10,192.168.9\r\nOK\r\n",
         "+CWDHCPS:1,\"192.168.9.10\",192.168.9.20\r\nOK\r\n",
         "+CWDHCPS:1,192.168.9.10,192.168.9.20,0\r\nOK\r\n",
-        "+CWDHCPS:1,192.168.9.10,192.168.9.20\r\n"
-        "+CWDHCPS:1,192.168.9.10,192.168.9.20\r\nOK\r\n"
+        ("+CWDHCPS:1,192.168.9.10,192.168.9.20\r\n"
+        "+CWDHCPS:1,192.168.9.10,192.168.9.20\r\nOK\r\n")
     };
     for (size_t rx = 1u; rx <= 4u; rx += 3u) {
         for (size_t tx = 1u; tx <= 4u; tx += 3u) {
