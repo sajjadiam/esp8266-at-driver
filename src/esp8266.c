@@ -7015,6 +7015,8 @@ static esp8266_at_probe_result_t esp8266_software_reset_step(
         h->parser.chunk_offset != h->parser.chunk_length ||
         h->parser.frame_remaining || h->parser.frame_deadline_valid ||
         r->software_offset >= sizeof(command) ||
+        r->software_echo_offset > r->software_offset ||
+        (r->software_phase != ESP8266_SOFT_RESET_TX && r->software_echo_offset) ||
         (r->software_phase != ESP8266_SOFT_RESET_TX && h->tx_quiescence_required)) {
         out.status = ESP8266_ERROR_INVALID_STATE;
         goto failed;
@@ -7034,8 +7036,8 @@ static esp8266_at_probe_result_t esp8266_software_reset_step(
         goto failed;
     }
 
-    /* Any unowned traffic before complete reset TX invalidates command ownership.
-     * With partial acceptance this intentionally requires disabled command echo. */
+    /* Before full reset TX only the accepted, in-order echo prefix is owned.
+     * Leave the unread suffix and boot traffic to the armed backend. */
     const esp8266_io_rx_result_t rx = esp8266_io_rx(h, budget->max_rx_bytes ? 1u : 0u);
     out.rx_copied = rx.count;
     out.uart_faults = rx.faults;
@@ -7050,8 +7052,16 @@ static esp8266_at_probe_result_t esp8266_software_reset_step(
         goto failed;
     }
     if (rx.count) {
-        out.status = ESP8266_ERROR_PROTOCOL;
-        goto failed;
+        if (r->software_phase != ESP8266_SOFT_RESET_TX ||
+            r->software_echo_offset >= r->software_offset ||
+            h->config.workspace.rx_chunk.data[0] != command[r->software_echo_offset]) {
+            out.status = ESP8266_ERROR_PROTOCOL;
+            goto failed;
+        }
+        ++r->software_echo_offset;
+        h->parser.chunk_offset = h->parser.chunk_length;
+        out.rx_consumed = 1u;
+        return out;
     }
     if (rx.status == ESP8266_ERROR_BUSY || !budget->max_rx_bytes) {
         out.status = rx.status == ESP8266_ERROR_BUSY ? ESP8266_ERROR_BUSY : ESP8266_PENDING;
