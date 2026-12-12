@@ -26,7 +26,7 @@ typedef struct {
     esp8266_handle_t h;
     esp8266_port_t port;
     esp8266_connection_t links[2];
-    uint8_t line[32], command[32], rx[32], borrowed[sizeof(payload)], captured[64];
+    uint8_t line[64], command[32], rx[32], borrowed[sizeof(payload)], captured[64];
 #if ESP8266_ENABLE_TX_COPY || ESP8266_ENABLE_TX_STREAM
     uint8_t tx[sizeof(payload)];
 #endif
