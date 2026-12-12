@@ -608,6 +608,7 @@ static void test_command_echo_continuous(void)
                 assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
                 assert(f.count == 1u);
                 if (interleave) {
+                    const esp8266_budget_t rx_only = {rx, 0u, 1u, 0u};
                     /* Fully framed asynchronous messages before the first echo byte. */
                     static const uint8_t frame[] = "+IPD,1,7:\x00OK\r\n>\xff";
 #if ESP8266_ENABLE_WIFI_AP
@@ -617,7 +618,7 @@ static void test_command_echo_continuous(void)
                             (f.inbound_offset != f.inbound_length ||
                              f.h.parser.chunk_offset != f.h.parser.chunk_length ||
                              f.h.parser.line_length || f.h.parser.cr_pending); ++n) {
-                        assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+                        assert(esp8266_process(&f.h, &rx_only, &work) == ESP8266_PENDING);
                         assert(f.count == 1u);
                     }
 #endif
@@ -626,7 +627,7 @@ static void test_command_echo_continuous(void)
                             (f.inbound_offset != f.inbound_length ||
                              f.h.parser.chunk_offset != f.h.parser.chunk_length ||
                              f.h.parser.state != ESP8266_PARSER_TEXT); ++n) {
-                        assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+                        assert(esp8266_process(&f.h, &rx_only, &work) == ESP8266_PENDING);
                         assert(f.count == 1u);
                     }
 #if ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER
