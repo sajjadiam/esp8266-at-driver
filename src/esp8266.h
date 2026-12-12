@@ -581,7 +581,7 @@ typedef struct {
     uint32_t lease_time_s; /**< Lease duration in seconds. */
     bool enabled; /**< Server enabled. */
 } esp8266_dhcp_server_config_t;
-#if ESP8266_ENABLE_WIFI_AP
+#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
 /** @brief One DHCP-visible SoftAP station, not an association census. */
 typedef struct {
     esp8266_ipv4_t address; /**< Reported client IPv4 address. */
@@ -858,7 +858,7 @@ typedef struct {
     bool interface_ipv4_valid; /**< IPv4 result belongs to this completed query. */
     bool interface_mac_valid; /**< MAC result belongs to this completed query. */
 #endif
-#if ESP8266_ENABLE_WIFI_AP
+#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
     uint8_t dhcp_state; /**< Queried mask: bit 0 STA, bit 1 SoftAP. */
     bool dhcp_state_valid; /**< Valid only on successful DHCP query. */
     esp8266_dhcp_server_config_t dhcp_pool; /**< Observed active DHCP range. */
@@ -1281,7 +1281,7 @@ typedef struct {
 #if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
     union {
         esp8266_static_ipv4_config_t ipv4_candidate; /**< Staged interface query. */
-#if ESP8266_ENABLE_WIFI_AP
+#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
         esp8266_dhcp_server_config_t dhcp_pool_candidate; /**< Staged pool query. */
 #endif
     };
@@ -1290,10 +1290,10 @@ typedef struct {
     bool ipv4_conflict; /**< Concurrent station association/address observation. */
     bool mac_seen; /**< Exactly one MAC response. */
 #endif
-#if ESP8266_ENABLE_WIFI_AP
+#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
     uint8_t dhcp_candidate; /**< Observed mask plus one; zero means absent. */
 #endif
-#if ESP8266_ENABLE_WIFI_SCAN || ESP8266_ENABLE_WIFI_AP
+#if ESP8266_ENABLE_WIFI_SCAN || ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
     bool scan_truncated; /**< Whole-row prefix storage exhausted (scan or CWLIF). */
 #endif
 #if ESP8266_ENABLE_WIFI_STA
@@ -2223,6 +2223,7 @@ esp8266_status_t esp8266_wifi_configure_ap(
 esp8266_status_t esp8266_wifi_set_dhcp_server_enabled(
     esp8266_handle_t *handle, bool enabled, esp8266_transaction_id_t *transaction_id);
 
+#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
 /** @brief Read DHCP enable mask via CWDHCP? and terminal OK.
  * @details Requires SoftAP mode, volatile policy and an authorized QUERY rule.
  *     No firmware configuration change. Read terminal dhcp_state when valid.
@@ -2261,6 +2262,8 @@ esp8266_status_t esp8266_wifi_list_dhcp_stations(
 esp8266_status_t esp8266_wifi_station_next(
     const esp8266_const_buffer_t *response, size_t *offset,
     esp8266_dhcp_station_t *station);
+
+#endif
 
 /** @brief Qualify actual SoftAP subnet via CIPAP? and terminal OK.
  * @details Supports IPv4-only response grammar; no default address assumption.

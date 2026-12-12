@@ -1561,6 +1561,7 @@ static void wifi_dhcp_server_case(fixture_t *f, size_t rx, size_t tx)
         assert(f->h.wifi.ap_lease_known && f->h.wifi.ap_dhcp_enabled &&
             f->h.wifi.ap_ipv4_known);
     }
+#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
     const char *const pool_replies[] = {
         "+CWDHCPS:1,\"192.168.9.10\",\"192.168.9.20\"\r\nOK\r\n",
         "+CWDHCPS:2880,192.168.9.10,192.168.9.20\r\nOK\r\n"
@@ -1589,6 +1590,8 @@ static void wifi_dhcp_server_case(fixture_t *f, size_t rx, size_t tx)
     result = wifi_result(f, rx, tx, id);
     assert(result.status == ESP8266_ERROR_FIRMWARE && !result.dhcp_pool_valid);
     assert(!f->h.wifi.ap_lease_known);
+#endif
+
     const char *wire = "AT+CWDHCPS=1,3,\"192.168.9.10\",\"192.168.9.20\"\r\n";
     wifi_wire(f, wire, "OK\r\n");
     assert(esp8266_wifi_configure_dhcp_server(&f->h, &config, &id) == ESP8266_PENDING);
@@ -1597,6 +1600,7 @@ static void wifi_dhcp_server_case(fixture_t *f, size_t rx, size_t tx)
     assert(esp8266_wifi_configure_dhcp_server(&f->h, &config, &id) == ESP8266_PENDING);
     assert(wifi_result(f, rx, tx, id).status == ESP8266_ERROR_FIRMWARE &&
         !f->h.wifi.ap_lease_known && f->h.wifi.ap_dhcp_enabled);
+#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
     /* All four masks belong to the successful query, not the preceding SET. */
     const char *const replies[] = {"+CWDHCP:2\r\nOK\r\n", "+CWDHCP:3\r\nOK\r\n",
         "+CWDHCP:0\r\nOK\r\n", "+CWDHCP:1\r\nOK\r\n"};
@@ -1624,6 +1628,8 @@ static void wifi_dhcp_server_case(fixture_t *f, size_t rx, size_t tx)
     wifi_wire(f, "AT+CWDHCP=1,2\r\n", "OK\r\n");
     assert(esp8266_wifi_set_dhcp_server_enabled(&f->h, true, &id) == ESP8266_PENDING);
     assert(wifi_result(f, rx, tx, id).status == ESP8266_OK);
+#endif
+
     const esp8266_dhcp_server_config_t disabled = {0};
     wifi_wire(f, "AT+CWDHCP=0,2\r\n", "OK\r\n");
     assert(esp8266_wifi_configure_dhcp_server(&f->h, &disabled, &id) == ESP8266_PENDING);
@@ -1822,8 +1828,10 @@ static void wifi_failure_result(fixture_t *f, size_t rx, size_t tx,
 #if ESP8266_ENABLE_WIFI_SCAN
     assert(!f->h.wifi.scan_prepared);
 #endif
-#if ESP8266_ENABLE_WIFI_AP
+#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
     assert(!result.dhcp_state_valid && !result.dhcp_pool_valid);
+#endif
+#if ESP8266_ENABLE_WIFI_AP
     assert(!f->h.wifi.ap_ipv4_known && !f->h.wifi.ap_dhcp_known && !f->h.wifi.ap_lease_known);
 #endif
     assert(!f->h.synchronized && !f->h.wifi.volatile_config);
@@ -1837,7 +1845,7 @@ static void wifi_failure_result(fixture_t *f, size_t rx, size_t tx,
     assert(esp8266_wifi_prepare_volatile(&f->h, &id) != ESP8266_PENDING && id == 99u);
 }
 
-#if ESP8266_ENABLE_WIFI_AP
+#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
 static void test_dhcp_station_listing(void)
 {
     static const char first[] = "+CWLIF:192.168.9.10,02:01:02:03:04:05\r\n";
@@ -2065,7 +2073,7 @@ static void test_wifi_query_failures(void)
             "+CIPDNS:1,\"192.0.2.1\",\"192.0.2.2\",\"192.0.2.3\",\"192.0.2.4\"\r\nOK\r\n"},
 #endif
 #endif
-#if ESP8266_ENABLE_WIFI_AP
+#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
         {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_query_dhcp_server, "AT+CWDHCP?\r\n", "OK\r\n"},
         {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_query_dhcp_server, "AT+CWDHCP?\r\n",
             "+CWDHCP:2\r\n+CWDHCP:3\r\nOK\r\n"},
@@ -2077,6 +2085,8 @@ static void test_wifi_query_failures(void)
             "+CWDHCP:\r\nOK\r\n"},
         {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_query_dhcp_server, "AT+CWDHCP?\r\n",
             "+CWDHCP:2,1\r\nOK\r\n"},
+#endif
+#if ESP8266_ENABLE_WIFI_AP
         {ESP8266_WIFI_MODE_SOFTAP, esp8266_wifi_qualify_ap_ipv4, "AT+CIPAP?\r\n",
             "+CIPAP:ip:\"192.168.9.1\"\r\n+CIPAP:gateway:\"192.168.9.1\"\r\n"
             "+CIPAP:netmask:\"255.0.255.0\"\r\nOK\r\n"},
@@ -3332,7 +3342,7 @@ int main(void)
         test_wifi_mode();
 #if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
         test_wifi_query_failures();
-#if ESP8266_ENABLE_WIFI_AP
+#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
         test_dhcp_pool_failures();
         test_dhcp_station_listing();
 #endif

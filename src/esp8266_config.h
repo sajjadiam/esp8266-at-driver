@@ -32,6 +32,11 @@
 #define ESP8266_ENABLE_WIFI_AP 0
 #endif
 
+/** @brief Optional typed SoftAP DHCP readback and station diagnostics. */
+#ifndef ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
+#define ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS ESP8266_ENABLE_WIFI_AP
+#endif
+
 /** @brief Network scanning. */
 #ifndef ESP8266_ENABLE_WIFI_SCAN
 #define ESP8266_ENABLE_WIFI_SCAN 0
@@ -225,6 +230,9 @@
 #if (ESP8266_ENABLE_WIFI_AP != 0) && (ESP8266_ENABLE_WIFI_AP != 1)
 #error "ESP8266_ENABLE_WIFI_AP must be 0 or 1."
 #endif
+#if (ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS != 0) && (ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS != 1)
+#error "ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS must be 0 or 1."
+#endif
 #if (ESP8266_ENABLE_WIFI_SCAN != 0) && (ESP8266_ENABLE_WIFI_SCAN != 1)
 #error "ESP8266_ENABLE_WIFI_SCAN must be 0 or 1."
 #endif
@@ -334,6 +342,9 @@
 #endif
 #if ESP8266_ENABLE_WIFI_AP && !ESP8266_ENABLE_WIFI
 #error "WIFI_AP requires WIFI support."
+#endif
+#if ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS && !ESP8266_ENABLE_WIFI_AP
+#error "WIFI_AP_DHCP_DIAGNOSTICS requires WIFI_AP."
 #endif
 #if ESP8266_ENABLE_WIFI_SCAN && !ESP8266_ENABLE_WIFI
 #error "WIFI_SCAN requires WIFI support."

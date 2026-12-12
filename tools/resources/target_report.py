@@ -134,6 +134,9 @@ def configurations() -> dict[str, tuple[list[str], tuple[str, ...], bool]]:
     def defs(*enabled: str) -> list[str]:
         if not set(enabled) <= set(macros):
             raise ValueError("unknown preset switch")
+        # Existing AP presets retain diagnostics for matched baseline comparison.
+        if "WIFI_AP" in enabled:
+            enabled = (*enabled, "WIFI_AP_DHCP_DIAGNOSTICS")
         return [f"-DESP8266_ENABLE_{n}={int(n in enabled)}" for n in macros]
 
     common = ("PROFILE_ESP_AT_2_3", "SOFTWARE_RESET", "POWER_CYCLE")
@@ -160,6 +163,11 @@ def configurations() -> dict[str, tuple[list[str], tuple[str, ...], bool]]:
             low_memory, BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
         "softap_server_low_memory": (
             low_memory + ["-DBENCH_PAYLOAD_SLOTS=1"],
+            BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
+        "softap_server_low_memory_no_dhcp_diagnostics": (
+            [d.replace("-DESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS=1",
+                       "-DESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS=0")
+             for d in low_memory] + ["-DBENCH_PAYLOAD_SLOTS=1"],
             BASE + WIFI + AP + NETWORK + STREAM + SERVER, True),
         "softap_server_shared_rx_control": (
             defs(*tcp, "WIFI_AP", "TCP_SERVER", "SERVER_SHARED_RX"),

@@ -250,11 +250,30 @@ for cc in gcc clang; do
 done
 # AP-only typed operation, independently of STA, scan, CUSTOM_AT and network.
 for cc in gcc clang; do
-    defs='-DESP8266_ENABLE_TCP=0 -DESP8266_ENABLE_CUSTOM_AT=0 -DESP8266_ENABLE_WIFI_STA=0 -DESP8266_ENABLE_WIFI_AP=1'
-    build_core
-    printf '%s ap_typed bootstrap_process: ' "$cc"
-    "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_bootstrap_process.c -o "$build/test"
-    "$build/test"
+    for diagnostics in 0 1; do
+        defs="-DESP8266_ENABLE_TCP=0 -DESP8266_ENABLE_CUSTOM_AT=0 -DESP8266_ENABLE_WIFI_STA=0 -DESP8266_ENABLE_WIFI_AP=1 -DESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS=$diagnostics"
+        build_core
+        printf '%s ap_typed diagnostics=%s bootstrap_process: ' "$cc" "$diagnostics"
+        "$cc" $flags $defs $sanitize -no-pie -Isrc "$build/esp8266.o" "$build/esp8266_parser.o" "$build/esp8266_io.o" "$build/esp8266_response.o" "$build/esp8266_transaction.o" tests/host/test_bootstrap_process.c -o "$build/test"
+        "$build/test"
+        for symbol in wifi_query_dhcp_server wifi_query_dhcp_pool wifi_list_dhcp_stations wifi_station_next; do
+            if nm "$build/esp8266.o" | grep -Eq "[[:space:]]T[[:space:]]esp8266_$symbol$"; then
+                test "$diagnostics" = 1
+            else
+                test "$diagnostics" = 0
+            fi
+        done
+        nm "$build/esp8266.o" | grep -Eq '[[:space:]]T[[:space:]]esp8266_wifi_set_dhcp_server_enabled$'
+        nm "$build/esp8266.o" | grep -Eq '[[:space:]]T[[:space:]]esp8266_wifi_configure_dhcp_server$'
+        nm "$build/esp8266.o" | grep -Eq '[[:space:]]T[[:space:]]esp8266_wifi_qualify_ap_ipv4$'
+    done
+    for invalid in '-DESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS=2' '-DESP8266_ENABLE_WIFI_AP=0 -DESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS=1'; do
+        if "$cc" $flags $invalid -Isrc -x c -fsyntax-only src/esp8266.h > "$build/invalid-switch" 2>&1; then
+            echo "unexpected valid DHCP diagnostic switch: $invalid" >&2
+            exit 1
+        fi
+        grep -q 'WIFI_AP_DHCP_DIAGNOSTICS' "$build/invalid-switch"
+    done
 done
 # UDP-only typed operation with independent TX ownership options.
 # Run the complete public bootstrap/network fixture, not the entire matrix again.
