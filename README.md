@@ -5,20 +5,24 @@ caller-owned storage and an application-owned UART/timebase. Development
 is on main; this is a pre-release engineering baseline, not a hardware
 qualified release.
 
-**Current qualification (2026-12-12):** board-tested driver baseline
+**Current qualification (2026-12-12):** selected software-validated core
+[3336f19](https://github.com/sajjadiam/esp8266-at-driver/commit/3336f192a446c5a0fd07d2357970ad6b3bf130a2).
+[Host CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48957462285)
+and [ARM CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48957462300)
+passed GCC/Clang sanitizer tests, feature/lifecycle/API audit and linked
+Cortex-M0+ resource inventory. The previous board-tested baseline is
 [dd308077](https://github.com/sajjadiam/esp8266-at-driver/commit/dd308077e09a1f87056feb9a78b47bc44abf4982).
-The corrective development snapshot
-[8ba131f](https://github.com/sajjadiam/esp8266-at-driver/commit/8ba131f666c10070f47b70c017d8f79d33cdc428)
-contains partial command echo and TX fairness fixes, optional verified ATE0,
-software-reset echo handling and typed SoftAP DHCP diagnostics.
-[Host CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48949838354)
-GCC/Clang jobs and [ARM CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48949838288)
-resource job passed at this review; full feature matrix confirmation is
-still required. The Windows DHCP/ARP root cause and 10,000-exchange TCP
-endurance are not yet established on hardware. No release is authorized.
-Earlier freeze and resource evidence below remain historical, not current
-resource totals.
+The selected core includes partial command echo/TX fairness fixes,
+optional verified ATE0, software-reset echo handling, typed SoftAP DHCP
+diagnostics and measured memory/stack optimizations.
 
+Use the selected SHA for the next board regression. Read the
+[current hardware handoff](docs/HARDWARE_HANDOFF.md) and
+[release checklist](docs/RELEASE_CHECKLIST.md) before integration.
+Windows DHCP/ARP root cause, physical regression of the corrected
+transport, 10,000-exchange TCP endurance and actual Keil resource/stack
+measurements remain open. No production release is authorized. Earlier
+freeze and resource snapshots below are historical.
 
 ## Implemented scope
 
@@ -37,7 +41,8 @@ normal-mode, multi-link active RX with prebound stream storage. Other
 command IDs and feature switches remain reserved. TLS transport
 availability is not proof of certificate policy, authentication or secure
 provisioning. Partial external board HIL is now recorded below; the TCP
-connection lifecycle and end-to-end data path are not qualified, and this
+connection lifecycle and end-to-end data path on the selected core are
+not hardware-qualified, and this
 is not a hardware-qualified release. See
 [command coverage](docs/COMMAND_COVERAGE.md) for precise distinctions.
 
@@ -59,9 +64,10 @@ public type layouts can vary. See [configuration header](src/esp8266_config.h).
 A compiled macro, firmware command stem or firmware capability alone does
 not prove a usable driver operation. Use independently qualified profiles.
 
-The host matrix also archives Clang Cortex-M0+ non-LTO direct-core
+The host matrix archives Clang Cortex-M0+ non-LTO direct-core
 stack-chain JSON for standard SoftAP, low-memory SoftAP and full
-switches. Each report records compiler, flags, static frames, direct
+switches. The matrix log also covers low-memory SoftAP without DHCP
+diagnostics. Each report records compiler, flags, static frames, direct
 call graph, selected roots and unresolved external/indirect calls.
 It is an inventory, not a firmware stack bound. See the
 [resource evidence and handoff](docs/HARDWARE_HANDOFF.md#resource-evidence).
@@ -315,6 +321,7 @@ command/rule table when the default table is disabled.
 ESP8266_ENABLE_WIFI=1
 ESP8266_ENABLE_WIFI_STA=0
 ESP8266_ENABLE_WIFI_AP=1
+ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS=1
 ESP8266_ENABLE_WIFI_SCAN=0
 ESP8266_ENABLE_TCP=1
 ESP8266_ENABLE_TCP_CLIENT=0
@@ -357,6 +364,9 @@ Volatile SYSSTORE=0 is still required by typed Wi-Fi admission; do not
 confuse this with enabling persistent configuration writes. Use caller-owned
 borrowed TX and one RX storage policy. Do not override derived NETWORK.
 For diagnosis builds, enable only the needed counters/trace separately.
+Keep WIFI_AP_DHCP_DIAGNOSTICS=1 for initial board diagnosis; set it to 0
+only for the later product configuration when those readback APIs are
+not needed. Clean-rebuild when changing any feature switch.
 
 ### SoftAP diagnostic readback (before listener start)
 
@@ -418,7 +428,8 @@ The comparison contains no changes to inventory scripts or fixture roots.
 These are fixture totals, not standalone driver or Keil product costs.
 The low-memory fixture grows 7.07% in Flash and 40 B static RAM.
 Do not claim resource savings versus the board-tested baseline yet.
-Stack-chain and product MAP/high-water comparison remain outstanding.
+At this historical snapshot, stack-chain and product MAP/high-water
+comparison remained outstanding. See the current evidence below.
 
 ### Optional SoftAP DHCP diagnostics isolation
 
@@ -444,11 +455,39 @@ Matched ARM GCC 13.2.1, Cortex-M0+, -Os GC+LTO measurements at
 
 The application roots and buffer sizes are unchanged between the two
 new presets. These are linked fixture totals, not Keil product costs.
-The disabled build remains 1260 B Flash and 8 B RAM above the hardware
-baseline. At this measurement GCC/Clang default jobs passed, but the
-feature matrix stopped at the intentionally strict feature inventory
-check; complete matrix qualification of the switch is outstanding.
-No functional or hardware qualification follows from the size report.
+At that historical measurement, the disabled build was 1260 B Flash
+and 8 B RAM above the hardware baseline; full feature matrix validation
+was pending. The selected 3336f19 core now passes the complete matrix.
+No hardware qualification follows from the size report.
+
+### Current measured resource and stack evidence (2026-12-12)
+
+Selected core 3336f19, ARM GCC Cortex-M0+, -Os GC+LTO linked fixture:
+
+| Fixture | Flash (B) | Static RAM (B) |
+|---|---:|---:|
+| minimal_core | 17000 | 1288 |
+| default | 36984 | 12112 |
+| softap_server | 38724 | 12304 |
+| softap_server_low_memory | 37924 | 4112 |
+| softap_server_low_memory_no_dhcp_diagnostics | 36652 | 4096 |
+| tcp_client | 32884 | 12096 |
+| full_switches | 52792 | 12704 |
+
+The product fixture is +956 B Flash and -8 B static RAM relative to
+the historical 35696/4104 B board-baseline fixture. Disabling DHCP
+diagnostics in the selected low-memory fixture saves 1272 B Flash
+and 16 B static RAM. Relative to the earlier corrective 38220/4144 B
+fixture, the net recovery including feature isolation is 1568/48 B.
+These are not actual Keil application totals.
+
+Clang Cortex-M0+ non-LTO direct-core graph for the low-memory fixture
+without DHCP diagnostics: wifi_configure_ap 548 B, process 544 B,
+server_start 460 B, send 436 B. These are graph estimates, not stack
+allocation requirements; runtime helpers, callbacks, interrupts, LTO
+and application frames are excluded. Measure board high-water and
+service gaps. See the [current handoff evidence](docs/HARDWARE_HANDOFF.md#current-measured-candidate-2026-12-12)
+for test order, resource sources and endurance acceptance.
 
 ### Feature decomposition — staged implementation and proposed work
 
