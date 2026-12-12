@@ -1,6 +1,6 @@
 # AT command coverage — current implementation boundaries
 
-Review baseline 85db97a16fb2c3ef00ae737d153d03948881d803. Source authority: esp8266.h command IDs and
+Review baseline 8ba131f666c10070f47b70c017d8f79d33cdc428. Source authority: esp8266.h command IDs and
 esp8266.c admission/execution paths. This is coverage of the driver's
 catalog, not a complete list of all ESP-AT commands or firmware support.
 All typed operations require applicable build flags, instance feature bits,
@@ -17,8 +17,8 @@ public header for signatures and restrictions. No HIL qualification.
 | AT+CWJAP, AT+CWQAP | wifi_join, wifi_leave |
 | AT+CWLAPOPT, AT+CWLAP | wifi_prepare_scan, wifi_scan, wifi_scan_next |
 | AT+CWSAP | wifi_configure_ap |
-| AT+CWDHCP | wifi_configure_ipv4 (STA), wifi_set_dhcp_server_enabled (AP) |
-| AT+CWDHCPS | wifi_configure_dhcp_server |
+| AT+CWDHCP | wifi_configure_ipv4 (STA), wifi_set_dhcp_server_enabled (AP), wifi_query_dhcp_server |
+| AT+CWDHCPS | wifi_configure_dhcp_server, wifi_query_dhcp_pool |
 | AT+CWHOSTNAME | wifi_set_hostname, wifi_query_hostname |
 | AT+CIPSTA | wifi_configure_ipv4, wifi_qualify_sta_ipv4 |
 | AT+CIPAP | wifi_qualify_ap_ipv4 (query only) |
@@ -32,9 +32,10 @@ public header for signatures and restrictions. No HIL qualification.
 | AT+CIPDINFO | qualify_network (qualified endpoint grammar) |
 | AT+CIPRECVDATA | pull_rx (qualified passive stream receive) |
 | AT+SYSRAM, AT+CIPSTATUS | Restricted raw queries, no typed state inference |
-| ATE | Builder recognition; no general execution admission promised |
+| ATE | Optional verified ATE0 during qualified ESP-AT 2.3 bootstrap; no general execution admission promised |
 | AT+CMD, AT+RESTORE, AT+UART_CUR, AT+UART_DEF, AT+SLEEP, AT+GSLP | Catalog only; no typed execution |
-| AT+CWLIF, AT+CWQIF, AT+CWAUTOCONN, AT+CWRECONNCFG, AT+CIPV6 | Catalog only; no typed execution |
+| AT+CWLIF | wifi_list_dhcp_stations, wifi_station_next; DHCP-visible rows only |
+| AT+CWQIF, AT+CWAUTOCONN, AT+CWRECONNCFG, AT+CIPV6 | Catalog only; no typed execution |
 | AT+CIPSTARTEX, AT+CIPSENDEX, AT+CIPMODE | Catalog only; transparent/extended send not claimed |
 | AT+CIPSERVER, AT+CIPSERVERMAXCONN, AT+CIPSTO | server_start, server_stop (exclusive qualified TCP listener) |
 | AT+CIFSR, AT+CIPRECVLEN, AT+CIPDOMAIN, AT+PING | Catalog only; no typed execution |
