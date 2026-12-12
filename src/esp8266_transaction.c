@@ -74,6 +74,42 @@ static bool esp8266_transaction_rx_boundary(const esp8266_parser_context_t *p)
     return esp8266_transaction_token_boundary(p) && p->chunk_offset == p->chunk_length;
 }
 
+/* A drained, partial text token may be the echo of the accepted command
+ * prefix. CR is retained separately by the parser, not in line storage.
+ * Never grant this exception to a new command, header or binary frame. */
+bool esp8266_transaction_command_boundary(const esp8266_handle_t *h)
+{
+    const esp8266_parser_context_t *p = &h->parser;
+    const esp8266_transaction_context_t *t = &h->transaction;
+    if (esp8266_transaction_rx_boundary(p)) {
+        return true;
+    }
+    const esp8266_buffer_t *line = &h->config.workspace.line;
+    if (h->terminal.state != ESP8266_MAILBOX_RESERVED ||
+        t->state != ESP8266_TRANSACTION_COMMAND_TX || !t->wire_exposed ||
+        !t->command_offset || t->echo_seen ||
+        !esp8266_transaction_command_valid(h) ||
+        t->command_offset >= t->command_length ||
+        p->state != ESP8266_PARSER_TEXT || p->header_quoted ||
+        p->frame_remaining || p->frame_deadline_valid ||
+        p->chunk_offset != p->chunk_length ||
+        !line->data || p->line_length > line->capacity ||
+        p->line_length > t->command.command.length ||
+        p->line_length > t->command_offset) {
+        return false;
+    }
+    if (p->cr_pending && (p->line_length != t->command.command.length ||
+        p->line_length >= t->command_offset)) {
+        return false;
+    }
+    for (size_t i = 0u; i < p->line_length; ++i) {
+        if (line->data[i] != t->command.command.data[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
 #if ESP8266_ENABLE_UDP
 bool esp8266_udp_qualified(const esp8266_handle_t *h, const esp8266_connection_t *c)
@@ -260,7 +296,7 @@ esp8266_io_tx_result_t esp8266_transaction_command_step(
         interval > ESP8266_INTERVAL_MAX) {
         return (esp8266_io_tx_result_t){.status = ESP8266_ERROR_INVALID_STATE};
     }
-    if (!esp8266_transaction_rx_boundary(&handle->parser)) {
+    if (!esp8266_transaction_command_boundary(handle)) {
         return (esp8266_io_tx_result_t){.status = ESP8266_ERROR_BUSY};
     }
     const esp8266_const_buffer_t source = {
