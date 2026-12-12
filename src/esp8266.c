@@ -5481,7 +5481,9 @@ static size_t esp8266_deadline_collect(
          (handle->recovery.at_probe_phase == ESP8266_AT_PROBE_TX ||
           handle->recovery.at_probe_phase == ESP8266_AT_PROBE_WAIT ||
           handle->recovery.gmr_probe_phase == ESP8266_AT_PROBE_TX ||
-          handle->recovery.gmr_probe_phase == ESP8266_AT_PROBE_WAIT))) {
+          handle->recovery.gmr_probe_phase == ESP8266_AT_PROBE_WAIT ||
+          handle->recovery.echo_probe_phase == ESP8266_AT_PROBE_TX ||
+          handle->recovery.echo_probe_phase == ESP8266_AT_PROBE_WAIT))) {
         deadlines[count++] = handle->recovery.physical_deadline_ms;
     }
     if (handle->parser.frame_deadline_valid) {
@@ -6657,6 +6659,137 @@ static bool esp8266_commit_due(const esp8266_handle_t *h, esp8266_time_t now)
         h->start_deadline_ms : h->recovery.deadline_ms, true);
 }
 
+/* Optional ATE0 is sent only after exact identity qualification. Retain the
+ * GMR transcript and its owner until the final clean session commit. */
+static esp8266_at_probe_result_t esp8266_bootstrap_echo_step(
+    esp8266_handle_t *h, const esp8266_budget_t *budget, esp8266_time_t now
+)
+{
+    static const uint8_t command[] = {'A', 'T', 'E', '0', '\r', '\n'};
+    esp8266_at_probe_result_t out = {.status = ESP8266_PENDING};
+    esp8266_recovery_context_t *r = &h->recovery;
+    esp8266_parser_context_t *p = &h->parser;
+    const esp8266_port_t *port = h->port;
+    if (r->echo_probe_phase == ESP8266_AT_PROBE_IDLE) {
+        esp8266_profile_candidate_t candidate = {0};
+        out.status = esp8266_bootstrap_profile_match(h, now, &candidate);
+        if (out.status != ESP8266_OK) {
+            goto failed;
+        }
+        if (candidate.profile->family != ESP8266_FIRMWARE_ESP_AT ||
+            candidate.profile->grammar != ESP8266_GRAMMAR_ESP_AT_2_3) {
+            out.status = ESP8266_ERROR_UNSUPPORTED;
+            goto failed;
+        }
+        if (p->chunk_offset != p->chunk_length) {
+            out.status = ESP8266_ERROR_PROTOCOL;
+            goto failed;
+        }
+        r->physical_deadline_ms = (esp8266_time_t)(now + h->config.timeouts.tx_ms);
+        r->echo_probe_phase = ESP8266_AT_PROBE_TX;
+        out.status = ESP8266_PENDING;
+        return out;
+    }
+    const bool transmitting = r->echo_probe_phase == ESP8266_AT_PROBE_TX;
+    if ((!transmitting && r->echo_probe_phase != ESP8266_AT_PROBE_WAIT) ||
+        (transmitting && r->echo_probe_offset >= sizeof(command)) ||
+        (!transmitting && r->echo_probe_offset != sizeof(command)) ||
+        p->state != ESP8266_PARSER_TEXT || p->frame_deadline_valid ||
+        p->header_quoted || p->frame_remaining) {
+        out.status = ESP8266_ERROR_INVALID_STATE;
+        goto failed;
+    }
+    const esp8266_io_rx_result_t rx = esp8266_io_rx(h, budget->max_rx_bytes);
+    out.rx_copied = rx.count;
+    out.uart_faults = rx.faults;
+    if (rx.status != ESP8266_OK && rx.status != ESP8266_ERROR_BUSY) {
+        out.status = rx.status;
+        goto failed;
+    }
+    now = port->required.now_ms(port->context);
+    if (esp8266_probe_due(h, now, r->echo_probe_phase)) {
+        out.status = ESP8266_ERROR_TIMEOUT;
+        goto failed;
+    }
+    if (rx.status == ESP8266_ERROR_BUSY) {
+        out.status = ESP8266_ERROR_BUSY;
+        return out;
+    }
+    if (p->chunk_offset < p->chunk_length) {
+        while (out.rx_consumed < budget->max_rx_bytes &&
+               p->chunk_offset < p->chunk_length) {
+            const uint8_t byte = h->config.workspace.rx_chunk.data[p->chunk_offset];
+            if (transmitting) {
+                const size_t index = p->line_length + (p->cr_pending ? 1u : 0u);
+                if (index >= r->echo_probe_offset || byte != command[index]) {
+                    out.status = ESP8266_ERROR_PROTOCOL;
+                    goto failed;
+                }
+            }
+            const esp8266_parse_result_t token = esp8266_parser_text_step(
+                p, &h->config.workspace.line, byte, false);
+            ++p->chunk_offset;
+            ++out.rx_consumed;
+            if (token.kind == ESP8266_PARSE_MORE) {
+                continue;
+            }
+            if (token.kind != ESP8266_PARSE_LINE) {
+                out.status = token.kind == ESP8266_PARSE_LINE_OVERFLOW ?
+                    ESP8266_ERROR_BUFFER_OVERFLOW : ESP8266_ERROR_PROTOCOL;
+                goto failed;
+            }
+            const esp8266_const_buffer_t line = {
+                h->config.workspace.line.data, token.length
+            };
+            if (!transmitting && !r->echo_probe_seen &&
+                esp8266_gmr_exact(&line, "ATE0", 4u)) {
+                r->echo_probe_seen = true;
+                return out;
+            }
+            if (!transmitting && esp8266_gmr_exact(&line, "OK", 2u)) {
+                now = port->required.now_ms(port->context);
+                if (esp8266_probe_due(h, now, r->echo_probe_phase)) {
+                    out.status = ESP8266_ERROR_TIMEOUT;
+                    goto failed;
+                }
+                r->echo_probe_phase = ESP8266_AT_PROBE_DONE;
+                return out;
+            }
+            out.status = ESP8266_ERROR_PROTOCOL;
+            goto failed;
+        }
+        return out;
+    }
+    if (!transmitting || !budget->max_rx_bytes || !budget->max_tx_bytes) {
+        return out;
+    }
+    const esp8266_const_buffer_t suffix = {
+        command + r->echo_probe_offset, sizeof(command) - r->echo_probe_offset
+    };
+    const esp8266_io_tx_result_t tx = esp8266_io_tx(h, &suffix, budget->max_tx_bytes, false);
+    out.tx_accepted = tx.accepted;
+    r->echo_probe_offset = (uint8_t)(r->echo_probe_offset + tx.accepted);
+    if (tx.status != ESP8266_OK && tx.status != ESP8266_ERROR_BUSY) {
+        out.status = tx.status;
+        goto failed;
+    }
+    now = port->required.now_ms(port->context);
+    if (esp8266_probe_due(h, now, r->echo_probe_phase)) {
+        out.status = ESP8266_ERROR_TIMEOUT;
+        goto failed;
+    }
+    if (r->echo_probe_offset == sizeof(command)) {
+        r->echo_probe_phase = ESP8266_AT_PROBE_WAIT;
+        r->physical_deadline_ms = (esp8266_time_t)(now + h->config.timeouts.command_ms);
+    }
+    out.status = tx.status == ESP8266_ERROR_BUSY ? ESP8266_ERROR_BUSY : ESP8266_PENDING;
+    return out;
+
+failed:
+    r->echo_probe_phase = ESP8266_AT_PROBE_FAILED;
+    return out;
+}
+
 /* No fallible operation between the final admission sample and publication. */
 static void esp8266_commit_publish(
     esp8266_handle_t *h, const esp8266_profile_candidate_t *candidate,
@@ -6767,6 +6900,12 @@ static esp8266_at_probe_result_t esp8266_bootstrap_commit_step_impl(
     }
     if (!max_rx) {
         out.status = ESP8266_PENDING;
+        return out;
+    }
+
+    if (h->config.disable_command_echo &&
+        h->recovery.echo_probe_phase != ESP8266_AT_PROBE_DONE) {
+        out.status = ESP8266_ERROR_INVALID_STATE;
         return out;
     }
 
@@ -7138,6 +7277,9 @@ static esp8266_at_probe_result_t esp8266_bootstrap_execute(
     }
     if (r->gmr_probe_phase != ESP8266_AT_PROBE_DONE) {
         return esp8266_bootstrap_gmr_step(h, budget->max_rx_bytes, budget->max_tx_bytes);
+    }
+    if (h->config.disable_command_echo && r->echo_probe_phase != ESP8266_AT_PROBE_DONE) {
+        return esp8266_bootstrap_echo_step(h, budget, now);
     }
     return esp8266_bootstrap_commit_step_impl(h, budget->max_rx_bytes,
                                                budget->max_events != 0u);
