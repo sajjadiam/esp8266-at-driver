@@ -15,6 +15,9 @@ typedef struct {
     esp8266_outcome_t outcome; /**< Known only for qualified OK/ERROR/FAIL. */
 } esp8266_transaction_decision_t;
 
+/** @brief Clean RX boundary or drained, accepted partial command echo. */
+bool esp8266_transaction_command_boundary(const esp8266_handle_t *handle);
+
 /**
  * @brief Offer one bounded prefix of an admitted standard or qualified send command.
  * @param[in,out] handle Current READY session with reserved mailbox.
@@ -24,7 +27,8 @@ typedef struct {
  *     indicates no progress. On complete positive acceptance enter WAIT_RESPONSE.
  * @details Accounts accepted bytes even on UART error. Preserves overall deadline,
  *     exposure and quiescence. Never offers bytes after cancellation or expiry.
- *     Retained RX or incomplete framing defers TX; caller drains/guards RX first.
+ *     Retained RX or incomplete framing defers TX except a qualified partial
+ *     command echo; caller drains/guards RX first.
  * @warning PROMPT_SEND requires a requalified TCP/TLS or fixed-peer UDP target. Caller must immediately
  *     handle errors other than BUSY/NO_DATA; no automatic retry after errors.
  *     Check time and faults again after callback before further protocol work.
