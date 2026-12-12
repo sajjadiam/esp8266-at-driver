@@ -116,7 +116,9 @@ def measure(work: Path, preset: str) -> dict[str, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--preset", default="softap_server_low_memory",
-                        choices=("softap_server_low_memory", "softap_server", "full_switches"))
+                        choices=("softap_server_low_memory",
+                                 "softap_server_low_memory_no_dhcp_diagnostics",
+                                 "softap_server", "full_switches"))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temporary:
         report = measure(Path(temporary), args.preset)

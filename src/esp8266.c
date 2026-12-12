@@ -7039,17 +7039,17 @@ esp8266_at_probe_result_t esp8266_bootstrap_commit_step(
  * ========================================================================= */
 
 static esp8266_fault_observation_t esp8266_bootstrap_observation(
-    esp8266_at_probe_result_t result
+    esp8266_status_t status, uint32_t uart_faults
 )
 {
     esp8266_fault_observation_t observation = {
-        .uart_faults = result.uart_faults,
-        .status = result.status,
+        .uart_faults = uart_faults,
+        .status = status,
         .source = ESP8266_ERROR_SOURCE_RECOVERY
     };
-    if (result.uart_faults || result.status == ESP8266_ERROR_UART) {
+    if (uart_faults || status == ESP8266_ERROR_UART) {
         observation.source = ESP8266_ERROR_SOURCE_UART;
-    } else if (result.status == ESP8266_ERROR_PARSER) {
+    } else if (status == ESP8266_ERROR_PARSER) {
         observation.source = ESP8266_ERROR_SOURCE_PARSER;
     }
     /* Admission/identity errors are not valid operational fault enum values. */
@@ -7058,18 +7058,6 @@ static esp8266_fault_observation_t esp8266_bootstrap_observation(
     }
     return observation;
 }
-
-static esp8266_status_t esp8266_bootstrap_fault(
-    esp8266_handle_t *h, esp8266_at_probe_result_t result,
-    esp8266_time_t now, bool allow_event
-)
-{
-    const esp8266_fault_observation_t observation = esp8266_bootstrap_observation(result);
-    const esp8266_status_t contained = esp8266_fault_latch_impl(
-        h, &observation, now, allow_event);
-    return contained == ESP8266_OK ? result.status : contained;
-}
-
 
 #if ESP8266_ENABLE_SOFTWARE_RESET
 /* T08C6C: never transmit AT+RST without a current admitted command boundary. */
@@ -7266,7 +7254,8 @@ static esp8266_status_t esp8266_recovery_retire_step(
 /* T08C6D2: only a manual admission may retry. Configuration and port
  * failures are not transient evidence; never retry a held/unknown actuator. */
 static bool esp8266_recovery_retry(
-    esp8266_handle_t *h, esp8266_at_probe_result_t result, esp8266_time_t now
+    esp8266_handle_t *h, esp8266_status_t status,
+    const esp8266_fault_observation_t *observation, esp8266_time_t now
 )
 {
     esp8266_recovery_context_t *r = &h->recovery;
@@ -7282,7 +7271,7 @@ static bool esp8266_recovery_retry(
         esp8266_pending_due(now, r->deadline_ms, true)) {
         return false;
     }
-    switch (result.status) {
+    switch (status) {
     case ESP8266_ERROR_TIMEOUT:
     case ESP8266_ERROR_UART:
     case ESP8266_ERROR_DATA_LOSS:
@@ -7314,8 +7303,7 @@ static bool esp8266_recovery_retry(
     if (!found) {
         return false;
     }
-    const esp8266_fault_observation_t observation = esp8266_bootstrap_observation(result);
-    esp8266_fault_capture(h, &observation, now);
+    esp8266_fault_capture(h, observation, now);
     /* Quarantine old parser data; the next physical epoch must retire backend RX.
      * Preserve TX uncertainty, first cause, session, and all public history. */
     esp8266_terminal_invalidate(h, now);
@@ -9401,8 +9389,15 @@ esp8266_status_t esp8266_process(
     if (status != ESP8266_OK && status != ESP8266_PENDING && status != ESP8266_ERROR_BUSY) {
         const esp8266_time_t after = h->port->required.now_ms(h->port->context);
         h->last_process_ms = after;
-        status = esp8266_recovery_retry(h, result, after) ? ESP8266_PENDING :
-            esp8266_bootstrap_fault(h, result, after, budget->max_events != 0u);
+        const esp8266_fault_observation_t observation =
+            esp8266_bootstrap_observation(result.status, result.uart_faults);
+        if (esp8266_recovery_retry(h, result.status, &observation, after)) {
+            status = ESP8266_PENDING;
+        } else {
+            const esp8266_status_t contained = esp8266_fault_latch_impl(
+                h, &observation, after, budget->max_events != 0u);
+            status = contained == ESP8266_OK ? result.status : contained;
+        }
     } else if (h->state != ESP8266_STATE_READY) {
         h->last_process_ms = h->port->required.now_ms(h->port->context);
         status = ESP8266_PENDING;
