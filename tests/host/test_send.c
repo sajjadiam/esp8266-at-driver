@@ -555,6 +555,186 @@ static void test_partial_command_echo(void)
     }
 }
 
+/* Feed one complete wire fragment only after the previous bytes are read. */
+static void feed_command_rx(fixture_t *f, const void *data, size_t length)
+{
+    assert(f->inbound_offset == f->inbound_length);
+    assert(length <= sizeof(f->inbound));
+    memcpy(f->inbound, data, length);
+    f->inbound_offset = 0u;
+    f->inbound_length = length;
+}
+
+/* Model echo on every accepted byte, not just one split. URCs and IPD
+ * are separate framed tokens, not inserted into the middle of an echo line. */
+static void test_command_echo_continuous(void)
+{
+    static const char command[] = "AT+CIPSEND=1,7\r\n";
+    for (size_t rx = 1u; rx <= 16u; rx *= 2u) {
+        for (unsigned int echo = 0u; echo < 2u; ++echo) {
+            for (unsigned int interleave = 0u; interleave < 2u; ++interleave) {
+#if !ESP8266_ENABLE_RX_LINEAR_BUFFER && !ESP8266_ENABLE_RX_RING_BUFFER
+                if (interleave) {
+                    continue;
+                }
+#endif
+                fixture_t f;
+                setup_admission(&f, ESP8266_TX_BORROWED, true);
+                f.limit = 1u;
+#if ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER
+                esp8266_profile_t active = profile;
+                uint8_t storage[16];
+                const uint8_t binary[] = {0u, 'O', 'K', '\r', '\n', '>', 255u};
+                if (interleave) {
+                    active.limits.max_frame_length = sizeof(storage);
+                    f.h.profile = &active;
+                    f.h.firmware_caps.known |= ESP8266_FW_ACTIVE_RX;
+                    f.h.firmware_caps.supported |= ESP8266_FW_ACTIVE_RX;
+                    f.h.network.rx_mode = ESP8266_RX_MODE_ACTIVE;
+                    f.h.network.remote_info_known = true;
+                    f.h.config.network.max_rx_chunk_size = 3u;
+#if ESP8266_ENABLE_RX_LINEAR_BUFFER
+                    f.h.config.features |= ESP8266_FEATURE_RX_LINEAR;
+                    f.links[0].rx.mode = ESP8266_RX_STORAGE_LINEAR;
+#else
+                    f.h.config.features |= ESP8266_FEATURE_RX_RING;
+                    f.links[0].rx.mode = ESP8266_RX_STORAGE_RING;
+#endif
+                    f.links[0].rx.buffer = (esp8266_buffer_t){storage, sizeof(storage)};
+                }
+#endif
+                const esp8266_budget_t budget = {rx, 16u, 1u, 0u};
+                esp8266_work_t work;
+                assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+                assert(f.count == 1u);
+                if (interleave) {
+                    /* Fully framed asynchronous messages before the first echo byte. */
+                    static const uint8_t frame[] = "+IPD,1,7:\x00OK\r\n>\xff";
+#if ESP8266_ENABLE_WIFI_AP
+                    const char urc[] = "+STA_CONNECTED:\"01:02:03:04:05:06\"\r\n";
+                    feed_command_rx(&f, urc, sizeof(urc) - 1u);
+                    for (size_t n = 0u; n < 80u &&
+                            (f.inbound_offset != f.inbound_length ||
+                             f.h.parser.chunk_offset != f.h.parser.chunk_length ||
+                             f.h.parser.line_length || f.h.parser.cr_pending); ++n) {
+                        assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+                        assert(f.count == 1u);
+                    }
+#endif
+                    feed_command_rx(&f, frame, sizeof(frame) - 1u);
+                    for (size_t n = 0u; n < 80u &&
+                            (f.inbound_offset != f.inbound_length ||
+                             f.h.parser.chunk_offset != f.h.parser.chunk_length ||
+                             f.h.parser.state != ESP8266_PARSER_TEXT); ++n) {
+                        assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+                        assert(f.count == 1u);
+                    }
+#if ESP8266_ENABLE_RX_LINEAR_BUFFER || ESP8266_ENABLE_RX_RING_BUFFER
+                    assert(f.links[0].buffered_rx_bytes == sizeof(binary));
+                    assert(!memcmp(storage, binary, sizeof(binary)));
+#endif
+                }
+                /* Explicit temporary TX backpressure between every two bytes. */
+                for (size_t i = 1u; i < sizeof(command); ++i) {
+                    if (echo) {
+                        feed_command_rx(&f, f.captured + i - 1u, 1u);
+                    }
+                    if (i == sizeof(command) - 1u) {
+                        break;
+                    }
+                    f.tx_status = ESP8266_IO_BUSY;
+                    for (size_t n = 0u; n < 4u; ++n) {
+                        assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+                        assert(!work.tx_bytes && f.count == i);
+                    }
+                    f.tx_status = ESP8266_IO_OK;
+                    for (size_t n = 0u; n < 8u && f.count == i; ++n) {
+                        assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+                    }
+                    assert(f.count == i + 1u);
+                }
+                assert(f.count == sizeof(command) - 1u);
+                assert(!memcmp(f.captured, command, f.count));
+                if (echo) {
+                    assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+                    assert(f.h.transaction.echo_seen);
+                }
+                const char reply[] = "\r\nOK\r\n>";
+                feed_command_rx(&f, reply, sizeof(reply) - 1u);
+                for (size_t n = 0u; n < 80u && f.count < sizeof(command) - 1u + sizeof(payload); ++n) {
+                    assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+                }
+                assert(f.count == sizeof(command) - 1u + sizeof(payload));
+                assert(!memcmp(f.captured + sizeof(command) - 1u, payload, sizeof(payload)));
+                const char terminal[] = "\r\nRecv 7 bytes\r\nSEND OK\r\n";
+                feed_command_rx(&f, terminal, sizeof(terminal) - 1u);
+                for (size_t n = 0u; n < 80u &&
+                        f.h.terminal.state != ESP8266_MAILBOX_PENDING; ++n) {
+                    const esp8266_status_t status = esp8266_process(&f.h, &budget, &work);
+                    assert(status == ESP8266_PENDING || status == ESP8266_OK);
+                }
+                esp8266_transaction_result_t result;
+                assert(esp8266_take_result(&f.h, &result) == ESP8266_OK);
+                assert(result.status == ESP8266_OK && result.transaction_id == 1u &&
+                    result.outcome == ESP8266_OUTCOME_SUCCEEDED && f.h.synchronized);
+                assert(result.bytes_accepted == sizeof(payload) &&
+                    result.bytes_confirmed == sizeof(payload));
+            }
+        }
+    }
+}
+
+/* Neither unrelated text nor a prefix ahead of the accepted offset authorizes TX.
+ * A valid prefix does not bypass a zero budget, cancellation, deadline or UART error. */
+static void test_command_echo_containment(void)
+{
+    static const char *const prefixes[] = {"X", "AT", "A\r", "A", "A", "A", "A"};
+    const esp8266_budget_t budget = {8u, 8u, 1u, 0u};
+    for (size_t i = 0u; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
+        fixture_t f;
+        setup_admission(&f, ESP8266_TX_BORROWED, true);
+        f.limit = 1u;
+        esp8266_work_t work;
+        assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING && f.count == 1u);
+        feed_command_rx(&f, prefixes[i], strlen(prefixes[i]));
+        assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+        assert(!work.tx_bytes && f.count == 1u);
+        if (i < 3u) {
+            for (size_t n = 0u; n < 4u; ++n) {
+                assert(esp8266_process(&f.h, &budget, &work) == ESP8266_PENDING);
+                assert(!work.tx_bytes && f.count == 1u);
+            }
+        } else {
+            const esp8266_budget_t no_tx = {8u, 0u, 1u, 0u};
+            const esp8266_budget_t no_rx = {0u, 8u, 1u, 0u};
+            assert(esp8266_process(&f.h, &no_tx, &work) == ESP8266_PENDING);
+            assert(!work.tx_bytes && f.count == 1u);
+            assert(esp8266_process(&f.h, &no_rx, &work) == ESP8266_PENDING);
+            assert(!work.tx_bytes && f.count == 1u);
+        }
+        esp8266_status_t expected = ESP8266_ERROR_TIMEOUT;
+        if (i == 4u) {
+            assert(esp8266_cancel(&f.h, 1u) == ESP8266_PENDING);
+            expected = ESP8266_ERROR_CANCELED;
+        } else if (i == 5u) {
+            f.tx_status = ESP8266_IO_ERROR;
+            expected = ESP8266_ERROR_UART;
+        } else if (i == 6u) {
+            f.h.transaction.overall_deadline_ms = f.now;
+        } else {
+            f.now = f.h.transaction.phase_deadline_ms;
+        }
+        const esp8266_status_t status = esp8266_process(&f.h, &budget, &work);
+        assert(status == (i == 5u ? ESP8266_ERROR_UART : ESP8266_OK));
+        esp8266_transaction_result_t result;
+        assert(esp8266_take_result(&f.h, &result) == ESP8266_OK);
+        assert(result.status == expected && result.outcome == ESP8266_OUTCOME_UNKNOWN);
+        assert(result.transaction_id == 1u && !result.bytes_accepted &&
+            !result.bytes_confirmed && !f.h.synchronized);
+        assert(f.count == (i == 5u ? 2u : 1u));
+    }
+}
+
 /* SYSLOG evidence belongs to a fully transmitted command before its prompt.
  * No payload may be offered after a diagnostic or contradictory terminal. */
 static void test_syslog_executor(void)
@@ -800,6 +980,8 @@ int main(void)
     test_modes(ESP8266_TX_BORROWED);
     test_executor(ESP8266_TX_BORROWED);
     test_partial_command_echo();
+    test_command_echo_continuous();
+    test_command_echo_containment();
     test_recv_contract();
     test_recv_executor_faults();
     test_recv_unowned();
