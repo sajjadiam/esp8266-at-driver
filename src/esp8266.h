@@ -854,6 +854,8 @@ typedef struct {
 #if ESP8266_ENABLE_WIFI_AP
     uint8_t dhcp_state; /**< Queried mask: bit 0 STA, bit 1 SoftAP. */
     bool dhcp_state_valid; /**< Valid only on successful DHCP query. */
+    esp8266_dhcp_server_config_t dhcp_pool; /**< Observed active DHCP range. */
+    bool dhcp_pool_valid; /**< Valid only on successful pool query. */
 #endif
 #if ESP8266_ENABLE_WIFI_STA
     esp8266_hostname_t hostname; /**< Observed station hostname. */
@@ -1270,7 +1272,12 @@ typedef struct {
     uint8_t wifi_observation; /**< Typed Wi-Fi command kind, zero if none. */
     esp8266_wifi_mode_t wifi_mode; /**< Candidate mode; publish only after terminal OK. */
 #if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
-    esp8266_static_ipv4_config_t ipv4_candidate; /**< Staged interface query. */
+    union {
+        esp8266_static_ipv4_config_t ipv4_candidate; /**< Staged interface query. */
+#if ESP8266_ENABLE_WIFI_AP
+        esp8266_dhcp_server_config_t dhcp_pool_candidate; /**< Staged pool query. */
+#endif
+    };
     esp8266_mac_t mac_candidate; /**< Staged MAC query. */
     uint8_t ipv4_seen; /**< Three distinct IPv4 fields. */
     bool ipv4_conflict; /**< Concurrent station association/address observation. */
@@ -2216,6 +2223,14 @@ esp8266_status_t esp8266_wifi_set_dhcp_server_enabled(
  *     A successful query does not prove a client lease or network reachability.
  */
 esp8266_status_t esp8266_wifi_query_dhcp_server(
+    esp8266_handle_t *handle, esp8266_transaction_id_t *transaction_id);
+
+/** @brief Read the active SoftAP DHCP pool via CWDHCPS?.
+ * @details Requires acknowledged/queried enabled DHCP and qualified AP IPv4.
+ *     Exact pool evidence and terminal OK are required. No settings are changed.
+ *     Read dhcp_pool only when dhcp_pool_valid is true in the owned result.
+ */
+esp8266_status_t esp8266_wifi_query_dhcp_pool(
     esp8266_handle_t *handle, esp8266_transaction_id_t *transaction_id);
 
 /** @brief Qualify actual SoftAP subnet via CIPAP? and terminal OK.
