@@ -1,7 +1,8 @@
 # Hardware qualification handoff (P4-02)
 
-Status (2026-12-12): software-validated engineering candidate, not
-hardware-qualified. Selected core snapshot:
+Status (2026-12-12): selected core software-validated and scoped external
+single-client SoftAP/TCP HIL PASS; not a production-qualified release.
+See [actual HIL configuration and results](HIL_VALIDATION_2026-12-12.md). Selected core snapshot:
 [3336f192a446c5a0fd07d2357970ad6b3bf130a2](https://github.com/sajjadiam/esp8266-at-driver/commit/3336f192a446c5a0fd07d2357970ad6b3bf130a2).
 [Host CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48957462285)
 and [ARM CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48957462300)
@@ -14,12 +15,13 @@ layouts and optional feature fields changed since the board baseline.
 Freeze speculative core optimization until new board evidence. No
 external Motor Driver modifications or production release are authorized.
 
-The last owner-reported board baseline is dd308077; the subsequent
-corrective code includes partial command echo/TX fairness fixes,
-optional verified ATE0, software reset echo handling and typed SoftAP
-DHCP diagnostics. The earlier CIPSEND receipt issue below is historical;
-the latest corrective code has not been physically qualified. Windows
-DHCP/ARP root cause and 10,000-exchange TCP endurance remain open.
+The earlier owner-reported dd308077 baseline and CIPSEND receipt issue
+below are historical. The selected core 3336f19 (vendored as ed9b03b)
+passed the observed echo-policy A/B endurance and scoped containment/
+manual recovery trials. The 10,000-exchange gates are closed for those
+configurations. Windows DHCP/ARP root cause, typed DHCP diagnostics,
+Modbus integration, final resource/stack measurements and broader
+hardware/release gates remain open.
 
 ## Hardware follow-up: CIPSEND receipt (2026-12-09)
 
@@ -52,7 +54,7 @@ missing terminal timeout with no replay. These are simulations, not HIL.
 | P3-04 host / ARM | [PASS](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48290634959) / [PASS](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48290634936) |
 | P4-01 candidate host / ARM | [Pending](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48291628308) / [Pending](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48291628204) |
 | Selected core 3336f19 host / ARM | [PASS](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48957462285) / [PASS](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48957462300) |
-| Actual board TCP connection, binary traffic | Open on selected candidate; historical partial evidence only |
+| Actual board TCP connection, binary traffic | PASS on selected candidate, scoped single-client bench; [HIL report](HIL_VALIDATION_2026-12-12.md) |
 | Product Flash/RAM, stack high-water, service latency | Open |
 | Production release / tag | Not authorized |
 
@@ -72,6 +74,11 @@ and is accepted only before a qualified command ERROR in READY. Actual
 post-prompt and bootstrap diagnostic sequences still require evidence.
 
 ## Build configurations
+
+The variants below are recommended control configurations, not the exact
+final tested profile. The actual HIL used compact rules, shared linear RX,
+DHCP diagnostics off, software reset/power cycle off, and manual EN recovery;
+see the [tested configuration](HIL_VALIDATION_2026-12-12.md#tested-configuration).
 
 Use [the configuration header](../src/esp8266_config.h) as the single
 source of defaults. No new preset macro or ABI is imposed. Apply all

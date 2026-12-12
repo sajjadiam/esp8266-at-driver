@@ -16,13 +16,18 @@ The selected core includes partial command echo/TX fairness fixes,
 optional verified ATE0, software-reset echo handling, typed SoftAP DHCP
 diagnostics and measured memory/stack optimizations.
 
-Use the selected SHA for the next board regression. Read the
-[current hardware handoff](docs/HARDWARE_HANDOFF.md) and
-[release checklist](docs/RELEASE_CHECKLIST.md) before integration.
-Windows DHCP/ARP root cause, physical regression of the corrected
-transport, 10,000-exchange TCP endurance and actual Keil resource/stack
-measurements remain open. No production release is authorized. Earlier
-freeze and resource snapshots below are historical.
+**Selected-core hardware result (2026-12-12): PASS for the observed
+single-client SoftAP/TCP bench scope.** Both configured echo-on and
+verified ATE0 stop-and-wait endurance runs completed 10,000 exchanges
+each; shared RX containment, overflow, TCP close, WLAN interruption,
+ESP-only reset containment and manual same-handle recovery passed
+their scoped gates. See the [hardware validation report](docs/HIL_VALIDATION_2026-12-12.md)
+for exact revisions, build settings, measured results, negative-test
+semantics and limitations. The [hardware handoff](docs/HARDWARE_HANDOFF.md)
+and [release checklist](docs/RELEASE_CHECKLIST.md) remain applicable.
+Modbus TCP, final product resource/stack measurements, DHCP/ARP root
+cause and broader hardware qualification remain open. No production
+release is authorized. Earlier freeze and resource snapshots below are historical.
 
 ## Implemented scope
 
@@ -40,10 +45,9 @@ Optional TCP server lifecycle is implemented for qualified ESP-AT 2.3
 normal-mode, multi-link active RX with prebound stream storage. Other
 command IDs and feature switches remain reserved. TLS transport
 availability is not proof of certificate policy, authentication or secure
-provisioning. Partial external board HIL is now recorded below; the TCP
-connection lifecycle and end-to-end data path on the selected core are
-not hardware-qualified, and this
-is not a hardware-qualified release. See
+provisioning. The selected core has passed the scoped external single-client TCP HIL
+recorded in the [validation report](docs/HIL_VALIDATION_2026-12-12.md).
+This is not a hardware-qualified production release. See
 [command coverage](docs/COMMAND_COVERAGE.md) for precise distinctions.
 
 ## Build and verification
@@ -94,7 +98,10 @@ For a bounded owner-service example see [owner_service.c](examples/owner_service
 See the [TCP server integration guide](docs/TCP_SERVER_GUIDE.md) for admission,
 parent results, accepted sockets and graceful stop. For IRQ/DMA adapters and RTOS ownership see the [porting guide](docs/PORTING_GUIDE.md) and [feature audit/integration review](docs/ESP07B2B_REVIEW.md).
 
-## External hardware test evidence — 2026-12-08
+## Historical external hardware test evidence — 2026-12-08
+
+Historical commissioning record; the blocked TCP result below is superseded
+for the selected core by the [2026-12-12 HIL report](docs/HIL_VALIDATION_2026-12-12.md).
 
 **Status: partial HIL PASS; TCP connection/data path BLOCKED.** These are
 owner-reported board tests in the external Motor Driver repository, not
@@ -240,7 +247,7 @@ statements of no external board testing, not the release gates.
 
 ## Development priority: feature isolation and target footprint
 
-**Historical work package P0–P4-02 — incremental changes implemented; hardware qualification remains open.** Keep one portable
+**Historical work package P0–P4-02 — incremental changes implemented.** The following snapshots predate the selected-core [HIL result](docs/HIL_VALIDATION_2026-12-12.md); broader qualification remains open. Keep one portable
 C11 library and preserve its general-purpose configurations. A consumer must
 be able to select only the operations needed by its application at compile
 time; a disabled feature should not retain executable paths or private data
