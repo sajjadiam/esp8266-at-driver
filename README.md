@@ -5,18 +5,20 @@ caller-owned storage and an application-owned UART/timebase. Development
 is on main; this is a pre-release engineering baseline, not a hardware
 qualified release.
 
-**Current qualification (2026-12-10):** the historical P4-02 freeze
-was followed by the hardware-reported CIPSEND receipt fault, protocol
-and API corrections, and the P2 resource review. The current core
-candidate is [ad02ffe](https://github.com/sajjadiam/esp8266-at-driver/commit/ad02ffe11dd1fadfd5aee21043d276e11342bb1f),
-accepted after successful candidate Host and ARM CI and matched
-resource measurements. The low-memory fixture saves 300 B linked
-Flash against 6d037ad with unchanged static RAM; the selected
-non-LTO Clang direct-core stack maximum falls from 708 to 660 B.
-See [hardware handoff](docs/HARDWARE_HANDOFF.md) for exact evidence,
-the remaining CI artifact checks and ordered board test procedure.
-Core optimization is frozen pending board regression. This is not
-a hardware-qualified release.
+**Current qualification (2026-12-12):** board-tested driver baseline
+[dd308077](https://github.com/sajjadiam/esp8266-at-driver/commit/dd308077e09a1f87056feb9a78b47bc44abf4982).
+The corrective development snapshot
+[8ba131f](https://github.com/sajjadiam/esp8266-at-driver/commit/8ba131f666c10070f47b70c017d8f79d33cdc428)
+contains partial command echo and TX fairness fixes, optional verified ATE0,
+software-reset echo handling and typed SoftAP DHCP diagnostics.
+[Host CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48949838354)
+GCC/Clang jobs and [ARM CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48949838288)
+resource job passed at this review; full feature matrix confirmation is
+still required. The Windows DHCP/ARP root cause and 10,000-exchange TCP
+endurance are not yet established on hardware. No release is authorized.
+Earlier freeze and resource evidence below remain historical, not current
+resource totals.
+
 
 ## Implemented scope
 
@@ -355,6 +357,68 @@ Volatile SYSSTORE=0 is still required by typed Wi-Fi admission; do not
 confuse this with enabling persistent configuration writes. Use caller-owned
 borrowed TX and one RX storage policy. Do not override derived NETWORK.
 For diagnosis builds, enable only the needed counters/trace separately.
+
+### SoftAP diagnostic readback (before listener start)
+
+After qualifying SYSSTORE=0, SoftAP mode and configuration, consume
+each command's terminal result before admitting the next operation.
+All typed calls require matching build/runtime features and exact
+profile authorization. For a caller-supplied profile, add read-only
+standard OK/ERROR rules for CWDHCP QUERY, CWDHCPS QUERY and CWLIF EXECUTE
+with zero effects and applicable firmware capability requirements.
+
+| API (esp8266_ prefix omitted) | Wire | Owned successful result |
+|---|---|---|
+| wifi_query_dhcp_server | AT+CWDHCP? | dhcp_state_valid, dhcp_state (bit 0 STA, bit 1 AP) |
+| wifi_qualify_ap_ipv4 | AT+CIPAP? | interface_ipv4_valid, interface_ipv4 |
+| wifi_query_ap_mac | AT+CIPAPMAC? | interface_mac_valid, interface_mac |
+| wifi_query_dhcp_pool | AT+CWDHCPS? | dhcp_pool_valid, dhcp_pool (lease seconds) |
+| wifi_list_dhcp_stations | AT+CWLIF | response_length, response_truncated |
+
+Read DHCP state first: an unknown or changed AP DHCP bit invalidates
+cached AP subnet/pool evidence. Qualify AP IPv4 next, then read the pool
+only with known enabled DHCP. Do not equate ACK or pool readback to a
+client successfully acquiring an address.
+
+For CWLIF, pass disjoint caller-owned response storage, retain it until
+terminal result consumption, and decode only on successful terminal OK.
+Construct a const buffer with the reported response_length, not capacity,
+and call esp8266_wifi_station_next with an offset initially zero until
+NO_DATA. Truncation retains only a prefix of whole validated rows; a
+successful empty list or a truncated list is not proof of no associated
+stations. CWLIF cannot report static-IP clients. Rows are observations,
+not socket handles or a deduplicated association snapshot.
+
+The current typed Wi-Fi admission requires pristine socket ownership;
+these diagnostics are pre-listener operations, not live queries through
+an owned TCP server. Do not stop or reset a live listener implicitly to
+perform diagnosis.
+
+Optional config.disable_command_echo (default false for zero-initialized
+configurations) verifies ATE0 after exact ESP-AT 2.3 identity and before
+READY, including bootstrap after recovery. Echo-on command continuation
+is still supported independently. The changed public layouts require a
+clean rebuild of all translation units.
+
+### Corrective development resource snapshot
+
+Matched ARM GCC 13.2.1 Cortex-M0+, -Os GC+LTO linked fixture measurements:
+[baseline dd308077](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48535074937)
+and [snapshot 8ba131f](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48949838288).
+The comparison contains no changes to inventory scripts or fixture roots.
+
+| Fixture | Baseline Flash (B) | Snapshot Flash (B) | Delta (B) | Baseline RAM (B) | Snapshot RAM (B) |
+|---|---:|---:|---:|---:|---:|
+| softap_server | 36440 | 38940 | +2500 | 12296 | 12336 |
+| softap_server_low_memory | 35696 | 38220 | +2524 | 4104 | 4144 |
+| softap_server_shared_rx | 36628 | 39128 | +2500 | 4104 | 4144 |
+| tcp_client | 31800 | 33180 | +1380 | 12128 | 12136 |
+| full_switches | 50748 | 53616 | +2868 | 12776 | 12816 |
+
+These are fixture totals, not standalone driver or Keil product costs.
+The low-memory fixture grows 7.07% in Flash and 40 B static RAM.
+Do not claim resource savings versus the board-tested baseline yet.
+Stack-chain and product MAP/high-water comparison remain outstanding.
 
 ### Feature decomposition — staged implementation and proposed work
 
