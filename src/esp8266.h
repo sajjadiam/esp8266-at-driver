@@ -2581,8 +2581,10 @@ esp8266_status_t esp8266_next_deadline(const esp8266_handle_t *handle, esp8266_t
  *     evidence; UART-only ports without this capability retain uncertainty and cannot
  *     admit another public command under the existing admission contract.
  *     Software reset uses a fresh backend epoch, bounded AT+RST TX and retirement,
- *     then boot/AT/GMR qualification. Pre-completion RX traffic fails closed (echo
- *     must be disabled for partial reset TX); no automatic reset retry or RX flush.
+ *     then boot/AT/GMR qualification and optional ATE0. Before full reset TX,
+ *     only the matching accepted echo prefix is consumed; other RX fails closed.
+ *     The armed backend owns the unread echo suffix and reset/boot traffic after
+ *     full acceptance. No automatic reset retry or RX flush.
  *     Before physical recovery, observe old TX idle; on BUSY, a declared abort
  *     capability permits a request on a later pass. Accepted abort is never repeated
  *     within the admission and cannot prove idle. BUSY abort is followed by a fresh
