@@ -1575,6 +1575,12 @@ static void wifi_dhcp_server_case(fixture_t *f, size_t rx, size_t tx)
         assert(!result.interface_ipv4_valid && !result.dhcp_state_valid);
         assert(f->h.wifi.ap_lease_known && f->h.wifi.ap_ipv4_known);
     }
+    wifi_wire(f, "AT+CWDHCPS?\r\n", pool_replies[0]);
+    assert(esp8266_wifi_query_dhcp_pool(&f->h, &id) == ESP8266_PENDING);
+    assert(esp8266_cancel(&f->h, id) == ESP8266_PENDING);
+    result = wifi_result(f, rx, tx, id);
+    assert(result.outcome == ESP8266_OUTCOME_NOT_EXECUTED && !result.dhcp_pool_valid);
+    assert(!f->written && f->h.wifi.ap_lease_known && f->h.wifi.ap_ipv4_known);
     wifi_wire(f, "AT+CWDHCPS?\r\n", "ERROR\r\n");
     assert(esp8266_wifi_query_dhcp_pool(&f->h, &id) == ESP8266_PENDING);
     result = wifi_result(f, rx, tx, id);
@@ -1814,6 +1820,7 @@ static void wifi_failure_result(fixture_t *f, size_t rx, size_t tx,
     assert(!f->h.wifi.scan_prepared);
 #endif
 #if ESP8266_ENABLE_WIFI_AP
+    assert(!result.dhcp_state_valid && !result.dhcp_pool_valid);
     assert(!f->h.wifi.ap_ipv4_known && !f->h.wifi.ap_dhcp_known && !f->h.wifi.ap_lease_known);
 #endif
     assert(!f->h.synchronized && !f->h.wifi.volatile_config);
@@ -1826,6 +1833,53 @@ static void wifi_failure_result(fixture_t *f, size_t rx, size_t tx,
     id = 99u;
     assert(esp8266_wifi_prepare_volatile(&f->h, &id) != ESP8266_PENDING && id == 99u);
 }
+
+#if ESP8266_ENABLE_WIFI_AP
+static void test_dhcp_pool_failures(void)
+{
+    static const char *const replies[] = {
+        "OK\r\n",
+        "+CWDHCPS:0,192.168.9.10,192.168.9.20\r\nOK\r\n",
+        "+CWDHCPS:2881,192.168.9.10,192.168.9.20\r\nOK\r\n",
+        "+CWDHCPS:9999999999,192.168.9.10,192.168.9.20\r\nOK\r\n",
+        "+CWDHCPS:1,192.168.9.20,192.168.9.10\r\nOK\r\n",
+        "+CWDHCPS:1,192.168.9.10,192.168.10.20\r\nOK\r\n",
+        "+CWDHCPS:1,192.168.9.0,192.168.9.20\r\nOK\r\n",
+        "+CWDHCPS:1,192.168.9.10,192.168.9.255\r\nOK\r\n",
+        "+CWDHCPS:1,192.168.9.1,192.168.9.20\r\nOK\r\n",
+        "+CWDHCPS:1,192.168.9.10,192.168.9.256\r\nOK\r\n",
+        "+CWDHCPS:1,192.168.9.10,192.168.9\r\nOK\r\n",
+        "+CWDHCPS:1,\"192.168.9.10\",192.168.9.20\r\nOK\r\n",
+        "+CWDHCPS:1,192.168.9.10,192.168.9.20,0\r\nOK\r\n",
+        "+CWDHCPS:1,192.168.9.10,192.168.9.20\r\n"
+        "+CWDHCPS:1,192.168.9.10,192.168.9.20\r\nOK\r\n"
+    };
+    for (size_t rx = 1u; rx <= 4u; rx += 3u) {
+        for (size_t tx = 1u; tx <= 4u; tx += 3u) {
+            for (size_t i = 0u; i < sizeof(replies) / sizeof(replies[0]); ++i) {
+                fixture_t f;
+                wifi_regression_setup(&f, ESP8266_WIFI_MODE_SOFTAP, rx, tx);
+                esp8266_transaction_id_t id = 99u;
+                assert(esp8266_wifi_query_dhcp_pool(&f.h, &id) ==
+                    ESP8266_ERROR_INVALID_STATE && id == 99u);
+                wifi_wire(&f, "AT+CWDHCP?\r\n", "+CWDHCP:2\r\nOK\r\n");
+                assert(esp8266_wifi_query_dhcp_server(&f.h, &id) == ESP8266_PENDING);
+                assert(wifi_result(&f, rx, tx, id).status == ESP8266_OK);
+                id = 99u;
+                assert(esp8266_wifi_query_dhcp_pool(&f.h, &id) ==
+                    ESP8266_ERROR_INVALID_STATE && id == 99u);
+                wifi_wire(&f, "AT+CIPAP?\r\n", "+CIPAP:ip:\"192.168.9.1\"\r\n"
+                    "+CIPAP:gateway:\"192.168.9.1\"\r\n+CIPAP:netmask:\"255.255.255.0\"\r\nOK\r\n");
+                assert(esp8266_wifi_qualify_ap_ipv4(&f.h, &id) == ESP8266_PENDING);
+                assert(wifi_result(&f, rx, tx, id).status == ESP8266_OK);
+                wifi_wire(&f, "AT+CWDHCPS?\r\n", replies[i]);
+                assert(esp8266_wifi_query_dhcp_pool(&f.h, &id) == ESP8266_PENDING);
+                wifi_failure_result(&f, rx, tx, id, ESP8266_ERROR_PROTOCOL);
+            }
+        }
+    }
+}
+#endif
 
 static void test_wifi_query_failures(void)
 {
@@ -3134,6 +3188,9 @@ int main(void)
         test_wifi_mode();
 #if ESP8266_ENABLE_WIFI_STA || ESP8266_ENABLE_WIFI_AP
         test_wifi_query_failures();
+#if ESP8266_ENABLE_WIFI_AP
+        test_dhcp_pool_failures();
+#endif
 #endif
 #if ESP8266_ENABLE_WIFI_STA
         test_wifi_join_failures();
