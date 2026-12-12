@@ -8755,10 +8755,15 @@ static esp8266_status_t esp8266_ready_execute(
         }
         return status;
     }
-    /* A nonempty read (even fully framed) never authorizes TX in the same pass. */
-    if (parsed || rx.count || h->parser.chunk_offset != h->parser.chunk_length ||
-        h->parser.state != ESP8266_PARSER_TEXT || h->parser.line_length ||
-        h->parser.cr_pending || !budget->max_rx_bytes) {
+    /* Preserve RX-first admission and payload policy. An already exposed
+     * command may resume at a drained, qualified partial echo boundary. */
+    if (parsed || rx.count || !budget->max_rx_bytes ||
+        (h->terminal.state == ESP8266_MAILBOX_RESERVED &&
+         h->transaction.state == ESP8266_TRANSACTION_COMMAND_TX ?
+            !esp8266_transaction_command_boundary(h) :
+            (h->parser.chunk_offset != h->parser.chunk_length ||
+             h->parser.state != ESP8266_PARSER_TEXT || h->parser.line_length ||
+             h->parser.cr_pending))) {
         return ESP8266_PENDING;
     }
     if (h->terminal.state != ESP8266_MAILBOX_RESERVED) {
