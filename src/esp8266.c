@@ -8753,6 +8753,17 @@ static esp8266_status_t esp8266_ready_execute(
             source = ESP8266_ERROR_SOURCE_TRANSACTION;
             goto failed;
         }
+        /* A classified, drained token may yield one TX offer only to an
+         * already exposed command. Never skip retained RX or a phase change. */
+        if (status == ESP8266_PENDING &&
+            h->terminal.state == ESP8266_MAILBOX_RESERVED &&
+            h->transaction.state == ESP8266_TRANSACTION_COMMAND_TX &&
+            h->transaction.command_offset && h->transaction.wire_exposed &&
+            h->parser.state == ESP8266_PARSER_TEXT && !h->parser.line_length &&
+            !h->parser.cr_pending &&
+            esp8266_transaction_command_boundary(h)) {
+            goto command_tx;
+        }
         return status;
     }
     /* Preserve RX-first admission and payload policy. An already exposed
@@ -8785,6 +8796,9 @@ static esp8266_status_t esp8266_ready_execute(
 #endif
         return ESP8266_OK;
     }
+command_tx:
+    /* RX was observed and dispatched before this bounded TX opportunity. */
+    now = port->required.now_ms(port->context);
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
     if ((((ESP8266_ENABLE_TCP_CLIENT || ESP8266_ENABLE_UDP) &&
           h->transaction.network_observation == ESP8266_NET_OBS_CONNECT) ||
