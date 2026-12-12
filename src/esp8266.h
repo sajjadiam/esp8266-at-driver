@@ -1206,6 +1206,7 @@ typedef struct {
     esp8266_profile_selection_t profile; /**< Expected family. */
     esp8266_attach_mode_t attach_mode; /**< Initial trust policy. */
     uint32_t features; /**< Enabled optional software bits. */
+    bool disable_command_echo; /**< Opt in to verified ATE0 before READY (ESP-AT 2.3). */
 } esp8266_config_t;
 /** @brief Incremental parser phase. */
 typedef enum {
@@ -1513,6 +1514,9 @@ typedef struct {
     bool at_probe_echo_seen; /**< At most one canonical AT echo. */
     esp8266_at_probe_phase_t gmr_probe_phase; /**< GMR transport uses the same phase machine. */
     uint8_t gmr_probe_offset; /**< Definitely accepted GMR prefix, 0..8. */
+    esp8266_at_probe_phase_t echo_probe_phase; /**< Optional post-identity ATE0. */
+    uint8_t echo_probe_offset; /**< Definitely accepted ATE0 prefix, 0..6. */
+    bool echo_probe_seen; /**< At most one canonical ATE0 echo. */
     esp8266_gmr_context_t gmr; /**< Current unpublished identity candidate. */
     uint8_t attempt; /**< Started first attempt or reserved subsequent attempt number. */
     bool retry_wait; /**< Backoff owns physical_deadline_ms; no hardware work. */
@@ -2564,9 +2568,13 @@ esp8266_status_t esp8266_next_deadline(const esp8266_handle_t *handle, esp8266_t
  *     RX and passive notifications are routed; unknown grammar, UDP, remote endpoint
  *     headers and application sinks fail closed; owned TCP passive pull is supported. Any stream overflow
  *     invalidates the link and session in this increment, irrespective of requested
- *     overflow policy. Canonical full-command echo after complete
- *     acceptance is supported; echo during partial acceptance can stall until timeout.
- *     For partial TX use firmware with echo disabled. Information lines of a waiting
+ *     overflow policy. Canonical command echo during partial or complete TX is
+ *     supported. After a drained, dispatched token, an exposed command or a
+ *     prompt-owned payload may make one bounded TX offer. Retained RX still
+ *     defers TX; sustained backlog can starve admission or execution.
+ *     Optional disable_command_echo sends ATE0 after exact ESP-AT 2.3 identity
+ *     qualification and requires OK before READY, including recovery.
+ *     Information lines of a waiting
  *     standard command are stored as exact bytes plus CR/LF when a response buffer
  *     is supplied; overflow is fatal. Idle TX retirement requires independent port
  *     evidence; UART-only ports without this capability retain uncertainty and cannot
