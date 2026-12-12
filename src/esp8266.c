@@ -1926,6 +1926,7 @@ enum {
     ESP8266_WIFI_OBS_AP_LEASE,
     ESP8266_WIFI_OBS_AP_DHCP_QUERY,
     ESP8266_WIFI_OBS_AP_POOL_QUERY,
+    ESP8266_WIFI_OBS_AP_STATIONS,
     ESP8266_WIFI_OBS_STA_IPV4,
     ESP8266_WIFI_OBS_STA_MAC,
     ESP8266_WIFI_OBS_AP_MAC,
@@ -2504,6 +2505,9 @@ typedef struct {
     uint32_t effects;
     uint8_t observation;
     esp8266_wifi_mode_t mode;
+#if ESP8266_ENABLE_WIFI_AP
+    esp8266_buffer_t response;
+#endif
 } esp8266_wifi_admission_t;
 
 /* Wi-Fi mutations share the single mailbox and never bypass profile rules. */
@@ -2526,6 +2530,9 @@ static esp8266_status_t esp8266_wifi_admit(
         .command = {.command = {(const uint8_t *)text, n}, .effects = effects},
         .wifi_observation = observation, .wifi_mode = mode
     };
+#if ESP8266_ENABLE_WIFI_AP
+    next.command.response = request->response;
+#endif
     esp8266_status_t status = esp8266_submit_validate(h, &next.command, id,
         ESP8266_SUBMIT_TYPED);
     if (status != ESP8266_OK) {
@@ -2565,7 +2572,7 @@ static esp8266_status_t esp8266_wifi_admit(
                 return ESP8266_ERROR_INVALID_STATE;
             }
         }
-        if ((observation >= ESP8266_WIFI_OBS_AP && observation <= ESP8266_WIFI_OBS_AP_POOL_QUERY) ||
+        if ((observation >= ESP8266_WIFI_OBS_AP && observation <= ESP8266_WIFI_OBS_AP_STATIONS) ||
             observation == ESP8266_WIFI_OBS_AP_MAC) {
             if (!(h->config.features & ESP8266_FEATURE_WIFI_AP)) {
                 return ESP8266_ERROR_UNSUPPORTED;
@@ -2575,6 +2582,12 @@ static esp8266_status_t esp8266_wifi_admit(
                 return ESP8266_ERROR_INVALID_STATE;
             }
         }
+#if ESP8266_ENABLE_WIFI_AP
+        if (observation == ESP8266_WIFI_OBS_AP_STATIONS &&
+            (!h->wifi.ap_dhcp_known || !h->wifi.ap_dhcp_enabled)) {
+            return ESP8266_ERROR_INVALID_STATE;
+        }
+#endif
         if ((observation == ESP8266_WIFI_OBS_DNS_SET || observation == ESP8266_WIFI_OBS_DNS_QUERY) &&
             (!(h->config.features & ESP8266_FEATURE_DNS) || !(profile & ESP8266_FW_DNS))) {
             return ESP8266_ERROR_UNSUPPORTED;
@@ -2588,7 +2601,8 @@ static esp8266_status_t esp8266_wifi_admit(
         }
     }
     const esp8266_command_request_t rule = {
-        .id = command, .type = command == ESP8266_CMD_CWQAP ? ESP8266_AT_EXECUTE :
+        .id = command, .type = (command == ESP8266_CMD_CWQAP ||
+            command == ESP8266_CMD_CWLIF) ? ESP8266_AT_EXECUTE :
             effects == ESP8266_AT_EFFECT_NONE ? ESP8266_AT_QUERY : ESP8266_AT_SET
     };
     const char *stem = command == ESP8266_CMD_SYSSTORE ? "AT+SYSSTORE" :
@@ -2607,6 +2621,7 @@ static esp8266_status_t esp8266_wifi_admit(
 #endif
 #if ESP8266_ENABLE_WIFI_AP
         command == ESP8266_CMD_CWSAP ? "AT+CWSAP" :
+        command == ESP8266_CMD_CWLIF ? "AT+CWLIF" :
         command == ESP8266_CMD_CIPAP ? "AT+CIPAP" :
         command == ESP8266_CMD_CWDHCPS ? "AT+CWDHCPS" :
         command == ESP8266_CMD_CIPAPMAC ? "AT+CIPAPMAC" :
@@ -3104,6 +3119,20 @@ static bool esp8266_wifi_lease_valid(const esp8266_static_ipv4_config_t *ip,
         first <= last && (first & mask) == network && (last & mask) == network &&
         first > network && last < (network | host) &&
         (ap < first || ap > last) && (gw < first || gw > last);
+}
+
+esp8266_status_t esp8266_wifi_list_dhcp_stations(
+    esp8266_handle_t *h, esp8266_buffer_t *response, esp8266_transaction_id_t *id)
+{
+    if (!response || !response->data || !response->capacity) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    return esp8266_wifi_admit(h, "AT+CWLIF",
+        &(const esp8266_wifi_admission_t){
+            .command = ESP8266_CMD_CWLIF, .effects = ESP8266_AT_EFFECT_NONE,
+            .observation = ESP8266_WIFI_OBS_AP_STATIONS, .mode = ESP8266_WIFI_MODE_SOFTAP,
+            .response = *response
+        }, id);
 }
 
 esp8266_status_t esp8266_wifi_query_dhcp_pool(
@@ -4764,7 +4793,7 @@ esp8266_status_t esp8266_transaction_publish(
         .firmware_error_valid = decision->status == ESP8266_ERROR_FIRMWARE &&
             decision->outcome == ESP8266_OUTCOME_FAILED && t->firmware_error_code != 0u
     };
-#if ESP8266_ENABLE_WIFI_SCAN
+#if ESP8266_ENABLE_WIFI_SCAN || ESP8266_ENABLE_WIFI_AP
     handle->terminal.result.response_truncated = t->scan_truncated;
 #endif
 #if ESP8266_ENABLE_NETWORK
@@ -7603,6 +7632,35 @@ static bool esp8266_wifi_mac_nibble(uint8_t byte, uint8_t *value)
     return true;
 }
 
+/* Decode exactly six hexadecimal octets, optionally quoted. */
+static bool esp8266_wifi_parse_mac(const esp8266_const_buffer_t *field,
+                                   esp8266_mac_t *out)
+{
+    const bool quoted = field->length == 19u;
+    if ((field->length != 17u && !quoted) ||
+        (quoted && (field->data[0] != '"' || field->data[18] != '"'))) {
+        return false;
+    }
+    size_t at = quoted ? 1u : 0u;
+    esp8266_mac_t mac = {0};
+    uint8_t nonzero = 0u;
+    for (size_t i = 0u; i < sizeof(mac.bytes); ++i) {
+        uint8_t high, low;
+        if ((i && field->data[at++] != ':') ||
+            !esp8266_wifi_mac_nibble(field->data[at++], &high) ||
+            !esp8266_wifi_mac_nibble(field->data[at++], &low)) {
+            return false;
+        }
+        mac.bytes[i] = (uint8_t)((high << 4) | low);
+        nonzero |= mac.bytes[i];
+    }
+    if (!nonzero || (mac.bytes[0] & 1u)) {
+        return false;
+    }
+    *out = mac;
+    return true;
+}
+
 /* Exactly one quoted, six-octet unicast interface address. */
 static bool esp8266_wifi_mac_line(esp8266_transaction_context_t *t,
                                   const esp8266_const_buffer_t *line)
@@ -7622,29 +7680,87 @@ static bool esp8266_wifi_mac_line(esp8266_transaction_context_t *t,
     while (at < line->length && prefix[at] && line->data[at] == (uint8_t)prefix[at]) {
         ++at;
     }
-    if (prefix[at] || t->mac_seen || line->length - at != 19u ||
-        line->data[at++] != '"') {
+    if (prefix[at] || t->mac_seen || line->length - at != 19u) {
         return false;
     }
-    esp8266_mac_t mac = {0};
-    uint8_t nonzero = 0u;
-    for (size_t i = 0u; i < sizeof(mac.bytes); ++i) {
-        uint8_t high, low;
-        if ((i && line->data[at++] != ':') ||
-            !esp8266_wifi_mac_nibble(line->data[at++], &high) ||
-            !esp8266_wifi_mac_nibble(line->data[at++], &low)) {
-            return false;
-        }
-        mac.bytes[i] = (uint8_t)((high << 4) | low);
-        nonzero |= mac.bytes[i];
-    }
-    if (!nonzero || (mac.bytes[0] & 1u) || line->data[at] != '"') {
+    const esp8266_const_buffer_t field = {line->data + at, line->length - at};
+    if (!esp8266_wifi_parse_mac(&field, &t->mac_candidate)) {
         return false;
     }
-    t->mac_candidate = mac;
     t->mac_seen = true;
     return true;
 }
+
+#if ESP8266_ENABLE_WIFI_AP
+/* CWLIF reports DHCP-visible addresses, not a complete association census. */
+static bool esp8266_wifi_station_parse(const esp8266_const_buffer_t *line,
+                                       esp8266_dhcp_station_t *station)
+{
+    size_t at = sizeof("+CWLIF:") - 1u;
+    if (line->length <= at) {
+        return false;
+    }
+    const esp8266_const_buffer_t prefix = {line->data, at};
+    esp8266_dhcp_station_t candidate = {0};
+    if (!esp8266_submit_equals(&prefix, "+CWLIF:") ||
+        !esp8266_wifi_parse_ipv4_field(line, &at, &candidate.address,
+                                      line->data[at] == '"') ||
+        !esp8266_wifi_ipv4_unicast(&candidate.address) ||
+        at == line->length || line->data[at++] != ',') {
+        return false;
+    }
+    const esp8266_const_buffer_t field = {line->data + at, line->length - at};
+    if (!esp8266_wifi_parse_mac(&field, &candidate.mac)) {
+        return false;
+    }
+    *station = candidate;
+    return true;
+}
+
+esp8266_status_t esp8266_wifi_station_next(
+    const esp8266_const_buffer_t *response, size_t *offset,
+    esp8266_dhcp_station_t *station)
+{
+    if (!response || !offset || !station || *offset > response->length ||
+        (response->length && !response->data)) {
+        return ESP8266_ERROR_INVALID_ARG;
+    }
+    if (*offset == response->length) {
+        return ESP8266_ERROR_NO_DATA;
+    }
+    size_t end = *offset;
+    while (end < response->length && response->data[end] != '\r') {
+        ++end;
+    }
+    if (response->length - end < 2u || response->data[end + 1u] != '\n') {
+        return ESP8266_ERROR_PROTOCOL;
+    }
+    const esp8266_const_buffer_t line = {response->data + *offset, end - *offset};
+    if (!esp8266_wifi_station_parse(&line, station)) {
+        return ESP8266_ERROR_PROTOCOL;
+    }
+    *offset = end + 2u;
+    return ESP8266_OK;
+}
+
+static esp8266_status_t esp8266_wifi_station_line(esp8266_transaction_context_t *t,
+                                                  const esp8266_const_buffer_t *line)
+{
+    esp8266_dhcp_station_t station;
+    if (!esp8266_wifi_station_parse(line, &station)) {
+        return ESP8266_ERROR_PROTOCOL;
+    }
+    if (!t->scan_truncated) {
+        const esp8266_status_t status = esp8266_ready_information(t, line);
+        if (status == ESP8266_ERROR_BUFFER_OVERFLOW) {
+            t->scan_truncated = true;
+        } else {
+            return status;
+        }
+    }
+    return ESP8266_PENDING;
+}
+#endif
 
 #if ESP8266_ENABLE_WIFI_STA
 static bool esp8266_wifi_hostname_line(esp8266_transaction_context_t *t,
@@ -8072,6 +8188,9 @@ static esp8266_status_t esp8266_ready_line(
 #if ESP8266_ENABLE_WIFI
             if (t->wifi_observation) {
 #if ESP8266_ENABLE_WIFI_AP
+                if (t->wifi_observation == ESP8266_WIFI_OBS_AP_STATIONS) {
+                    return esp8266_wifi_station_line(t, line);
+                }
                 if (t->wifi_observation == ESP8266_WIFI_OBS_AP_POOL_QUERY) {
                     return esp8266_wifi_pool_line(h, line) ?
                         ESP8266_PENDING : ESP8266_ERROR_PROTOCOL;
