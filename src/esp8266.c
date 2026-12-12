@@ -8668,7 +8668,7 @@ static esp8266_status_t esp8266_ready_execute(
             status = esp8266_stream_payload(h, &token);
 #endif
             if (status == ESP8266_PENDING) {
-                return status;
+                goto rx_complete;
             }
             source = ESP8266_ERROR_SOURCE_NETWORK;
             goto failed;
@@ -8723,7 +8723,7 @@ static esp8266_status_t esp8266_ready_execute(
             status = esp8266_stream_header(h, &token, now);
 #endif
             if (status == ESP8266_PENDING) {
-                return status;
+                goto rx_complete;
             }
             source = ESP8266_ERROR_SOURCE_NETWORK;
             goto failed;
@@ -8753,16 +8753,8 @@ static esp8266_status_t esp8266_ready_execute(
             source = ESP8266_ERROR_SOURCE_TRANSACTION;
             goto failed;
         }
-        /* A classified, drained token may yield one TX offer only to an
-         * already exposed command. Never skip retained RX or a phase change. */
-        if (status == ESP8266_PENDING &&
-            h->terminal.state == ESP8266_MAILBOX_RESERVED &&
-            h->transaction.state == ESP8266_TRANSACTION_COMMAND_TX &&
-            h->transaction.command_offset && h->transaction.wire_exposed &&
-            h->parser.state == ESP8266_PARSER_TEXT && !h->parser.line_length &&
-            !h->parser.cr_pending &&
-            esp8266_transaction_command_boundary(h)) {
-            goto command_tx;
+        if (status == ESP8266_PENDING && token.kind == ESP8266_PARSE_LINE) {
+            goto rx_complete;
         }
         return status;
     }
@@ -8796,7 +8788,29 @@ static esp8266_status_t esp8266_ready_execute(
 #endif
         return ESP8266_OK;
     }
-command_tx:
+    goto tx_step;
+
+rx_complete:
+    /* Only a fully dispatched, drained token can yield a TX opportunity.
+     * Command continuation requires exposure; payload requires its prior
+     * qualified prompt. Never bypass retained RX or an incomplete frame. */
+    if (!budget->max_tx_bytes ||
+        h->terminal.state != ESP8266_MAILBOX_RESERVED ||
+        !h->transaction.wire_exposed ||
+        !((h->transaction.state == ESP8266_TRANSACTION_COMMAND_TX &&
+           h->transaction.command_offset)
+#if ESP8266_ENABLE_TCP || ESP8266_ENABLE_TLS || ESP8266_ENABLE_UDP
+          || h->transaction.state == ESP8266_TRANSACTION_PAYLOAD_TX
+#endif
+          ) ||
+        h->parser.state != ESP8266_PARSER_TEXT || h->parser.line_length ||
+        h->parser.cr_pending || h->parser.header_quoted ||
+        h->parser.frame_remaining || h->parser.frame_deadline_valid ||
+        h->parser.chunk_offset != h->parser.chunk_length) {
+        return ESP8266_PENDING;
+    }
+
+tx_step:
     /* RX was observed and dispatched before this bounded TX opportunity. */
     now = port->required.now_ms(port->context);
 #if ESP8266_ENABLE_TCP || ESP8266_ENABLE_UDP
