@@ -1,18 +1,25 @@
 # Hardware qualification handoff (P4-02)
 
-Status (2026-12-10): pre-release engineering candidate, not
-hardware-qualified. The historical P4-02 freeze was followed by
-hardware-driven protocol corrections, API review and measured P2
-optimizations. Latest core candidate:
-[ad02ffe11dd1fadfd5aee21043d276e11342bb1f](https://github.com/sajjadiam/esp8266-at-driver/commit/ad02ffe11dd1fadfd5aee21043d276e11342bb1f).
-The candidate passed its complete Host and ARM CI and is accepted
-for the core-source freeze. For the first board regression use this
-exact core checkout (or a later verified documentation/CI-only
-descendant with identical build inputs), and record the full SHA.
-The new three-preset stack-chain artifact workflow remains a
-separate evidence gate, not a hardware test. No further speculative
-optimization or external Motor Driver changes are planned before
-board evidence.
+Status (2026-12-12): software-validated engineering candidate, not
+hardware-qualified. Selected core snapshot:
+[3336f192a446c5a0fd07d2357970ad6b3bf130a2](https://github.com/sajjadiam/esp8266-at-driver/commit/3336f192a446c5a0fd07d2357970ad6b3bf130a2).
+[Host CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48957462285)
+and [ARM CI](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48957462300)
+completed successfully, including GCC/Clang sanitizer tests, lifecycle and
+feature/API matrix, direct-core stack inventory and linked target resources.
+Use this exact checkout for board regression, or a separately verified
+documentation-only descendant with identical build inputs. Record the
+full SHA. Clean-rebuild all translation units: private/public structure
+layouts and optional feature fields changed since the board baseline.
+Freeze speculative core optimization until new board evidence. No
+external Motor Driver modifications or production release are authorized.
+
+The last owner-reported board baseline is dd308077; the subsequent
+corrective code includes partial command echo/TX fairness fixes,
+optional verified ATE0, software reset echo handling and typed SoftAP
+DHCP diagnostics. The earlier CIPSEND receipt issue below is historical;
+the latest corrective code has not been physically qualified. Windows
+DHCP/ARP root cause and 10,000-exchange TCP endurance remain open.
 
 ## Hardware follow-up: CIPSEND receipt (2026-12-09)
 
@@ -44,7 +51,8 @@ missing terminal timeout with no replay. These are simulations, not HIL.
 | P3-03 host / ARM | [PASS](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48288519349) / [PASS](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48288519444) |
 | P3-04 host / ARM | [PASS](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48290634959) / [PASS](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48290634936) |
 | P4-01 candidate host / ARM | [Pending](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48291628308) / [Pending](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48291628204) |
-| Actual board TCP connection, binary traffic | Open; previous protocol fault |
+| Selected core 3336f19 host / ARM | [PASS](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48957462285) / [PASS](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48957462300) |
+| Actual board TCP connection, binary traffic | Open on selected candidate; historical partial evidence only |
 | Product Flash/RAM, stack high-water, service latency | Open |
 | Production release / tag | Not authorized |
 
@@ -75,6 +83,7 @@ as the base for both hardware test variants.
 | Switch suffix (ESP8266_ENABLE_) | A: per-slot control | B: low memory |
 | --- | ---: | ---: |
 | WIFI, WIFI_AP, TCP, TCP_SERVER | 1 | 1 |
+| WIFI_AP_DHCP_DIAGNOSTICS | 1 | 1 for diagnosis; 0 for final product comparison |
 | RX_LINEAR_BUFFER, PROFILE_ESP_AT_2_3 | 1 | 1 |
 | SERVER_SHARED_RX | 0 | 1 |
 | COMPACT_PROFILE_RULES | 0 | 1 |
@@ -84,8 +93,11 @@ as the base for both hardware test variants.
 | STATISTICS, LOGGING, EVENT_QUEUE, AUTO_RECOVERY | 0 | 0 |
 
 All other optional ENABLE switches are 0, as in the explicit base.
-Diagnostic builds may enable only required diagnostics, with a clean
-rebuild and separate resource accounting. Runtime feature mask must
+Keep DHCP diagnostics enabled for both initial board variants; after
+network diagnosis, repeat the relevant regression with the product
+switch disabled. The disabled build excludes the four typed diagnostic
+APIs, not DHCP configuration itself. Clean-rebuild and record separate
+resource accounting. Runtime feature mask must
 match compiled and needed features; it does not enable excluded code.
 Supply actual qualified profile identity, limits, capabilities, stems
 and rules, not the six-form synthetic benchmark. Variant B requires
@@ -351,16 +363,55 @@ GCC/ARMCLANG or application stack bound. Actual Keil MAP/AXF,
 stack high-water and board regression remain open. No firmware
 release or tag is authorized.
 
+### Current measured candidate (2026-12-12)
+
+The following supersedes earlier resource/freeze snapshots for current
+qualification. ARM GCC Cortex-M0+, -Os GC+LTO, linked fixture totals
+from [ARM job](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48957462300/job/150578693190).
+
+| Fixture | Flash (B) | Static RAM (B) |
+| --- | ---: | ---: |
+| minimal_core | 17000 | 1288 |
+| default | 36984 | 12112 |
+| softap_server | 38724 | 12304 |
+| softap_server_low_memory | 37924 | 4112 |
+| softap_server_low_memory_no_dhcp_diagnostics | 36652 | 4096 |
+| tcp_client | 32884 | 12096 |
+| full_switches | 52792 | 12704 |
+
+The product fixture is 956 B Flash above and 8 B static RAM below
+the historical 35696/4104 B board-baseline fixture. Relative to the
+38220/4144 B corrective low-memory fixture, the net recovery is
+1568 B Flash and 48 B static RAM (including feature isolation).
+These are not actual Keil application totals.
+
+Clang Cortex-M0+ non-LTO direct-core graph from
+[Host matrix job](https://github.com/sajjadiam/esp8266-at-driver/actions/runs/48957462285/job/150578693175):
+
+| API root | Low memory (B) | Low memory without DHCP diagnostics (B) |
+| --- | ---: | ---: |
+| wifi_configure_ap | 548 | 548 |
+| process | 544 | 544 |
+| server_start | 452 | 460 |
+| send | 436 | 436 |
+
+The inventory does not include ISR/exception, indirect callback or
+runtime helper frames and is not an application stack bound. It may
+include infeasible paths and does not model LTO. Measure actual
+ARMCLANG/Keil high-water and service gaps before setting product stack
+size. API/feature audit passed on the selected core, including parameter
+audit and consumer link; physical operation and product ABI/build
+compatibility still require verification.
+
 ## Ordered board regression
 
 Preserve the previous bench identity and port evidence in the
 [README](../README.md#external-hardware-test-evidence--2026-12-08).
-The 2026-12-08 listener fault is historical. The later 2026-12-09
-owner-reported phone connection, TCP accept/close/reconnect and
-10-byte RX passed on ab5e038; the echo fault on the receipt line
-remains the immediate physical regression priority. Windows DHCP/ARP
-is separately unresolved. Do not reflash or weaken parser guards to
-bypass either issue.
+The 2026-12-08 listener fault and 2026-12-09 receipt fault are
+historical. Retest the corrected transport and command echo behavior
+on the selected core. Preserve the commissioned firmware identity
+and board UART adapter. Windows DHCP/ARP remains a separate unresolved
+issue. Do not reflash or weaken parser guards to bypass either issue.
 
 1. Record exact driver SHA, compiler/options, all switch values,
    MCU clock, UART settings, buffer capacities, recovery policy,
@@ -372,9 +423,18 @@ bypass either issue.
    redact only share copies, preserving necessary framing evidence.
 3. Verify physical attach, AT/GMR exact match, READY/synchronized,
    session identity and UART error/overflow counters.
-4. Qualify volatile settings, AP mode, AP configuration, DHCP and
-   actual IPv4 address. Confirm host association, IP/lease and ICMP
-   independently; ICMP success alone does not establish TCP support.
+4. Qualify volatile settings, AP mode, AP configuration and DHCP.
+   With DHCP diagnostics enabled and before listener ownership, consume
+   each matching result in order: CWDHCP?, CIPAP?, CIPAPMAC?, CWDHCPS?
+   (only with AP DHCP known enabled), CWLIF. The DHCP state observation
+   precedes IPv4/pool qualification because it can invalidate cached
+   evidence. Record the actual AP IP/mask/MAC, pool and lease, and client
+   association, address/mask, route, DHCP and ARP observations separately
+   for phone and Windows. An empty/truncated CWLIF does not prove no
+   associated stations. Do not issue these commands through a live
+   listener. For Windows capture DHCP Discover/Offer/Request/ACK and
+   ARP request/reply where observable; isolate static-IP control from
+   DHCP testing and avoid IP conflicts. ICMP alone is not TCP evidence.
 5. Qualify MUX, active RX, empty census and DINFO_OFF via the typed
    APIs. Consume each result and observe TX retirement. Start TCP
    listener on port 502, max_connections=1, idle timeout 60 s.
@@ -393,9 +453,21 @@ bypass either issue.
    recovery. Test arbitrary observed firmware-assigned link IDs,
    not just 0.
 8. Repeat for B, specifically unread-old-data/second-open conflicts
-   and safe recovery. Then run sustained traffic, measure maximum
-   service gap, UART errors, RX high-water and stack high-water.
-   Verify loss containment and no unreported data corruption.
+   and safe recovery. Run at least 10,000 sequential TCP request/echo
+   exchanges on the final product configuration after the short
+   regression passes. Use deterministic sequence IDs and binary
+   payloads within configured capacity; compare complete received
+   streams by length and bytes, independent of TCP segmentation.
+   Count a success only after matching terminal completion and peer
+   integrity verification. Record attempted/completed exchanges,
+   mismatches, timeouts, resets, unexpected disconnects, maximum
+   service gap, UART errors, RX and stack high-water and elapsed time.
+   Stop the endurance run on the first unexpected error, preserve
+   first-fault evidence and do not silently retry or reset the count.
+   Acceptance requires 10,000 completed exchanges, zero unexpected
+   faults/timeouts/disconnects and zero data mismatches. Exercise
+   deliberate fault/recovery cases separately; do not mix them into
+   the clean endurance counter.
 9. Record complete linked MAP/ELF or MAP/AXF and section totals for A
    and B with the same compiler/linker flags, adapter and product
    workload. Measure incremental driver plus adapter against the
