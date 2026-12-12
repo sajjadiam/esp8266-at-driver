@@ -1509,6 +1509,7 @@ typedef struct {
     esp8266_boot_phase_t boot_phase; /**< Pre-probe qualification phase. */
     esp8266_soft_reset_phase_t software_phase; /**< Software reset transport. */
     uint8_t software_offset; /**< Definitely accepted reset prefix, 0..8. */
+    uint8_t software_echo_offset; /**< Matched reset echo prefix before TX completion. */
     esp8266_at_probe_phase_t at_probe_phase; /**< Internal AT probe phase. */
     uint8_t at_probe_offset; /**< Definitely accepted AT prefix, 0..4. */
     bool at_probe_echo_seen; /**< At most one canonical AT echo. */
