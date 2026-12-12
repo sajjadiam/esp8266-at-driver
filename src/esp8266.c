@@ -1530,6 +1530,8 @@ static bool esp8266_submit_rule_valid(
         (handle->firmware_caps.supported & required) == required;
 }
 
+#if ESP8266_ENABLE_CUSTOM_AT || ESP8266_ENABLE_NETWORK || ESP8266_ENABLE_WIFI_STA || \
+    ESP8266_ENABLE_WIFI_SCAN || ESP8266_ENABLE_WIFI_AP_DHCP_DIAGNOSTICS
 /* Exact ASCII text matching; never infer execution authority from a prefix alone. */
 static bool esp8266_submit_equals(const esp8266_const_buffer_t *text, const char *literal)
 {
@@ -1539,7 +1541,7 @@ static bool esp8266_submit_equals(const esp8266_const_buffer_t *text, const char
     }
     return i == text->length && literal[i] == '\0';
 }
-
+#endif
 
 #if ESP8266_ENABLE_NETWORK
 /* Network qualification uses exact approved forms, never arbitrary state effects. */
