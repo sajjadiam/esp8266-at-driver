@@ -851,6 +851,10 @@ typedef struct {
     bool interface_ipv4_valid; /**< IPv4 result belongs to this completed query. */
     bool interface_mac_valid; /**< MAC result belongs to this completed query. */
 #endif
+#if ESP8266_ENABLE_WIFI_AP
+    uint8_t dhcp_state; /**< Queried mask: bit 0 STA, bit 1 SoftAP. */
+    bool dhcp_state_valid; /**< Valid only on successful DHCP query. */
+#endif
 #if ESP8266_ENABLE_WIFI_STA
     esp8266_hostname_t hostname; /**< Observed station hostname. */
     bool hostname_valid; /**< Valid only on successful hostname query. */
@@ -1271,6 +1275,9 @@ typedef struct {
     uint8_t ipv4_seen; /**< Three distinct IPv4 fields. */
     bool ipv4_conflict; /**< Concurrent station association/address observation. */
     bool mac_seen; /**< Exactly one MAC response. */
+#endif
+#if ESP8266_ENABLE_WIFI_AP
+    uint8_t dhcp_candidate; /**< Observed mask plus one; zero means absent. */
 #endif
 #if ESP8266_ENABLE_WIFI_SCAN
     bool scan_truncated; /**< Whole-row prefix storage exhausted. */
@@ -2201,6 +2208,15 @@ esp8266_status_t esp8266_wifi_configure_ap(
  */
 esp8266_status_t esp8266_wifi_set_dhcp_server_enabled(
     esp8266_handle_t *handle, bool enabled, esp8266_transaction_id_t *transaction_id);
+
+/** @brief Read DHCP enable mask via CWDHCP? and terminal OK.
+ * @details Requires SoftAP mode, volatile policy and an authorized QUERY rule.
+ *     No firmware configuration change. Read terminal dhcp_state when valid.
+ *     A changed or previously unknown AP bit invalidates cached subnet/pool evidence.
+ *     A successful query does not prove a client lease or network reachability.
+ */
+esp8266_status_t esp8266_wifi_query_dhcp_server(
+    esp8266_handle_t *handle, esp8266_transaction_id_t *transaction_id);
 
 /** @brief Qualify actual SoftAP subnet via CIPAP? and terminal OK.
  * @details Supports IPv4-only response grammar; no default address assumption.
