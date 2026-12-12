@@ -134,6 +134,8 @@ static const esp8266_command_rule_t rules[ESP8266_CMD_COUNT][ESP8266_AT_TYPE_COU
     [ESP8266_CMD_CWQAP][ESP8266_AT_EXECUTE] = {.supported = true,
         .required_capabilities = ESP8266_FW_WIFI_STA,
         .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK},
+    [ESP8266_CMD_CWDHCP][ESP8266_AT_QUERY] = {.supported = true,
+        .required_capabilities = ESP8266_FW_BASE_AT},
     [ESP8266_CMD_CWDHCP][ESP8266_AT_SET] = {.supported = true,
         .required_capabilities = ESP8266_FW_BASE_AT,
         .effects = ESP8266_AT_EFFECT_WIFI | ESP8266_AT_EFFECT_NETWORK},
@@ -1562,6 +1564,27 @@ static void wifi_dhcp_server_case(fixture_t *f, size_t rx, size_t tx)
     assert(esp8266_wifi_configure_dhcp_server(&f->h, &config, &id) == ESP8266_PENDING);
     assert(wifi_result(f, rx, tx, id).status == ESP8266_ERROR_FIRMWARE &&
         !f->h.wifi.ap_lease_known && f->h.wifi.ap_dhcp_enabled);
+    /* All four masks belong to the successful query, not the preceding SET. */
+    const char *const replies[] = {"+CWDHCP:2\r\nOK\r\n", "+CWDHCP:3\r\nOK\r\n",
+        "+CWDHCP:0\r\nOK\r\n", "+CWDHCP:1\r\nOK\r\n"};
+    const uint8_t masks[] = {2u, 3u, 0u, 1u};
+    for (size_t i = 0u; i < sizeof(masks); ++i) {
+        wifi_wire(f, "AT+CWDHCP?\r\n", replies[i]);
+        assert(esp8266_wifi_query_dhcp_server(&f->h, &id) == ESP8266_PENDING);
+        result = wifi_result(f, rx, tx, id);
+        assert(result.status == ESP8266_OK && result.dhcp_state_valid &&
+            result.dhcp_state == masks[i]);
+        assert(f->h.wifi.ap_dhcp_known && f->h.wifi.ap_dhcp_enabled == ((masks[i] & 2u) != 0u));
+        assert(f->h.wifi.ap_ipv4_known == (i < 2u));
+    }
+    wifi_wire(f, "AT+CWDHCP?\r\n", "ERROR\r\n");
+    assert(esp8266_wifi_query_dhcp_server(&f->h, &id) == ESP8266_PENDING);
+    result = wifi_result(f, rx, tx, id);
+    assert(result.status == ESP8266_ERROR_FIRMWARE && !result.dhcp_state_valid);
+    assert(f->h.wifi.ap_dhcp_known && !f->h.wifi.ap_dhcp_enabled);
+    wifi_wire(f, "AT+CWDHCP=1,2\r\n", "OK\r\n");
+    assert(esp8266_wifi_set_dhcp_server_enabled(&f->h, true, &id) == ESP8266_PENDING);
+    assert(wifi_result(f, rx, tx, id).status == ESP8266_OK);
     const esp8266_dhcp_server_config_t disabled = {0};
     wifi_wire(f, "AT+CWDHCP=0,2\r\n", "OK\r\n");
     assert(esp8266_wifi_configure_dhcp_server(&f->h, &disabled, &id) == ESP8266_PENDING);
