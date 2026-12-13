@@ -25,8 +25,7 @@ their scoped gates. See the [hardware validation report](docs/HIL_VALIDATION_202
 for exact revisions, build settings, measured results, negative-test
 semantics and limitations. The [hardware handoff](docs/HARDWARE_HANDOFF.md)
 and [release checklist](docs/RELEASE_CHECKLIST.md) remain applicable.
-Modbus TCP, final product resource/stack measurements, DHCP/ARP root
-cause and broader hardware qualification remain open. No production
+The [Modbus TCP follow-up](docs/HIL_VALIDATION_2026-12-12.md#modbus-tcp-follow-up--2026-12-13) records 10,044 verified exchanges on repeat, a prior unresolved UART FE/NE fault, and measured bench resources. Final product resource/stack measurements, DHCP/ARP and UART root cause, and broader hardware qualification remain open. No production
 release is authorized. Earlier freeze and resource snapshots below are historical.
 
 ## Implemented scope

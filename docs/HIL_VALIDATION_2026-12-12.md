@@ -247,3 +247,71 @@ References: [ESP-AT 2.3 ESP8266 messages](https://docs.espressif.com/projects/es
 [ESP-AT TCP/IP](https://docs.espressif.com/projects/esp-at/en/release-v2.3.0.0_esp8266/AT_Command_Set/TCP-IP_AT_Commands.html),
 [ESP8266 boot mode/log](https://docs.espressif.com/projects/esptool/en/latest/esp8266/advanced-topics/boot-mode-selection.html),
 [external detailed HIL record](https://github.com/sajjadiam/stm32g0b1-motor-controller/blob/592672df6ec671ec14fbdae41812788d169ca3cc/firmware/MotorDriver/Tests/ESP8266/README.md).
+
+## Modbus TCP follow-up — 2026-12-13
+
+Owner-reported external TEST_ESP8266 evidence at [consumer freeze](https://github.com/sajjadiam/stm32g0b1-motor-controller/blob/df214efa1a8289aa989015ab7d11e94bc4ba554c/firmware/MotorDriver/Tests/ESP8266/README.md).
+The original December 12 report above remains the raw TCP/echo
+qualification record. All 23 portable src blobs and LICENSE still
+match selected vendored ed9b03b by Git blob SHA. No ESP core changes.
+See [embmodbus HIL report](https://github.com/sajjadiam/embmodbus/blob/3634ed45aeb62b6a292498f22c2f21fe2d0027cf/docs/stm32g0-esp8266-tcp-hil-2026-12-13.md) for MBAP, model and adapter scope.
+Same ESP-01S, ESP-AT 2.3.0.0, single-client SoftAP, USART3 115200 8N1,
+8192 B UART ring, 2048 B shared TCP RX, trace mode 2, verified ATE0.
+Bench request 14 selects Modbus instead of raw echo. Motor disconnected.
+
+| Campaign | Result |
+| --- | --- |
+| FC03 probe | 1 exchange, request/response 12/11 B |
+| Functional | 44/44, 2506/1475 B, 18 BUSY admission rejections |
+| First endurance | FAIL at total request 1335, UART DATA_LOSS |
+| Repeat endurance | 10044/10044, 427333/747946 B, 549.637 s |
+| Invalid Protocol ID | Host + MCU containment PASS, ESP READY/synchronized |
+| Invalid length and assembly timeout | Host silence PASS only, MCU counters not supplied |
+| Reconnect | Host + adapter PASS, two connections, final generation 2/session 1 |
+
+Repeat seed 20261207, 5089 reads, 4948 writes, seven expected
+exceptions, 44 BUSY admission rejections, no abandoned responses,
+no unexpected MBAP faults. Operational UART RX/TX=945174/922274 B,
+errors/overflow=0, high-water 13 B, max observed service gap 1 ms.
+RTT min/median/max 25.627/47.552/1447.682 ms. Clean close,
+server listening, table valid, no latched first fault. This is
+not saturation, a worst-case timing guarantee or simultaneous
+transport qualification.
+
+First failed run: ESP transaction 1355, WAIT_SEND_RESULT, first
+fault 300779 ms (77 ms after transaction start), UART source,
+DATA_LOSS=13, flags 0x0C FRAMING|NOISE, accepted 245 B,
+confirmed 0, confirmed_valid=0, UNKNOWN. Core FAULT and
+network table invalid. Adapter retains INFLIGHT slot, fences
+and does not replay; 1334 completed out of 1335 admitted.
+Raw retained trace verifies correct CIPSEND length and FC04 ADU
+(TID 0x0537, address 9, quantity 118), no complete SEND OK.
+105 unprocessed RX bytes are mostly garbled; no valid ready
+in that interval. Wrong-baud reboot, supply and signal integrity
+are hypotheses, not proven causes. Same seed passed on repeat
+with no reported code or timeout changes. Prior failure remains
+open, not fixed. Windows saved Wi-Fi profile deletion restored
+DHCP after reset attempts failed; phone/other PC worked. Root
+cause not established.
+
+### Measured integrated bench resources
+
+Armclang/armlink 6.24 MAP/AXF and owner Keil output: logical Flash
+67108 B, actual LOAD 67112 B, reserved RAM 23576 B. Five ESP objects
+44600 B Flash (esp8266.o 35405, transaction 3306, parser 2626,
+response 2511, io 752). Zero core object static RAM is not zero
+runtime RAM: owner handle 828 B, line/command/chunk 256/256/64 B,
+link records 360 B, shared RX 2048 B, descriptor 12 B. Modbus core
+2168 B Flash, bench adapter 2668 B Flash/1179 B RAM. Whole bench
+not incremental product cost.
+
+Stack reservation 1024 B; direct-call static frame sums from AXF
+1124 B for AP configure and 1108 B for Modbus send path before
+interrupt stacking or deeper calls. Reservation inadequate for
+these paths; measured peak and complete bound not established.
+No causal proof for UART failure. Product stack sizing and
+watermark verification mandatory. Owner defers resource optimization
+to clean main-target integration, not the historical test harness.
+Keep UART fault reporting and no replay. No production authorization,
+no source changes, no new HIL run by upstream. Existing raw TCP
+HIL and this integrated workload are separate evidence.

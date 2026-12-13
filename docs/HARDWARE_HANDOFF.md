@@ -20,8 +20,7 @@ below are historical. The selected core 3336f19 (vendored as ed9b03b)
 passed the observed echo-policy A/B endurance and scoped containment/
 manual recovery trials. The 10,000-exchange gates are closed for those
 configurations. Windows DHCP/ARP root cause, typed DHCP diagnostics,
-Modbus integration, final resource/stack measurements and broader
-hardware/release gates remain open.
+final product resource/stack measurements and broader hardware/release gates remain open. The isolated Modbus TCP follow-up passed on repeat with an earlier unresolved UART integrity failure; see [updated HIL evidence](HIL_VALIDATION_2026-12-12.md#modbus-tcp-follow-up--2026-12-13).
 
 ## Hardware follow-up: CIPSEND receipt (2026-12-09)
 

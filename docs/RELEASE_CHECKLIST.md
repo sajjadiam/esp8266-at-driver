@@ -16,7 +16,8 @@ not certify a new commit.
 - [ ] Exact firmware artifact hash, GMR identity, hardware configuration and qualified profile recorded.
 - [x] Scoped selected-core HIL: binary stop-and-wait integrity/endurance, network interruption, reset/UART fault containment and manual EN recovery ([report](HIL_VALIDATION_2026-12-12.md)).
 - [ ] Broader HIL release scope, including ungated/reset variants as applicable, repeated recovery and final integrated workload.
-- [ ] Target linked Flash/RAM, stack, throughput, CPU, service latency measured; native reports separate.
+- [x] Isolated Modbus TCP repeat endurance and bench linked Keil resources recorded ([follow-up](HIL_VALIDATION_2026-12-12.md#modbus-tcp-follow-up--2026-12-13)); prior UART fault and stack sizing defect remain open.
+- [ ] Product linked Flash/RAM, stack high-water, throughput, CPU, service latency measured; native reports separate.
 - [ ] Complete security review: input bounds, credentials, command injection, persistence and no replay.
 - [ ] Verify all documentation and examples against the exact candidate.
 - [ ] Explicit owner release approval, source archive checksum and version/tag decision.
